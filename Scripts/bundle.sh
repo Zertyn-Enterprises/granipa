@@ -42,7 +42,6 @@ echo "Signing with: $SIGN_ID"
 swift build -c "$CONFIG"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 BIN="$BIN_DIR/Granipa"
-HELPER="$BIN_DIR/GranipaBatteryHelper"
 
 # The binary links Sparkle: a bundle without it signs and notarizes fine and
 # then crashes at launch in dyld. Checked before the previous bundle is deleted.
@@ -54,13 +53,10 @@ fi
 
 APP="build/Grañipa.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/LaunchDaemons"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Granipa"
-cp "$HELPER" "$APP/Contents/MacOS/GranipaBatteryHelper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cp Resources/com.zertyn.granipa.batteryhelper.plist \
-  "$APP/Contents/Library/LaunchDaemons/com.zertyn.granipa.batteryhelper.plist"
 
 # Embed Sparkle (SPM binary artifact) so the bundle is self-contained.
 mkdir -p "$APP/Contents/Frameworks"
@@ -80,9 +76,6 @@ sign_bundle() {
       codesign "${options[@]}" "$@" --sign "$id" "$item" || exit 1
     done
   codesign "${options[@]}" "$@" --sign "$id" "$fw"
-  codesign "${options[@]}" --identifier com.zertyn.granipa.batteryhelper \
-    "$@" --sign "$id" \
-    "$APP/Contents/MacOS/GranipaBatteryHelper"
   codesign "${options[@]}" --entitlements Resources/Granipa.entitlements \
     "$@" --sign "$id" "$APP"
 }

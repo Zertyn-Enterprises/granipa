@@ -29,20 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return .terminateLater
     }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        #if DEBUG
-        if V2FixtureRuntime.isActive { return }
-        #endif
-        BatteryService.shared.stop()
-    }
-
-    func applicationDidBecomeActive(_ notification: Notification) {
-        #if DEBUG
-        if V2FixtureRuntime.isActive { return }
-        #endif
-        BatteryHelperClient.shared.invalidateStatusCache()
-    }
 }
 
 @main
