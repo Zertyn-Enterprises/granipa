@@ -35,33 +35,61 @@ struct RecordingHUD: View {
                     expandedCard
                 }
             } else if let title = processingMeetingTitle {
-                let progress = app.processingMeetingID.flatMap { app.processingProgress(for: $0) }
+                let activeID = app.processingMeetingID
+                let progress = activeID.flatMap { app.processingProgress(for: $0) }
+                let started = activeID.flatMap { app.workStartedAt(for: $0) }
+                let isEnhancing = activeID.map { app.enhancingMeetingIDs.contains($0) } ?? false
+                let stageText = progress.flatMap {
+                    $0 > 0 ? "\(processingStageTitle) \(Int(($0 * 100).rounded()))%" : nil
+                } ?? processingStageTitle
+
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.small)
+                    HStack(spacing: 10) {
+                        PixelGridLoader(variant: .drive, cellSize: 3.5, gap: 1.5, color: Theme.accentLight)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(
-                                progress.flatMap { $0 > 0 ? "\(processingStageTitle) \(Int(($0 * 100).rounded()))%" : nil }
-                                    ?? processingStageTitle
-                            )
-                            .font(Theme.fontBody.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.textPrimary)
+                            HStack(spacing: 6) {
+                                ThinkingShimmer(text: stageText, fontSize: 12.5)
+                                if let started {
+                                    ElapsedClockText(since: started)
+                                }
+                            }
                             Text(title)
-                                .font(Theme.fontCaption)
-                                .foregroundStyle(Theme.textSecondary)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textTertiary)
                                 .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if isEnhancing, let activeID {
+                            IconActionButton(
+                                systemImage: "stop.fill",
+                                help: "Stop writing notes",
+                                size: 22,
+                                iconSize: 8.5,
+                                destructive: true
+                            ) {
+                                app.cancelEnhancement(meetingID: activeID)
+                                dismiss()
+                            }
+                        }
+                        IconActionButton(
+                            systemImage: "xmark",
+                            help: "Hide floating status",
+                            size: 22,
+                            iconSize: 9.5
+                        ) {
+                            dismiss()
                         }
                     }
                     if let progress {
                         ThinProgressBar(progress: progress, trackColor: Color.white.opacity(0.08), height: 2.5)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
-                .frame(minWidth: 260)
-                .glassOverlay(cornerRadius: Theme.radiusOverlay, opacity: 0.74)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minWidth: 280, maxWidth: 340)
+                .glassOverlay(cornerRadius: 16, opacity: 0.84)
+                .shadow(color: Theme.surfaceShadow, radius: 18, y: 8)
+                .gesture(WindowDragGesture())
             } else {
                 VStack(spacing: 8) {
                     Text("Not recording")

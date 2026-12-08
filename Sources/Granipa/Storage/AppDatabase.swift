@@ -245,6 +245,37 @@ struct AppDatabase: Sendable {
                     ON speakerVoiceprint(name COLLATE NOCASE);
                 """)
         }
+        migrator.registerMigration("v12-ask-history") { db in
+            try db.create(table: "askThread") { t in
+                t.primaryKey("id", .text)
+                t.column("scopeKey", .text).notNull()
+                t.column("meetingID", .text)
+                    .references("meeting", onDelete: .cascade)
+                t.column("title", .text).notNull()
+                t.column("scopeTitle", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(table: "askMessage") { t in
+                t.primaryKey("id", .text)
+                t.column("threadID", .text).notNull()
+                    .references("askThread", onDelete: .cascade)
+                t.column("question", .text).notNull()
+                t.column("answer", .text).notNull()
+                t.column("citationsJSON", .text)
+                t.column("elapsedSeconds", .double)
+                t.column("providerID", .text)
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.execute(sql: """
+                CREATE INDEX IF NOT EXISTS idx_askThread_scope_updated
+                    ON askThread(scopeKey, updatedAt DESC);
+                CREATE INDEX IF NOT EXISTS idx_askThread_updated
+                    ON askThread(updatedAt DESC);
+                CREATE INDEX IF NOT EXISTS idx_askMessage_thread_created
+                    ON askMessage(threadID, createdAt ASC);
+                """)
+        }
         return migrator
     }
 }
@@ -956,6 +987,104 @@ extension AppDatabase {
                 updatedAt: .now)
             try record.insert(db)
         }
+    }
+
+    // MARK: - Ask conversation history (v12)
+
+    func fetchAskThreads(scopeKey: String? = nil, limit: Int = 60) throws -> [AskThread] {
+        try writer.read { db in
+            if let scopeKey {
+                return try AskThread.fetchAll(
+                    db,
+                    sql: "SELECT * FROM askThread WHERE scopeKey = ? ORDER BY updatedAt DESC LIMIT ?",
+                    arguments: [scopeKey, limit])
+            }
+            return try AskThread.fetchAll(
+                db,
+                sql: "SELECT * FROM askThread ORDER BY updatedAt DESC LIMIT ?",
+                arguments: [limit])
+        }
+    }
+
+    func fetchLibraryAskThreads(limit: Int = 60) throws -> [AskThread] {
+        try writer.read { db in
+            try AskThread.fetchAll(
+                db,
+                sql: "SELECT * FROM askThread WHERE meetingID IS NULL ORDER BY updatedAt DESC LIMIT ?",
+                arguments: [limit])
+        }
+    }
+
+    func fetchAskMessages(threadID: String) throws -> [AskMessageRecord] {
+        try writer.read { db in
+            try AskMessageRecord.fetchAll(
+                db,
+                sql: "SELECT * FROM askMessage WHERE threadID = ? ORDER BY createdAt ASC",
+                arguments: [threadID])
+        }
+    }
+
+    func askMessageCount(forMeetingID meetingID: String) throws -> Int {
+        try writer.read { db in
+            try Int.fetchOne(
+                db,
+                sql: """
+                    SELECT COUNT(*) FROM askMessage
+                    INNER JOIN askThread ON askThread.id = askMessage.threadID
+                    WHERE askThread.meetingID = ?
+                    """,
+                arguments: [meetingID]) ?? 0
+        }
+    }
+
+    @discardableResult
+    func saveAskExchange(
+        threadID: String,
+        scopeKey: String,
+        meetingID: String?,
+        scopeTitle: String,
+        exchange: AskExchange,
+        providerID: String
+    ) throws -> AskThread {
+        let now = Date.now
+        let citationsJSON: String? = exchange.citations.isEmpty
+            ? nil
+            : (try? JSONEncoder().encode(exchange.citations)).flatMap { String(data: $0, encoding: .utf8) }
+        return try writer.write { db in
+            var thread: AskThread
+            if var existing = try AskThread.fetchOne(db, key: threadID) {
+                existing.updatedAt = now
+                try existing.update(db)
+                thread = existing
+            } else {
+                let rawTitle = exchange.question.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = rawTitle.count > 80 ? String(rawTitle.prefix(80)) + "…" : rawTitle
+                thread = AskThread(
+                    id: threadID,
+                    scopeKey: scopeKey,
+                    meetingID: meetingID,
+                    title: title.isEmpty ? "Conversation" : title,
+                    scopeTitle: scopeTitle,
+                    createdAt: now,
+                    updatedAt: now)
+                try thread.insert(db)
+            }
+            let message = AskMessageRecord(
+                id: exchange.id,
+                threadID: threadID,
+                question: exchange.question,
+                answer: exchange.answer,
+                citationsJSON: citationsJSON,
+                elapsedSeconds: exchange.elapsedSeconds,
+                providerID: providerID,
+                createdAt: now)
+            try message.save(db)
+            return thread
+        }
+    }
+
+    func deleteAskThread(id: String) throws {
+        _ = try writer.write { db in try AskThread.deleteOne(db, key: id) }
     }
 
     func replaceSegments(meetingID: String, channel: AudioChannel, with segments: [TranscriptSegment]) throws {

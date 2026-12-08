@@ -821,4 +821,79 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(oldReady.id).path))
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(freshReady.id).path))
     }
+
+    @Test func askHistoryV12RoundTripLibrarySeparationAndCascadeDelete() throws {
+        let db = try AppDatabase(writer: try DatabaseQueue())
+        let meeting = Meeting.new(title: "Quarterly Sync", language: "en-US")
+        try db.save(meeting)
+
+        let ex1 = AskExchange(
+            id: "m1",
+            question: "What were the key pricing decisions?",
+            answer: "Keep starter tier at $19 [1:20].",
+            citations: [AskCitation(label: "1:20", seconds: 80, meetingID: nil, meetingTitle: nil)],
+            isStreaming: false,
+            elapsedSeconds: 2.3,
+            providerID: "claude",
+            error: nil)
+        let ex2 = AskExchange(
+            id: "m2",
+            question: "Who owns rollout?",
+            answer: "Ana owns Spain rollout.",
+            citations: [],
+            isStreaming: false,
+            elapsedSeconds: 1.8,
+            providerID: "claude",
+            error: nil)
+
+        let thread = try db.saveAskExchange(
+            threadID: "t-meeting",
+            scopeKey: AskThread.meetingScopeKey(meeting.id),
+            meetingID: meeting.id,
+            scopeTitle: meeting.title,
+            exchange: ex1,
+            providerID: "claude")
+        #expect(thread.title == "What were the key pricing decisions?")
+
+        _ = try db.saveAskExchange(
+            threadID: "t-meeting",
+            scopeKey: AskThread.meetingScopeKey(meeting.id),
+            meetingID: meeting.id,
+            scopeTitle: meeting.title,
+            exchange: ex2,
+            providerID: "claude")
+
+        let messages = try db.fetchAskMessages(threadID: "t-meeting").map { $0.toExchange() }
+        #expect(messages.map(\.id) == ["m1", "m2"])
+        #expect(messages[0].citations.map(\.label) == ["1:20"])
+        #expect(messages[0].providerID == "claude")
+        #expect(try db.askMessageCount(forMeetingID: meeting.id) == 2)
+
+        // Library thread stays isolated from meeting threads and survives meeting deletion.
+        _ = try db.saveAskExchange(
+            threadID: "t-lib",
+            scopeKey: AskThread.libraryScopeKey(folderID: nil),
+            meetingID: nil,
+            scopeTitle: "All meetings",
+            exchange: ex2,
+            providerID: "grok")
+        #expect(try db.fetchLibraryAskThreads().map(\.id) == ["t-lib"])
+
+        try db.deleteMeeting(id: meeting.id)
+        #expect(try db.fetchAskThreads(scopeKey: AskThread.meetingScopeKey(meeting.id)).isEmpty)
+        #expect(try db.fetchAskMessages(threadID: "t-meeting").isEmpty)
+        #expect(try db.fetchLibraryAskThreads().map(\.id) == ["t-lib"])
+
+        try db.deleteAskThread(id: "t-lib")
+        #expect(try db.fetchLibraryAskThreads().isEmpty)
+    }
+
+    @Test func grokDisablesToolsAndElapsedClockFormatsCleanly() throws {
+        let grok = try #require(LLMProviders.spec(id: "grok"))
+        let toolsIdx = try #require(grok.arguments.firstIndex(of: "--tools"))
+        #expect(grok.arguments[toolsIdx + 1] == "")
+
+        #expect(ElapsedClockText.format(2.4) == "2.4s")
+        #expect(ElapsedClockText.format(65.0) == "1m 05.0s")
+    }
 }

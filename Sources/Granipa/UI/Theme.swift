@@ -22,43 +22,43 @@ enum Theme {
 
     static let card = Color(hex: cardHex)
 
-    // Restrained matte charcoal surface hierarchy (no gradients or aurora washes).
-    static let canvasBg = Color(hex: 0x111214)
-    static let sidebarBg = Color(hex: 0x151618)
-    static let inspectorBg = Color(hex: 0x141517)
-    static let surfaceInput = Color(hex: 0x141618)
+    // Neutral dark surface hierarchy aligned with zertyn-ui (shadcn new-york dark).
+    static let canvasBg = Color(hex: 0x0D0E10)
+    static let sidebarBg = Color(hex: 0x121316)
+    static let inspectorBg = Color(hex: 0x111214)
+    static let surfaceInput = Color(hex: 0x121316)
     static let surfaceRecessed = surfaceInput
-    static let surfaceCard = Color(hex: 0x181A1D)
-    static let cardElevated = Color(hex: 0x1F2226)
-    static let cardHover = Color.white.opacity(0.036)
-    static let fillSubtle = Color.white.opacity(0.055)
-    static let fillHover = Color.white.opacity(0.04)
+    static let surfaceCard = Color(hex: 0x17181C)
+    static let cardElevated = Color(hex: 0x1E2025)
+    static let cardHover = Color.white.opacity(0.04)
+    static let fillSubtle = Color.white.opacity(0.06)
+    static let fillHover = Color.white.opacity(0.045)
 
-    static let border = Color.white.opacity(0.075)
-    static let borderSubtle = Color.white.opacity(0.048)
-    static let borderHover = Color.white.opacity(0.14)
-    static let borderFocus = Color.white.opacity(0.28)
-    static let strokeStrong = Color.white.opacity(0.13)
-    static let overlayStroke = Color.white.opacity(0.12)
-    static let surfaceShadow = Color.black.opacity(0.32)
+    static let border = Color.white.opacity(0.09)
+    static let borderSubtle = Color.white.opacity(0.058)
+    static let borderHover = Color.white.opacity(0.17)
+    static let borderFocus = Color.white.opacity(0.32)
+    static let strokeStrong = Color.white.opacity(0.15)
+    static let overlayStroke = Color.white.opacity(0.14)
+    static let surfaceShadow = Color.black.opacity(0.42)
 
     // Primary accent reserved for primary CTAs, active tabs, progress, and brand mark.
     static let accent = Color(hex: accentHex)
-    static let accentLight = Color(hex: 0xF47044)
+    static let accentLight = Color(hex: 0xF57B51)
     static let accentSoft = accent.opacity(0.12)
     static let accentBorder = accent.opacity(0.34)
 
-    static let textPrimary = Color.white.opacity(0.92)
-    static let textSecondary = Color.white.opacity(0.58)
-    static let textTertiary = Color.white.opacity(0.36)
+    static let textPrimary = Color.white.opacity(0.95)
+    static let textSecondary = Color.white.opacity(0.65)
+    static let textTertiary = Color.white.opacity(0.42)
 
-    // Muted semantic colors.
-    static let channelMe = Color(hex: 0x7BA9E8)
-    static let statusListening = Color(hex: 0xE5484D)
-    static let statusProcessing = Color(hex: 0x5B9CF6)
-    static let statusDone = Color(hex: 0x30A46C)
-    static let statusLoading = Color(hex: 0xE5A830)
-    static let statusFailed = Color(hex: 0xE59330)
+    // High-contrast semantic status tokens matching zertyn-ui status-tokens (dark).
+    static let channelMe = Color(hex: 0x60A5FA)
+    static let statusListening = Color(hex: 0xF87171)
+    static let statusProcessing = Color(hex: 0x60A5FA)
+    static let statusDone = Color(hex: 0x34D399)
+    static let statusLoading = Color(hex: 0xFBBF24)
+    static let statusFailed = Color(hex: 0xFBBF24)
 
     // Single cohesive typeface family (SF Pro).
     static let titleFont = Font.system(size: titleSize, weight: .bold, design: .default)
@@ -297,6 +297,41 @@ extension View {
 
     func granipaSecondaryControl() -> some View {
         buttonStyle(GranipaSecondaryButtonStyle())
+    }
+
+    func granipaAskControl() -> some View {
+        buttonStyle(GranipaAskButtonStyle())
+    }
+}
+
+/// Prominent yet restrained spotlight pill for primary "Ask" triggers.
+struct GranipaAskButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = Capsule(style: .continuous)
+        configuration.label
+            .foregroundStyle(Theme.textPrimary.opacity(isEnabled ? 0.96 : 0.45))
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6.5)
+            .background(
+                hovering && isEnabled ? Color(hex: 0x24262C) : Theme.cardElevated,
+                in: shape)
+            .overlay(
+                shape
+                    .stroke(
+                        hovering && isEnabled
+                            ? Theme.accent.opacity(0.52)
+                            : Theme.accent.opacity(0.30),
+                        lineWidth: 1)
+                    .allowsHitTesting(false))
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : Theme.springPress, value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: Theme.motionFast), value: hovering)
+            .onHover { hovering = $0 }
     }
 }
 

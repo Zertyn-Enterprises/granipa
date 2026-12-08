@@ -270,14 +270,15 @@ struct HomeView: View {
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                DestinationHeader(title: title)
-                    .padding(.bottom, 18)
+                DestinationHeader(
+                    title: title,
+                    onAsk: !scoped.isEmpty && !searching ? { showLibraryAsk = true } : nil
+                )
+                .padding(.bottom, 18)
 
                 HomeLibraryFilterStrip(
                     selection: filter,
                     counts: counts,
-                    canAsk: !scoped.isEmpty && !searching,
-                    onAsk: { showLibraryAsk = true },
                     onSelect: selectFilter)
                 .padding(.bottom, 20)
 
@@ -370,7 +371,8 @@ struct HomeView: View {
         .background(Theme.canvasBg)
         .sheet(isPresented: $showLibraryAsk) {
             LibraryAskSheet(
-                scopeTitle: folder?.name ?? "recent meetings",
+                scopeTitle: folder?.name ?? "All meetings",
+                folderID: folder?.id,
                 meetings: scoped)
         }
         .task(id: statusSignature) {
@@ -461,16 +463,15 @@ struct HomeView: View {
     private func batchEnhanceProgressBanner(current: Int, total: Int) -> some View {
         let ratio = CGFloat(max(0, current)) / CGFloat(max(1, total))
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.mini)
-                Text("Writing AI notes (\(current) of \(total))…")
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 9) {
+                PixelGridLoader(variant: .drive, cellSize: 2.8, gap: 1.1, color: Theme.accentLight)
+                ThinkingShimmer(text: "Writing AI notes (\(current) of \(total))…", fontSize: 12)
                 Spacer()
                 Button("Stop") { app.cancelBatchEnhance() }
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(Theme.textSecondary)
                     .buttonStyle(.plain)
+                    .hoverHighlight(cornerRadius: 5)
             }
             ThinProgressBar(progress: Double(ratio), height: 2.5)
         }
@@ -556,8 +557,6 @@ private struct HomeFilterCounts {
 private struct HomeLibraryFilterStrip: View {
     let selection: HomeLibraryFilter
     let counts: HomeFilterCounts
-    var canAsk = false
-    var onAsk: () -> Void = {}
     let onSelect: (HomeLibraryFilter) -> Void
 
     var body: some View {
@@ -569,22 +568,7 @@ private struct HomeLibraryFilterStrip: View {
             underlineColor: Theme.textPrimary,
             underlineID: "filter-underline",
             onSelect: onSelect
-        ) {
-            if canAsk {
-                Button(action: onAsk) {
-                    Label("Ask", systemImage: "text.bubble")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(PressFadeButtonStyle())
-                .hoverHighlight(cornerRadius: 6)
-                .padding(.bottom, 5)
-                .help("Ask a question across these meetings")
-            }
-        }
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Library filter")
     }

@@ -214,7 +214,8 @@ enum DiarizationService {
             transcript: transcript, speakerLabels: labels)
         let raw: String
         do {
-            raw = try await LLMService.generate(providerID: providerID, prompt: prompt)
+            raw = try await LLMService.generate(
+                providerID: providerID, prompt: prompt, fast: true, timeout: 60)
         } catch {
             log.warning("name inference skipped: \(error.localizedDescription, privacy: .public)")
             return (systemSegments, [:])

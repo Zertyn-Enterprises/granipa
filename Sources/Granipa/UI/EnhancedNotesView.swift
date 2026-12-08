@@ -58,14 +58,21 @@ struct EnhancedNotesView: View {
     var body: some View {
         Group {
             if isEnhancing {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("Writing notes with \(providerName())…")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
+                VStack(spacing: 12) {
+                    AgentLoadingState(
+                        label: "Writing notes with \(providerName())…",
+                        variant: .orbit,
+                        since: app.workStartedAt(for: meetingID),
+                        tint: Theme.accentLight)
                     Text("Turning rough notes and transcript into structured notes.")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Theme.textTertiary)
+                    Button("Stop") {
+                        app.cancelEnhancement(meetingID: meetingID)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .granipaSecondaryControl()
+                    .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let meeting,

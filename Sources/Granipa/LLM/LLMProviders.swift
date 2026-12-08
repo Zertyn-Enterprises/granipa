@@ -62,7 +62,7 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
         case "grok":
             var args = arguments
             if fast {
-                args += ["--reasoning-effort", "low", "--tools", ""]
+                args += ["--reasoning-effort", "low"]
             }
             return (args, .plainText)
 
@@ -144,6 +144,7 @@ enum LLMProviders {
                 "--no-plan",
                 "--no-subagents",
                 "--disable-web-search",
+                "--tools", "",
                 "--max-turns", "1",
             ],
             promptViaStdin: false,

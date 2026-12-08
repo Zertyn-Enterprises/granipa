@@ -174,7 +174,9 @@ struct MeetingOverviewView: View {
         CenteredProcessingProgress(
             title: title(busy),
             detail: busy.detail,
-            progress: busy == .processing ? app.processingProgress(for: meeting.id) : nil)
+            progress: busy == .processing ? app.processingProgress(for: meeting.id) : nil,
+            startedAt: app.workStartedAt(for: meeting.id),
+            onCancel: isEnhancing ? { app.cancelEnhancement(meetingID: meeting.id) } : nil)
     }
 
     private func populated(
@@ -223,32 +225,34 @@ struct MeetingOverviewView: View {
 
     private func compactProgress(_ busy: OverviewPresentation.Busy) -> some View {
         let fraction = busy == .processing ? app.processingProgress(for: meeting.id) : nil
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(title(busy))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
+        let started = app.workStartedAt(for: meeting.id)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 9) {
+                PixelGridLoader(variant: .drive, cellSize: 3, gap: 1.2, color: Theme.accentLight)
+                ThinkingShimmer(text: title(busy), fontSize: 12.5)
                 Spacer(minLength: 0)
                 if let fraction, fraction > 0 {
                     Text("\(Int((fraction * 100).rounded()))%")
-                        .font(.system(size: 11.5).monospacedDigit())
+                        .font(.system(size: 11.5, design: .monospaced).monospacedDigit())
                         .foregroundStyle(Theme.textTertiary)
+                } else if let started {
+                    ElapsedClockText(since: started)
+                }
+                if isEnhancing {
+                    Button("Cancel") { app.cancelEnhancement(meetingID: meeting.id) }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .buttonStyle(.plain)
+                        .hoverHighlight(cornerRadius: 5)
                 }
             }
             if let fraction {
                 ThinProgressBar(progress: fraction, trackColor: Color.white.opacity(0.07), height: 2.5)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            Color.white.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
+        .card(cornerRadius: Theme.radiusS)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title(busy))
     }
@@ -530,13 +534,7 @@ struct MeetingTranscriptView: View {
             } else if live == nil, shown.isEmpty, case .failed(let message) = loadPhase {
                 loadFailed(message: message)
             } else if shown.isEmpty, live == nil, case .loading = loadPhase {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text("Loading transcript…")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                TranscriptSkeletonView()
             } else if shown.isEmpty, live == nil, isProcessing {
                 CenteredProcessingProgress(
                     title: processingStage?.title ?? "Processing this recording…",
@@ -637,10 +635,9 @@ struct MeetingTranscriptView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 28)
                     .padding(.vertical, 14)
-                    .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .onAppear {
                     if let target = scrollToSegmentID, rows.contains(where: { $0.id == target }) {
@@ -751,8 +748,7 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
-        .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func speakerMenu(speakers: [String]) -> some View {
@@ -849,26 +845,37 @@ private struct CenteredProcessingProgress: View {
     let title: String
     let detail: String
     let progress: Double?
+    var startedAt: Date? = nil
+    var onCancel: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if let progress {
-                VStack(spacing: 8) {
-                    Text(progress > 0 ? "\(title) \(Int((progress * 100).rounded()))%" : title)
-                        .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Theme.textPrimary)
+                VStack(spacing: 9) {
+                    AgentLoadingState(
+                        label: progress > 0 ? "\(title) \(Int((progress * 100).rounded()))%" : title,
+                        variant: .drive,
+                        since: startedAt,
+                        tint: Theme.accentLight)
                     ThinProgressBar(progress: progress, trackColor: Color.white.opacity(0.08), height: 3)
-                        .frame(width: 220)
+                        .frame(width: 240)
                 }
             } else {
-                ProgressView()
-                Text(title)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
+                AgentLoadingState(
+                    label: title,
+                    variant: .orbit,
+                    since: startedAt,
+                    tint: Theme.accentLight)
             }
             Text(detail)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textTertiary)
+            if let onCancel {
+                Button("Stop", action: onCancel)
+                    .font(.system(size: 12, weight: .medium))
+                    .granipaSecondaryControl()
+                    .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

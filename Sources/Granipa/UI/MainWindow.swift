@@ -109,6 +109,17 @@ struct MainWindow: View {
         .environment(\.openAISettings) {
             openEmbeddedSettings(section: .ai)
         }
+        .sheet(isPresented: Binding(
+            get: { app.showGlobalAsk },
+            set: { app.showGlobalAsk = $0 })
+        ) {
+            let folder = app.selectedFolderID.flatMap { id in app.folders.first { $0.id == id } }
+            let scoped = folder.map { f in app.meetings.filter { $0.folderID == f.id } } ?? app.meetings
+            LibraryAskSheet(
+                scopeTitle: folder?.name ?? "All meetings",
+                folderID: folder?.id,
+                meetings: scoped)
+        }
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
         .frame(
@@ -151,13 +162,15 @@ struct MainWindow: View {
             if app.recorder.isRecording {
                 CaptionsOverlayController.shared.resetDismissed()
                 openWindow(id: "recording-hud")
+            } else {
+                // Never leave a floating system-wide overlay stuck on screen after recording ends;
+                // post-meeting progress lives inside the sidebar and meeting view.
+                dismissWindow(id: "recording-hud")
             }
         }
         .onChange(of: app.processingMeetingID) {
             if app.processingMeetingID == nil, !app.recorder.isRecording {
                 dismissWindow(id: "recording-hud")
-            } else if app.processingMeetingID != nil {
-                openWindow(id: "recording-hud")
             }
         }
         .alert(

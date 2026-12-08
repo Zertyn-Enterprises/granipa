@@ -263,18 +263,20 @@ struct StatefulCopyButton: View {
     }
 }
 
-/// Subtle sweeping shimmer label while waiting for the first streaming token
-/// (inspired by zertyn-ui's thinking-shimmer; static when Reduce Motion is enabled).
+/// Subtle sweeping shimmer label while waiting for streaming tokens or work
+/// (ported from `zertyn-ui/agentes/thinking-shimmer`; static under Reduce Motion).
 struct ThinkingShimmer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
+    var fontSize: CGFloat = 12.5
+    var duration: Double = 1.65
     @State private var phase: CGFloat = -0.6
 
     var body: some View {
         let base = Text(text)
-            .font(.system(size: 12.5, weight: .medium))
+            .font(.system(size: fontSize, weight: .medium))
         if reduceMotion {
-            base.foregroundStyle(Theme.textTertiary)
+            base.foregroundStyle(Theme.textSecondary)
         } else {
             base
                 .foregroundStyle(Theme.textTertiary)
@@ -284,13 +286,13 @@ struct ThinkingShimmer: View {
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0),
-                                .init(color: .white.opacity(0.65), location: 0.5),
+                                .init(color: .white.opacity(0.82), location: 0.5),
                                 .init(color: .clear, location: 1),
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
-                        .frame(width: width * 0.55)
+                        .frame(width: width * 0.52)
                         .offset(x: phase * width)
                     }
                     .mask(base)
@@ -298,12 +300,230 @@ struct ThinkingShimmer: View {
                 }
                 .onAppear {
                     phase = -0.6
-                    withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) {
+                    withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
                         phase = 1.25
                     }
                 }
         }
     }
+}
+
+/// 3×3 pixel-grid wavefront loader ported 1:1 from `zertyn-ui/agentes/loading-state`.
+/// Freezes smoothly to a dim static grid when Reduce Motion is enabled.
+struct PixelGridLoader: View {
+    enum Variant { case drive, dots, orbit }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var variant: Variant = .drive
+    var cellSize: CGFloat = 4
+    var gap: CGFloat = 1.5
+    var color: Color = Theme.textPrimary
+
+    private static let chevronDelays: [Double?] = (0..<9).map { i in
+        let r = i / 3, c = i % 3
+        return Double(c + abs(r - 1)) * 0.09
+    }
+    private static let orbitOrder = [0, 1, 2, 5, 8, 7, 6, 3]
+    private static let orbitDelays: [Double?] = (0..<9).map { i in
+        orbitOrder.firstIndex(of: i).map { Double($0) * 0.11 }
+    }
+
+    private var delays: [Double?] { variant == .orbit ? Self.orbitDelays : Self.chevronDelays }
+    private var cycle: Double { variant == .orbit ? 0.95 : 0.65 }
+    private var isRound: Bool { variant == .dots }
+
+    var body: some View {
+        if reduceMotion {
+            grid(at: 0, frozen: true)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+                grid(at: ctx.date.timeIntervalSinceReferenceDate, frozen: false)
+            }
+        }
+    }
+
+    private func grid(at time: TimeInterval, frozen: Bool) -> some View {
+        VStack(spacing: gap) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(0..<3, id: \.self) { col in
+                        let delay = delays[row * 3 + col]
+                        let alpha = cellOpacity(delay: delay, time: time, frozen: frozen)
+                        if isRound {
+                            Circle()
+                                .fill(color.opacity(alpha))
+                                .frame(width: cellSize, height: cellSize)
+                        } else {
+                            RoundedRectangle(cornerRadius: max(0.8, cellSize * 0.25), style: .continuous)
+                                .fill(color.opacity(alpha))
+                                .frame(width: cellSize, height: cellSize)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func cellOpacity(delay: Double?, time: TimeInterval, frozen: Bool) -> Double {
+        guard let delay else { return 0.08 }
+        if frozen { return 0.35 }
+        let shifted = (time - delay).truncatingRemainder(dividingBy: cycle)
+        let phase = (shifted < 0 ? shifted + cycle : shifted) / cycle
+        // Exact `zt-loading-pixel-on` envelope: 0%/100% 0.15, 18%..42% 1.0, 62% 0.15.
+        if phase < 0.18 {
+            let t = phase / 0.18
+            return 0.15 + 0.85 * (t * t * (3 - 2 * t))
+        }
+        if phase <= 0.42 { return 1.0 }
+        if phase < 0.62 {
+            let t = (phase - 0.42) / 0.20
+            return 1.0 - 0.85 * (t * t * (3 - 2 * t))
+        }
+        return 0.15
+    }
+}
+
+/// Tabular-nums mono elapsed clock (`2.4s`, `1m 08.1s`) matching `zertyn-ui/agentes/loading-state`.
+struct ElapsedClockText: View {
+    let since: Date
+    var fontSize: CGFloat = 11
+
+    var body: some View {
+        TimelineView(.periodic(from: since, by: 0.1)) { ctx in
+            Text(Self.format(max(0, ctx.date.timeIntervalSince(since))))
+                .font(.system(size: fontSize, design: .monospaced).monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    static func format(_ seconds: TimeInterval) -> String {
+        if seconds < 60 { return String(format: "%.1fs", seconds) }
+        let mins = Int(seconds) / 60
+        let rem = seconds - Double(mins * 60)
+        return String(format: "%dm %04.1fs", mins, rem)
+    }
+}
+
+/// Paired `PixelGridLoader` + shimmering label + live mono timer (`zertyn-ui/agentes/loading-state`).
+struct AgentLoadingState: View {
+    let label: String
+    var variant: PixelGridLoader.Variant = .drive
+    var since: Date? = nil
+    var tint: Color = Theme.textPrimary
+
+    var body: some View {
+        HStack(spacing: 9) {
+            PixelGridLoader(variant: variant, color: tint)
+            ThinkingShimmer(text: label, fontSize: 13)
+            if let since {
+                ElapsedClockText(since: since, fontSize: 11.5)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+    }
+}
+
+/// High-contrast semantic status pill ported from `zertyn-ui/feedback/animated-badge`.
+struct AnimatedStatusBadge: View {
+    enum Status { case neutral, info, success, warning, danger, loading }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let status: Status
+    let text: String
+    @State private var pulse = false
+
+    private var tint: Color {
+        switch status {
+        case .neutral: Theme.textSecondary
+        case .info, .loading: Theme.statusProcessing
+        case .success: Theme.statusDone
+        case .warning: Theme.statusFailed
+        case .danger: Theme.statusListening
+        }
+    }
+
+    var body: some View {
+        let shape = Capsule(style: .continuous)
+        HStack(spacing: 5.5) {
+            if status == .loading {
+                PixelGridLoader(variant: .dots, cellSize: 2.4, gap: 1.0, color: tint)
+            } else {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 5.5, height: 5.5)
+            }
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(status == .neutral ? Theme.textSecondary : tint)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background {
+            shape.fill(
+                status == .neutral
+                    ? Theme.surfaceCard
+                    : tint.opacity((status == .loading || status == .danger) && !reduceMotion && pulse ? 0.17 : 0.09))
+        }
+        .overlay(
+            shape
+                .stroke(status == .neutral ? Theme.border : tint.opacity(0.28), lineWidth: 1)
+                .allowsHitTesting(false))
+        .onAppear {
+            guard !reduceMotion, status == .loading || status == .danger else { return }
+            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+/// Skeleton loading bars ported from `zertyn-ui/feedback/skeleton-reveal`.
+struct TranscriptSkeletonView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(0..<5, id: \.self) { row in
+                HStack(alignment: .top, spacing: 14) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.white.opacity(opacity))
+                        .frame(width: 34, height: 11)
+                        .padding(.top, 3)
+                    VStack(alignment: .leading, spacing: 7) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(opacity * 1.25))
+                            .frame(width: row.isMultiple(of: 2) ? 74 : 96, height: 11)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.white.opacity(opacity))
+                            .frame(maxWidth: row == 1 ? 320 : .infinity)
+                            .frame(height: 12)
+                        if !row.isMultiple(of: 3) {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.white.opacity(opacity))
+                                .frame(maxWidth: row.isMultiple(of: 2) ? 460 : 280)
+                                .frame(height: 12)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+        .accessibilityLabel("Loading transcript")
+    }
+
+    private var opacity: Double { reduceMotion ? 0.06 : (pulse ? 0.095 : 0.045) }
 }
 
 /// Shared underlined horizontal tab / filter strip with `matchedGeometryEffect` glide.
@@ -470,10 +690,12 @@ struct PulsingDot: View {
 }
 
 extension View {
-    /// Applies borderless menu chrome without macOS 26 orange `.tint` bleed.
+    /// Renders custom SwiftUI `Menu` labels verbatim (fixing macOS `borderlessButton`
+    /// flipping trailing chevrons to the left) without macOS 26 orange `.tint` bleed.
     func neutralBorderlessMenu(tint: Color = Theme.textPrimary) -> some View {
         self
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .tint(tint)
     }

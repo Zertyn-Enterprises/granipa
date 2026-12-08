@@ -51,7 +51,7 @@ and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
   `[MM:SS]`/`[#1 MM:SS]` citations, copy, regenerate), and `Notes`. Exports:
   Markdown, `.srt`, `.vtt`, mixed `.m4a` audio (`AVMutableComposition`), plus
   one-click copy formatted for Slack and Notion.
-- **Database & Storage:** Append-only migrations `v1..v11`:
+- **Database & Storage:** Append-only migrations `v1..v12`:
   - `v9-perf-indexes` — 8 query indexes across meetings, segments, webhooks,
     dictation, and clipboard.
   - `v10-fts5-search` — `meeting_fts` and `segment_fts` virtual tables
@@ -59,6 +59,8 @@ and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
   - `v11-voiceprints` — `speakerVoiceprint` and `meetingSpeakerEmbedding`
     (cascade delete) storing local 256-dim Float32 FluidAudio embeddings matched
     via `vDSP` before calling the LLM; manageable in *Settings → AI*.
+  - `v12-ask-history` — `askThread` and `askMessage` persisting single-meeting
+    (cascade delete) and cross-meeting multi-turn Ask conversations + citations.
   - *Settings → General → Storage & startup* shows live saved audio disk usage
     with one-click cleanup (`30d` / `90d` / `All`) preserving transcripts & notes.
 - **Audio & Transcription:**
@@ -76,7 +78,7 @@ and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
 
 ## Verification
 
-- `swift test --no-parallel`: 483 tests in 77 suites (all passing; live TCP,
+- `swift test --no-parallel`: 485 tests in 77 suites (all passing; live TCP,
   pasteboard, and AVFoundation playback suites require host access).
 - `python3 Tests/Shell/test_bundle_signing.py`: 16/16 passing.
 - `./Scripts/bundle.sh release` + `codesign --verify --deep --strict build/Grañipa.app`.

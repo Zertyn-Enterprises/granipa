@@ -1,12 +1,58 @@
 import Foundation
+import GRDB
 
-struct AskCitation: Equatable, Hashable, Sendable, Identifiable {
+struct AskCitation: Codable, Equatable, Hashable, Sendable, Identifiable {
     let label: String
     let seconds: Double
     let meetingID: String?
     let meetingTitle: String?
 
     var id: String { "\(meetingID ?? "self")|\(Int(seconds.rounded()))|\(label)" }
+}
+
+struct AskThread: Codable, Identifiable, Equatable, Hashable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "askThread"
+
+    var id: String
+    var scopeKey: String
+    var meetingID: String?
+    var title: String
+    var scopeTitle: String
+    var createdAt: Date
+    var updatedAt: Date
+
+    static func meetingScopeKey(_ meetingID: String) -> String { "meeting:\(meetingID)" }
+    static func libraryScopeKey(folderID: String?) -> String {
+        folderID.map { "folder:\($0)" } ?? "library:all"
+    }
+}
+
+struct AskMessageRecord: Codable, Identifiable, Equatable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "askMessage"
+
+    var id: String
+    var threadID: String
+    var question: String
+    var answer: String
+    var citationsJSON: String?
+    var elapsedSeconds: Double?
+    var providerID: String?
+    var createdAt: Date
+
+    func toExchange() -> AskExchange {
+        let decoded: [AskCitation] = citationsJSON
+            .flatMap { $0.data(using: .utf8) }
+            .flatMap { try? JSONDecoder().decode([AskCitation].self, from: $0) } ?? []
+        return AskExchange(
+            id: id,
+            question: question,
+            answer: answer,
+            citations: decoded,
+            isStreaming: false,
+            elapsedSeconds: elapsedSeconds,
+            providerID: providerID,
+            error: nil)
+    }
 }
 
 struct AskExchange: Identifiable, Equatable, Sendable {
@@ -16,6 +62,7 @@ struct AskExchange: Identifiable, Equatable, Sendable {
     var citations: [AskCitation]
     var isStreaming: Bool
     var elapsedSeconds: Double? = nil
+    var providerID: String? = nil
     var error: String?
 }
 

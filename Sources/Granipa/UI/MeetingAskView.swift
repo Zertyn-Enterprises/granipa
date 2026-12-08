@@ -1,21 +1,30 @@
 import SwiftUI
 import Synchronization
 
-/// Single-meeting Q&A view with live token streaming, inline clickable `[12:34]`
-/// citations, Fast/Full context mode, elapsed timer, copy, and regenerate.
+/// Single-meeting Ask AI workspace with persisted thread history (`v12-ask-history`),
+/// live token streaming, inline provider switcher, `zertyn-ui` 3×3 pixel loader,
+/// and collapsible clickable `[12:34]` citations.
 struct MeetingAskView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openAISettings) private var openAISettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("askFastMode") private var fastMode = true
+    @AppStorage("llmProvider") private var providerID = "claude"
     let meeting: Meeting
     let segments: [TranscriptSegment]
     let onJumpToSeconds: (Double) -> Void
 
+    @State private var threads: [AskThread] = []
+    @State private var activeThreadID = UUID().uuidString
     @State private var exchanges: [AskExchange] = []
+    @State private var showHistory = false
     @State private var draft = ""
     @State private var activeTask: Task<Void, Never>?
     @State private var activeStartDate: Date?
     @FocusState private var inputFocused: Bool
+
+    private var scopeKey: String { AskThread.meetingScopeKey(meeting.id) }
+    private var isRunning: Bool { activeTask != nil }
 
     private var hasContext: Bool {
         !segments.isEmpty
@@ -23,95 +32,224 @@ struct MeetingAskView: View {
             || !(meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
-    private var isRunning: Bool { activeTask != nil }
-
     private var maxDuration: Double? {
         segments.map(\.endSeconds).filter(\.isFinite).max()
     }
 
-    private var scopeSummary: String {
-        let provider = askProviderShortName()
+    private var contextBadge: String {
         if let dur = maxDuration, dur >= 60 {
-            return "\(provider) · \(Int((dur / 60).rounded()))m transcript"
+            return "\(Int((dur / 60).rounded()))m transcript"
         }
-        return provider
+        return segments.isEmpty ? "Notes only" : "\(segments.count) lines"
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             if !hasContext {
                 EmptyStateView(
-                    icon: "text.bubble",
+                    icon: "sparkles",
                     title: "Nothing to ask yet",
-                    message: "Record or write notes in this meeting first, then ask questions here.")
+                    message: "Record audio or write notes in this meeting first, then ask questions here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if exchanges.isEmpty {
-                                AskEmptyStarter(
-                                    title: "Ask about this meeting",
-                                    subtitle: "Streams locally via \(askProviderShortName()) with clickable transcript timestamps.",
-                                    starters: MeetingAskService.starterQuestions,
-                                    disabled: isRunning,
-                                    onPick: ask)
-                            } else {
-                                ForEach(exchanges) { exchange in
-                                    AskExchangeRow(
-                                        exchange: exchange,
-                                        thinkingLabel: "Thinking with \(askProviderShortName())…",
-                                        startDate: exchange.isStreaming ? activeStartDate : nil,
-                                        renderedMarkdown: CitationParser.linkifyTimestamps(
-                                            in: exchange.answer, maxDuration: maxDuration),
-                                        openAISettings: openAISettings,
-                                        onOpenCitationURL: handleCitationURL,
-                                        onTapCitation: { onJumpToSeconds($0.seconds) },
-                                        onRegenerate: isRunning ? nil : { ask(exchange.question) }
-                                    )
-                                    .id(exchange.id)
-                                }
-                            }
-                        }
+                HStack(spacing: 0) {
+                    if showHistory {
+                        AskHistoryRail(
+                            threads: threads,
+                            activeThreadID: activeThreadID,
+                            showScope: false,
+                            onNew: startNewThread,
+                            onSelect: selectThread,
+                            onDelete: deleteThread
+                        )
+                        .frame(width: 224)
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                        Rectangle().fill(Theme.borderSubtle).frame(width: 1)
+                    }
+
+                    VStack(spacing: 0) {
+                        meetingAskSubbar
+                        Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+
+                        conversationCanvas
+
+                        AskPromptComposer(
+                            placeholder: "Ask a question about this meeting…",
+                            draft: $draft,
+                            fastMode: $fastMode,
+                            providerID: $providerID,
+                            isRunning: isRunning,
+                            focus: $inputFocused,
+                            onStop: { cancelActive(markCancelled: true) },
+                            onSubmit: submitDraft
+                        )
                         .padding(.horizontal, 28)
-                        .padding(.vertical, 22)
-                        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+                        .padding(.top, 8)
+                        .padding(.bottom, 16)
+                        .frame(maxWidth: Theme.maxReadingColumnWidth + 56)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .onChange(of: exchanges.last?.answer.count) {
-                        if let last = exchanges.last {
-                            proxy.scrollTo(last.id, anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: exchanges.count) {
-                        if let last = exchanges.last {
-                            proxy.scrollTo(last.id, anchor: .bottom)
-                        }
-                    }
                 }
-
-                Rectangle().fill(Theme.borderSubtle).frame(height: 1)
-                AskComposerBar(
-                    placeholder: "Ask about this meeting…",
-                    draft: $draft,
-                    fastMode: $fastMode,
-                    isRunning: isRunning,
-                    metaLabel: scopeSummary,
-                    showClear: !exchanges.isEmpty && !isRunning,
-                    focus: $inputFocused,
-                    onClear: { exchanges.removeAll() },
-                    onStop: cancelActive,
-                    onSubmit: submitDraft
-                )
-                .padding(.horizontal, 28)
-                .padding(.vertical, 12)
-                .frame(maxWidth: Theme.maxReadingColumnWidth + 56)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .background(Theme.canvasBg)
-        .onAppear { inputFocused = true }
+        .task(id: meeting.id) {
+            loadThreads(selectLatest: true)
+            inputFocused = true
+        }
         .onDisappear { cancelActive(markCancelled: false) }
+    }
+
+    private var meetingAskSubbar: some View {
+        HStack(spacing: 8) {
+            Button {
+                if reduceMotion { showHistory.toggle() }
+                else { withAnimation(Theme.easeOutCurve) { showHistory.toggle() } }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("History")
+                        .font(.system(size: 12, weight: .medium))
+                    if !threads.isEmpty {
+                        Text("\(threads.count)")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.06), in: Capsule())
+                    }
+                }
+                .foregroundStyle(showHistory ? Theme.textPrimary : Theme.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(
+                    showHistory ? Theme.fillSubtle : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressFadeButtonStyle())
+            .hoverHighlight(cornerRadius: 6)
+            .help("Toggle conversation history")
+
+            Text("·")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textTertiary)
+            Text(contextBadge)
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+
+            Spacer()
+
+            if !exchanges.isEmpty && !isRunning {
+                Button {
+                    startNewThread()
+                } label: {
+                    Label("New chat", systemImage: "square.and.pencil")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFadeButtonStyle())
+                .hoverHighlight(cornerRadius: 6)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var conversationCanvas: some View {
+        if exchanges.isEmpty {
+            VStack(spacing: 0) {
+                Spacer(minLength: 16)
+                AskStarterPanel(
+                    title: "Ask about this meeting",
+                    subtitle: "Grounded answers with clickable timestamps from your transcript and notes.",
+                    starters: [
+                        ("checkmark.seal", "What were the key decisions?"),
+                        ("exclamationmark.circle", "Any open risks or blockers?"),
+                        ("arrow.turn.down.right", "What are the main follow-ups and owners?"),
+                    ],
+                    disabled: isRunning,
+                    onPick: ask
+                )
+                .frame(maxWidth: 520)
+                .padding(.horizontal, 28)
+                Spacer(minLength: 16)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        ForEach(exchanges) { exchange in
+                            AskExchangeCard(
+                                exchange: exchange,
+                                loadingLabel: "Thinking with \(askProviderLabel(providerID))…",
+                                startDate: exchange.isStreaming ? activeStartDate : nil,
+                                renderedMarkdown: CitationParser.linkifyTimestamps(
+                                    in: exchange.answer, maxDuration: maxDuration),
+                                openAISettings: openAISettings,
+                                onOpenCitationURL: handleCitationURL,
+                                onTapCitation: { onJumpToSeconds($0.seconds) },
+                                onRegenerate: isRunning ? nil : { ask(exchange.question) }
+                            )
+                            .id(exchange.id)
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 22)
+                    .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .onChange(of: exchanges.last?.answer.count) {
+                    if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+                .onChange(of: exchanges.count) {
+                    if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    private func loadThreads(selectLatest: Bool) {
+        guard let db = app.database else { return }
+        threads = (try? db.fetchAskThreads(scopeKey: scopeKey)) ?? []
+        if selectLatest, let first = threads.first, exchanges.isEmpty {
+            activeThreadID = first.id
+            exchanges = ((try? db.fetchAskMessages(threadID: first.id)) ?? []).map { $0.toExchange() }
+        }
+    }
+
+    private func startNewThread() {
+        cancelActive(markCancelled: false)
+        activeThreadID = UUID().uuidString
+        exchanges = []
+        inputFocused = true
+    }
+
+    private func selectThread(_ thread: AskThread) {
+        cancelActive(markCancelled: false)
+        activeThreadID = thread.id
+        exchanges = ((try? app.database?.fetchAskMessages(threadID: thread.id)) ?? [])
+            .map { $0.toExchange() }
+        inputFocused = true
+    }
+
+    private func deleteThread(_ thread: AskThread) {
+        try? app.database?.deleteAskThread(id: thread.id)
+        threads.removeAll { $0.id == thread.id }
+        if activeThreadID == thread.id {
+            if let next = threads.first {
+                selectThread(next)
+            } else {
+                startNewThread()
+            }
+        }
+        app.noteAskHistoryChanged()
     }
 
     private func handleCitationURL(_ url: URL) -> OpenURLAction.Result {
@@ -130,8 +268,6 @@ struct MeetingAskView: View {
         ask(q)
     }
 
-    private func cancelActive() { cancelActive(markCancelled: true) }
-
     private func cancelActive(markCancelled: Bool) {
         activeTask?.cancel()
         activeTask = nil
@@ -146,20 +282,24 @@ struct MeetingAskView: View {
 
     private func ask(_ question: String) {
         let id = UUID().uuidString
+        let threadID = activeThreadID
         let prior = exchanges
         let useFast = fastMode
+        let selectedProvider = providerID
         let startedAt = Date.now
         activeStartDate = startedAt
         exchanges.append(
             AskExchange(
-                id: id, question: question, answer: "", citations: [], isStreaming: true, error: nil))
+                id: id, question: question, answer: "", citations: [],
+                isStreaming: true, providerID: selectedProvider, error: nil))
 
         let meeting = self.meeting
-        let finalSegments = self.segments.filter(\.isFinal)
-        let sourceSegments = finalSegments.isEmpty ? self.segments : finalSegments
-        let providerID = LLMProviders.currentID
+        let finals = self.segments.filter(\.isFinal)
+        let sourceSegments = finals.isEmpty ? self.segments : finals
         let vocabulary = Glossary.current()
         let duration = maxDuration
+        let db = app.database
+        let key = scopeKey
         let buffer = StreamChunkBuffer()
 
         activeTask = Task {
@@ -183,30 +323,42 @@ struct MeetingAskView: View {
 
             do {
                 let raw = try await LLMService.stream(
-                    providerID: providerID,
+                    providerID: selectedProvider,
                     prompt: prompt,
                     fast: useFast,
                     timeout: 180
-                ) { delta in
-                    buffer.append(delta)
-                }
+                ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 let citations = CitationParser.extractTimestamps(from: trimmed, maxDuration: duration)
+                let elapsed = Date.now.timeIntervalSince(startedAt)
                 if let idx = exchanges.firstIndex(where: { $0.id == id }) {
                     exchanges[idx].answer = trimmed
                     exchanges[idx].citations = citations
-                    exchanges[idx].elapsedSeconds = Date.now.timeIntervalSince(startedAt)
+                    exchanges[idx].elapsedSeconds = elapsed
+                    exchanges[idx].providerID = selectedProvider
                     exchanges[idx].isStreaming = false
+                    let completed = exchanges[idx]
+                    if let db {
+                        _ = try? db.saveAskExchange(
+                            threadID: threadID,
+                            scopeKey: key,
+                            meetingID: meeting.id,
+                            scopeTitle: meeting.title,
+                            exchange: completed,
+                            providerID: selectedProvider)
+                        threads = (try? db.fetchAskThreads(scopeKey: key)) ?? threads
+                        app.noteAskHistoryChanged()
+                    }
                 }
                 app.setAIProviderIssue(nil)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                let msg = MeetingProcessor.enhancementFailureMessage(error, providerID: providerID)
+                let msg = MeetingProcessor.enhancementFailureMessage(error, providerID: selectedProvider)
                 if MeetingProcessor.looksLikeAuthFailure(error.localizedDescription),
-                    let hint = LLMProviders.spec(id: providerID)?.loginHint
+                    let hint = LLMProviders.spec(id: selectedProvider)?.loginHint
                 {
                     app.setAIProviderIssue("AI provider isn't signed in. \(hint)")
                 }
@@ -221,119 +373,236 @@ struct MeetingAskView: View {
     }
 }
 
-/// Cross-meeting Ask sheet with FTS5-ranked retrieval, live streaming, and clickable citations.
+/// Cross-meeting Ask AI studio modal with collapsible persisted thread history,
+/// multi-turn conversations, inline provider selector, and clickable citations.
 struct LibraryAskSheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openAISettings) private var openAISettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("askFastMode") private var fastMode = true
+    @AppStorage("llmProvider") private var providerID = "claude"
     let scopeTitle: String
+    var folderID: String? = nil
     let meetings: [Meeting]
 
+    @State private var threads: [AskThread] = []
+    @State private var activeThreadID = UUID().uuidString
+    @State private var exchanges: [AskExchange] = []
+    @State private var rankedMeetingsByExchange: [String: [Meeting]] = [:]
+    @State private var showHistory = true
     @State private var draft = ""
-    @State private var exchange: AskExchange?
-    @State private var rankedMeetings: [Meeting] = []
     @State private var askTask: Task<Void, Never>?
     @State private var startDate: Date?
     @FocusState private var focused: Bool
 
     private var maxMeetings: Int { fastMode ? 8 : 15 }
     private var isRunning: Bool { askTask != nil }
+    private var scopeKey: String { AskThread.libraryScopeKey(folderID: folderID) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Ask \(scopeTitle)")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text("· \(min(meetings.count, maxMeetings)) of \(meetings.count)")
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(Theme.textTertiary)
-                Spacer()
-                IconActionButton(systemImage: "xmark", help: "Close", size: 24, iconSize: 10.5) {
-                    dismiss()
-                }
+        HStack(spacing: 0) {
+            if showHistory && !threads.isEmpty {
+                AskHistoryRail(
+                    threads: threads,
+                    activeThreadID: activeThreadID,
+                    showScope: true,
+                    onNew: startNewThread,
+                    onSelect: selectThread,
+                    onDelete: deleteThread
+                )
+                .frame(width: 228)
+                .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                Rectangle().fill(Theme.borderSubtle).frame(width: 1)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 13)
 
-            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+            VStack(spacing: 0) {
+                modalHeader
+                Rectangle().fill(Theme.borderSubtle).frame(height: 1)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let exchange {
-                        AskExchangeRow(
-                            exchange: exchange,
-                            thinkingLabel: "Searching \(scopeTitle) with \(askProviderShortName())…",
-                            startDate: exchange.isStreaming ? startDate : nil,
-                            renderedMarkdown: CitationParser.linkifyLibraryCitations(
-                                in: exchange.answer, meetingCount: rankedMeetings.count),
-                            openAISettings: openAISettings.map { fn in { dismiss(); fn() } },
-                            onOpenCitationURL: handleCitationURL,
-                            onTapCitation: openCitation,
-                            onRegenerate: isRunning ? nil : { runAsk(exchange.question) },
-                            showDivider: false
-                        )
-                    } else {
-                        AskEmptyStarter(
-                            title: "Ask across \(scopeTitle)",
-                            subtitle: "Uses local full-text search to pick relevant meetings first, then streams with clickable citations.",
-                            starters: MeetingAskService.libraryStarterQuestions,
-                            disabled: isRunning,
+                if exchanges.isEmpty {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 16)
+                        AskStarterPanel(
+                            title: "What do you want to know?",
+                            subtitle: "Searches summaries, notes, and transcripts across \(meetings.count) \(meetings.count == 1 ? "meeting" : "meetings").",
+                            starters: [
+                                ("sparkles", "Summarize the key decisions from this week"),
+                                ("calendar.badge.clock", "What open action items mention deadlines?"),
+                                ("arrow.triangle.2.circlepath", "Are there any recurring blockers or risks?"),
+                            ],
+                            disabled: isRunning || meetings.isEmpty,
                             onPick: runAsk
                         )
-                        .padding(.top, 4)
+                        .frame(maxWidth: 460)
+                        .padding(.horizontal, 24)
+                        Spacer(minLength: 16)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 22) {
+                                ForEach(exchanges) { item in
+                                    let scoped = rankedMeetingsByExchange[item.id] ?? []
+                                    AskExchangeCard(
+                                        exchange: item,
+                                        loadingLabel: "Searching \(min(meetings.count, maxMeetings)) meetings…",
+                                        startDate: item.isStreaming ? startDate : nil,
+                                        renderedMarkdown: scoped.isEmpty
+                                            ? item.answer
+                                            : CitationParser.linkifyLibraryCitations(
+                                                in: item.answer, meetingCount: scoped.count),
+                                        openAISettings: openAISettings.map { fn in { dismiss(); fn() } },
+                                        onOpenCitationURL: { url in handleCitationURL(url, scoped: scoped) },
+                                        onTapCitation: openCitation,
+                                        onRegenerate: isRunning ? nil : { runAsk(item.question) }
+                                    )
+                                    .id(item.id)
+                                }
+                            }
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 20)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .onChange(of: exchanges.last?.answer.count) {
+                            if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                        }
+                        .onChange(of: exchanges.count) {
+                            if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                        }
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                AskPromptComposer(
+                    placeholder: "Ask across \(scopeTitle)…",
+                    draft: $draft,
+                    fastMode: $fastMode,
+                    providerID: $providerID,
+                    isRunning: isRunning,
+                    focus: $focused,
+                    onStop: cancelActive,
+                    onSubmit: {
+                        let q = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !q.isEmpty, !isRunning else { return }
+                        draft = ""
+                        runAsk(q)
+                    }
+                )
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
-
-            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
-
-            AskComposerBar(
-                placeholder: "Ask across \(scopeTitle)…",
-                draft: $draft,
-                fastMode: $fastMode,
-                isRunning: isRunning,
-                metaLabel: "\(askProviderShortName()) · FTS5 ranked",
-                showClear: exchange != nil && !isRunning,
-                focus: $focused,
-                onClear: { exchange = nil },
-                onStop: {
-                    askTask?.cancel()
-                    askTask = nil
-                    startDate = nil
-                    if exchange?.isStreaming == true {
-                        exchange?.isStreaming = false
-                        if exchange?.answer.isEmpty == true { exchange?.error = "Cancelled." }
-                    }
-                },
-                onSubmit: {
-                    let q = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !q.isEmpty, !isRunning else { return }
-                    draft = ""
-                    runAsk(q)
-                }
-            )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
         }
-        .frame(width: 640, height: 500)
+        .frame(width: threads.isEmpty || !showHistory ? 640 : 840, height: 560)
         .background(Theme.canvasBg)
         .preferredColorScheme(.dark)
-        .onAppear { focused = true }
+        .animation(reduceMotion ? nil : Theme.easeOutCurve, value: showHistory && !threads.isEmpty)
+        .onAppear {
+            loadHistory()
+            focused = true
+        }
         .onDisappear { askTask?.cancel() }
     }
 
-    private func handleCitationURL(_ url: URL) -> OpenURLAction.Result {
+    private var modalHeader: some View {
+        HStack(spacing: 8) {
+            if !threads.isEmpty {
+                IconActionButton(
+                    systemImage: "sidebar.left",
+                    help: showHistory ? "Hide history" : "Show history",
+                    size: 26,
+                    iconSize: 12,
+                    isActive: showHistory
+                ) {
+                    if reduceMotion { showHistory.toggle() }
+                    else { withAnimation(Theme.easeOutCurve) { showHistory.toggle() } }
+                }
+            }
+            Image(systemName: "sparkles")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Theme.accentLight)
+            Text("Ask")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text(scopeTitle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 2.5)
+                .background(Theme.surfaceCard, in: Capsule(style: .continuous))
+                .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
+                .lineLimit(1)
+            Spacer()
+            if !exchanges.isEmpty && !isRunning {
+                IconActionButton(
+                    systemImage: "square.and.pencil",
+                    help: "New conversation",
+                    size: 26,
+                    iconSize: 11.5,
+                    action: startNewThread)
+            }
+            IconActionButton(systemImage: "xmark", help: "Close (Esc)", size: 26, iconSize: 10.5) {
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func loadHistory() {
+        threads = (try? app.database?.fetchLibraryAskThreads()) ?? []
+        showHistory = !threads.isEmpty
+    }
+
+    private func startNewThread() {
+        askTask?.cancel()
+        askTask = nil
+        startDate = nil
+        activeThreadID = UUID().uuidString
+        exchanges = []
+        rankedMeetingsByExchange = [:]
+        focused = true
+    }
+
+    private func selectThread(_ thread: AskThread) {
+        askTask?.cancel()
+        askTask = nil
+        startDate = nil
+        activeThreadID = thread.id
+        exchanges = ((try? app.database?.fetchAskMessages(threadID: thread.id)) ?? [])
+            .map { $0.toExchange() }
+        focused = true
+    }
+
+    private func deleteThread(_ thread: AskThread) {
+        try? app.database?.deleteAskThread(id: thread.id)
+        threads.removeAll { $0.id == thread.id }
+        if activeThreadID == thread.id {
+            if let next = threads.first { selectThread(next) } else { startNewThread() }
+        }
+        app.noteAskHistoryChanged()
+    }
+
+    private func cancelActive() {
+        askTask?.cancel()
+        askTask = nil
+        startDate = nil
+        if let idx = exchanges.indices.last, exchanges[idx].isStreaming {
+            exchanges[idx].isStreaming = false
+            if exchanges[idx].answer.isEmpty { exchanges[idx].error = "Cancelled." }
+        }
+    }
+
+    private func handleCitationURL(_ url: URL, scoped: [Meeting]) -> OpenURLAction.Result {
         guard url.scheme == CitationParser.urlScheme, url.host == "m" else { return .systemAction }
         let parts = url.path.split(separator: "/")
         guard let idxStr = parts.first, let idx = Int(idxStr),
-            idx >= 1, idx <= rankedMeetings.count
+            idx >= 1, idx <= scoped.count
         else { return .handled }
         let secs = parts.count > 1 ? (Double(parts[1]) ?? 0) : 0
-        let target = rankedMeetings[idx - 1]
+        let target = scoped[idx - 1]
         openCitation(
             AskCitation(label: target.title, seconds: secs, meetingID: target.id, meetingTitle: target.title))
         return .handled
@@ -349,19 +618,25 @@ struct LibraryAskSheet: View {
     }
 
     private func runAsk(_ q: String) {
+        let exchangeID = UUID().uuidString
+        let threadID = activeThreadID
         let allScoped = meetings
         let limitCount = maxMeetings
         let useFast = fastMode
         let scope = scopeTitle
+        let key = scopeKey
         let db = app.database
-        let providerID = LLMProviders.currentID
+        let selectedProvider = providerID
         let vocabulary = Glossary.current()
+        let prior = exchanges.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(2)
         let startedAt = Date.now
         let buffer = StreamChunkBuffer()
 
         startDate = startedAt
-        exchange = AskExchange(
-            id: UUID().uuidString, question: q, answer: "", citations: [], isStreaming: true, error: nil)
+        exchanges.append(
+            AskExchange(
+                id: exchangeID, question: q, answer: "", citations: [],
+                isStreaming: true, providerID: selectedProvider, error: nil))
 
         askTask = Task {
             let (selected, excerpts): ([Meeting], [String: String]) = await TaskSupport.runDetached(
@@ -371,52 +646,73 @@ struct LibraryAskSheet: View {
                     question: q, scopedMeetings: allScoped, limit: limitCount, fast: useFast, database: db)
             }
             guard !Task.isCancelled else { return }
-            rankedMeetings = selected
+            rankedMeetingsByExchange[exchangeID] = selected
 
-            let prompt = MeetingAskService.buildLibraryPrompt(
+            var prompt = MeetingAskService.buildLibraryPrompt(
                 meetings: selected,
                 excerptsByMeeting: excerpts,
                 scopeTitle: scope,
                 question: q,
                 vocabulary: vocabulary,
                 fast: useFast)
+            if !prior.isEmpty {
+                let hist = prior.map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
+                prompt += "\n\n## Previous Q&A in this thread\n\(hist)"
+            }
 
             let flusher = startStreamFlushLoop(buffer: buffer) { delta in
-                exchange?.answer += delta
+                if let idx = exchanges.firstIndex(where: { $0.id == exchangeID }) {
+                    exchanges[idx].answer += delta
+                }
             }
             defer { flusher.cancel() }
 
             do {
                 let raw = try await LLMService.stream(
-                    providerID: providerID,
+                    providerID: selectedProvider,
                     prompt: prompt,
                     fast: useFast,
                     timeout: 180
-                ) { delta in
-                    buffer.append(delta)
-                }
+                ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                exchange?.answer = trimmed
-                exchange?.citations = CitationParser.extractLibraryCitations(
-                    from: trimmed, meetings: selected)
-                exchange?.elapsedSeconds = Date.now.timeIntervalSince(startedAt)
-                exchange?.isStreaming = false
+                let citations = CitationParser.extractLibraryCitations(from: trimmed, meetings: selected)
+                let elapsed = Date.now.timeIntervalSince(startedAt)
+                if let idx = exchanges.firstIndex(where: { $0.id == exchangeID }) {
+                    exchanges[idx].answer = trimmed
+                    exchanges[idx].citations = citations
+                    exchanges[idx].elapsedSeconds = elapsed
+                    exchanges[idx].providerID = selectedProvider
+                    exchanges[idx].isStreaming = false
+                    let completed = exchanges[idx]
+                    if let db {
+                        _ = try? db.saveAskExchange(
+                            threadID: threadID,
+                            scopeKey: key,
+                            meetingID: nil,
+                            scopeTitle: scope,
+                            exchange: completed,
+                            providerID: selectedProvider)
+                        threads = (try? db.fetchLibraryAskThreads()) ?? threads
+                        app.noteAskHistoryChanged()
+                    }
+                }
                 app.setAIProviderIssue(nil)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                exchange?.error = MeetingProcessor.enhancementFailureMessage(error, providerID: providerID)
-                exchange?.isStreaming = false
+                if let idx = exchanges.firstIndex(where: { $0.id == exchangeID }) {
+                    exchanges[idx].error = MeetingProcessor.enhancementFailureMessage(
+                        error, providerID: selectedProvider)
+                    exchanges[idx].isStreaming = false
+                }
             }
             startDate = nil
             askTask = nil
         }
     }
 
-    /// Uses FTS5 keyword hits to prioritize the most relevant meetings before
-    /// filling any remaining slots with the newest meetings in scope.
     nonisolated private static func gatherRankedContext(
         question: String,
         scopedMeetings: [Meeting],
@@ -429,8 +725,7 @@ struct LibraryAskSheet: View {
         var seen = Set<String>()
 
         if let db = database {
-            let keywords = MeetingAskService.queryKeywords(from: question)
-            for kw in keywords.prefix(4) {
+            for kw in MeetingAskService.queryKeywords(from: question).prefix(4) {
                 guard let hits = try? db.searchMeetingHits(query: kw) else { continue }
                 for hit in hits where allowedIDs.contains(hit.meeting.id) && seen.insert(hit.meeting.id).inserted {
                     ordered.append(hit.meeting)
@@ -447,7 +742,7 @@ struct LibraryAskSheet: View {
         if let db = database {
             for m in ordered {
                 let hasNotes = !(m.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                    || !(m.enhancedNotesMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    || m.hasEnhancedNotes
                 let charBudget = hasNotes ? (fast ? 900 : 1_600) : (fast ? 1_800 : 3_200)
                 if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true), !segs.isEmpty {
                     excerpts[m.id] = MeetingAskService.selectRelevantTranscript(
@@ -459,15 +754,11 @@ struct LibraryAskSheet: View {
     }
 }
 
-// MARK: - Shared Ask Subviews & Streaming Buffer
+// MARK: - zertyn-ui Faithful Agent Subviews
 
 private final class StreamChunkBuffer: Sendable {
     private let storage = Mutex("")
-
-    func append(_ delta: String) {
-        storage.withLock { $0 += delta }
-    }
-
+    func append(_ delta: String) { storage.withLock { $0 += delta } }
     func drain() -> String {
         storage.withLock { current in
             guard !current.isEmpty else { return "" }
@@ -492,84 +783,251 @@ private func startStreamFlushLoop(
     }
 }
 
-private func askProviderShortName() -> String {
-    let id = LLMProviders.currentID
+private func askProviderLabel(_ id: String) -> String {
     switch id {
-    case "claude": return "Claude"
-    case "codex": return "Codex"
-    case "gemini": return "Gemini"
-    case "grok": return "Grok"
-    default: return LLMProviders.spec(id: id)?.displayName ?? id
+    case "claude": "Claude"
+    case "codex": "Codex"
+    case "gemini": "Gemini"
+    case "grok": "Grok"
+    default: LLMProviders.spec(id: id)?.displayName ?? id
     }
 }
 
-private struct AskEmptyStarter: View {
+private struct AskHistoryRail: View {
+    let threads: [AskThread]
+    let activeThreadID: String
+    let showScope: Bool
+    let onNew: () -> Void
+    let onSelect: (AskThread) -> Void
+    let onDelete: (AskThread) -> Void
+    @State private var filter = ""
+
+    private var visibleThreads: [AskThread] {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return threads }
+        return threads.filter { $0.title.lowercased().contains(q) || $0.scopeTitle.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("History")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                Text("\(threads.count)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Theme.textTertiary)
+                Spacer()
+                IconActionButton(
+                    systemImage: "plus",
+                    help: "New conversation",
+                    size: 22,
+                    iconSize: 10.5,
+                    action: onNew)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+
+            if threads.count > 5 {
+                SearchFieldBar(placeholder: "Filter history", text: $filter, height: 26)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+            }
+
+            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+
+            if visibleThreads.isEmpty {
+                Text(threads.isEmpty ? "No conversations yet" : "No matches")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(16)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(visibleThreads) { thread in
+                            AskHistoryRow(
+                                thread: thread,
+                                isActive: thread.id == activeThreadID,
+                                showScope: showScope,
+                                onSelect: { onSelect(thread) },
+                                onDelete: { onDelete(thread) })
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+        }
+        .background(Theme.sidebarBg)
+    }
+}
+
+private struct AskHistoryRow: View {
+    let thread: AskThread
+    let isActive: Bool
+    let showScope: Bool
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(thread.title)
+                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
+                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(thread.updatedAt.formatted(.relative(presentation: .named)))
+                            .lineLimit(1)
+                        if showScope {
+                            Text("·")
+                            Text(thread.scopeTitle).lineLimit(1)
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer(minLength: 2)
+                IconActionButton(
+                    systemImage: "trash",
+                    help: "Delete conversation",
+                    size: 20,
+                    iconSize: 9.5,
+                    destructive: true,
+                    action: onDelete
+                )
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isActive
+                    ? Color.white.opacity(0.08)
+                    : (hovering ? Theme.cardHover : Color.clear),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Centered empty prompt with uniform hairline-separated starter rows (no uneven card heights).
+private struct AskStarterPanel: View {
     let title: String
     let subtitle: String
-    let starters: [String]
+    let starters: [(icon: String, text: String)]
     let disabled: Bool
     let onPick: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(spacing: 20) {
+            VStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Theme.accentLight)
+                    .frame(width: 42, height: 42)
+                    .background(Theme.accent.opacity(0.10), in: Circle())
+                    .overlay(Circle().stroke(Theme.accent.opacity(0.26), lineWidth: 1))
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
+                    .tracking(-0.2)
                     .foregroundStyle(Theme.textPrimary)
                 Text(subtitle)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
             }
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 185), spacing: 8)],
-                alignment: .leading,
-                spacing: 8
-            ) {
-                ForEach(starters, id: \.self) { question in
-                    Button { onPick(question) } label: {
-                        HStack(spacing: 6) {
-                            Text(question)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .card(cornerRadius: Theme.radiusS)
+
+            VStack(spacing: 0) {
+                ForEach(Array(starters.enumerated()), id: \.offset) { idx, item in
+                    AskStarterRow(icon: item.icon, text: item.text, disabled: disabled) {
+                        onPick(item.text)
                     }
-                    .buttonStyle(PressFadeButtonStyle())
-                    .hoverHighlight(cornerRadius: Theme.radiusS, strokeOnHover: true)
-                    .disabled(disabled)
+                    if idx < starters.count - 1 {
+                        Rectangle()
+                            .fill(Theme.borderSubtle)
+                            .frame(height: 1)
+                            .padding(.leading, 38)
+                    }
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+            .card(cornerRadius: Theme.radiusM)
         }
-        .padding(.top, 16)
     }
 }
 
-private struct AskExchangeRow: View {
+private struct AskStarterRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let icon: String
+    let text: String
+    let disabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hovering ? Theme.accentLight : Theme.textTertiary)
+                    .frame(width: 18)
+                Text(text)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(hovering ? Theme.textPrimary : Theme.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? Theme.textSecondary : Theme.textTertiary.opacity(0.7))
+                    .offset(x: hovering && !reduceMotion ? 1.5 : 0, y: hovering && !reduceMotion ? -1.5 : 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 42)
+            .background(hovering ? Theme.cardHover : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.motionFast), value: hovering)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Response card ported from `zertyn-ui/agentes/streaming-response` + `loading-state` + `citations`.
+private struct AskExchangeCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let exchange: AskExchange
-    let thinkingLabel: String
+    let loadingLabel: String
     let startDate: Date?
     let renderedMarkdown: String
     let openAISettings: (() -> Void)?
     let onOpenCitationURL: (URL) -> OpenURLAction.Result
     let onTapCitation: (AskCitation) -> Void
     let onRegenerate: (() -> Void)?
-    var showDivider = true
+    @State private var sourcesOpen = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(exchange.question)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 12) {
+            // User prompt pill — crisp right-aligned or elevated neutral bubble for effortless scan.
+            HStack {
+                Text(exchange.question)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 8)
+                    .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Theme.border, lineWidth: 1))
+                    .textSelection(.enabled)
+                Spacer(minLength: 40)
+            }
 
             if let error = exchange.error {
                 InlineNoticeBanner(
@@ -579,116 +1037,133 @@ private struct AskExchangeRow: View {
                     actionTitle: openAISettings == nil ? nil : "AI Settings",
                     onAction: openAISettings)
             } else if exchange.isStreaming && exchange.answer.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.mini)
-                    ThinkingShimmer(text: thinkingLabel)
-                    if let startDate {
-                        Spacer(minLength: 4)
-                        AskElapsedClock(since: startDate)
-                    }
-                }
+                AgentLoadingState(
+                    label: loadingLabel,
+                    variant: .drive,
+                    since: startDate,
+                    tint: Theme.accentLight
+                )
                 .padding(.vertical, 6)
+                .padding(.horizontal, 2)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     MarkdownBlocksView(blocks: MarkdownParser.parse(renderedMarkdown))
                         .environment(\.openURL, OpenURLAction(handler: onOpenCitationURL))
 
                     if exchange.isStreaming {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(Theme.accent)
-                                .frame(width: 5, height: 5)
-                            Text("Streaming…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textTertiary)
-                            if let startDate {
-                                AskElapsedClock(since: startDate)
-                            }
-                        }
+                        AgentLoadingState(
+                            label: "Writing…",
+                            variant: .dots,
+                            since: startDate,
+                            tint: Theme.accentLight
+                        )
+                        .padding(.top, 2)
                     } else {
-                        if !exchange.citations.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(exchange.citations) { citation in
-                                        Button { onTapCitation(citation) } label: {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: citation.meetingID == nil ? "play.fill" : "arrow.up.right")
-                                                    .font(.system(size: citation.meetingID == nil ? 7 : 8.5, weight: .medium))
-                                                    .foregroundStyle(Theme.accentLight)
-                                                Text(citation.label)
-                                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                                    .lineLimit(1)
-                                            }
-                                            .foregroundStyle(Theme.textSecondary)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3.5)
-                                            .background(Color.white.opacity(0.045), in: Capsule(style: .continuous))
-                                            .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
-                                        }
-                                        .buttonStyle(PressFadeButtonStyle())
-                                        .hoverHighlight(cornerRadius: 12, strokeOnHover: true)
-                                        .help("Jump to \(citation.label)")
-                                    }
-                                }
-                            }
-                        }
-
+                        // zertyn-ui StreamingResponse action bar + collapsible Sources disclosure.
                         HStack(spacing: 4) {
-                            StatefulCopyButton(help: "Copy answer") {
+                            StatefulCopyButton(help: "Copy response") {
                                 MeetingExporter.copyToPasteboard(exchange.answer, toast: "Answer copied")
                             }
                             if let onRegenerate {
                                 IconActionButton(
                                     systemImage: "arrow.clockwise",
-                                    help: "Regenerate",
+                                    help: "Retry response",
                                     size: 24,
                                     iconSize: 10.5,
                                     action: onRegenerate)
                             }
-                            if let elapsed = exchange.elapsedSeconds {
-                                Text(String(format: "%.1fs", elapsed))
-                                    .font(.system(size: 11).monospacedDigit())
-                                    .foregroundStyle(Theme.textTertiary)
-                                    .padding(.leading, 4)
+                            if !exchange.citations.isEmpty {
+                                Button {
+                                    if reduceMotion { sourcesOpen.toggle() }
+                                    else { withAnimation(Theme.springSwap) { sourcesOpen.toggle() } }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text("\(exchange.citations.count) \(exchange.citations.count == 1 ? "source" : "sources")")
+                                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .rotationEffect(.degrees(sourcesOpen ? 180 : 0))
+                                    }
+                                    .foregroundStyle(sourcesOpen ? Theme.textPrimary : Theme.textSecondary)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 24)
+                                    .background(
+                                        sourcesOpen ? Theme.fillSubtle : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .hoverHighlight(cornerRadius: 6)
+                                .padding(.leading, 2)
                             }
+                            Spacer()
+                            if let meta = metaFooter {
+                                Text(meta)
+                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                        }
+                        .padding(.top, 2)
+
+                        if sourcesOpen && !exchange.citations.isEmpty {
+                            VStack(spacing: 2) {
+                                ForEach(Array(exchange.citations.enumerated()), id: \.element.id) { idx, citation in
+                                    Button { onTapCitation(citation) } label: {
+                                        HStack(spacing: 8) {
+                                            Text("\(idx + 1)")
+                                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                                .foregroundStyle(Theme.textSecondary)
+                                                .frame(width: 18, height: 18)
+                                                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            Text(citation.label)
+                                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                                .foregroundStyle(Theme.textPrimary.opacity(0.9))
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Image(systemName: citation.meetingID == nil ? "play.fill" : "arrow.up.right")
+                                                .font(.system(size: citation.meetingID == nil ? 8 : 9.5, weight: .medium))
+                                                .foregroundStyle(Theme.textTertiary)
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .hoverHighlight(cornerRadius: 7)
+                                }
+                            }
+                            .padding(5)
+                            .background(Theme.surfaceCard, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Theme.border, lineWidth: 1))
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                         }
                     }
                 }
-            }
-
-            if showDivider {
-                Rectangle()
-                    .fill(Theme.borderSubtle)
-                    .frame(height: 1)
-                    .padding(.top, 6)
+                .padding(.horizontal, 2)
             }
         }
     }
-}
 
-private struct AskElapsedClock: View {
-    let since: Date
-
-    var body: some View {
-        TimelineView(.periodic(from: since, by: 0.2)) { ctx in
-            let secs = max(0, ctx.date.timeIntervalSince(since))
-            Text(String(format: "%.1fs", secs))
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(Theme.textTertiary)
-        }
+    private var metaFooter: String? {
+        var parts: [String] = []
+        if let pid = exchange.providerID { parts.append(askProviderLabel(pid)) }
+        if let elapsed = exchange.elapsedSeconds { parts.append(ElapsedClockText.format(elapsed)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
-private struct AskComposerBar: View {
+/// Composer ported 1:1 from `zertyn-ui/agentes/prompt-input` (`rounded-2xl`, inline
+/// model/provider selector, Fast/Full toggle, animated circular `SendButton`).
+private struct AskPromptComposer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let placeholder: String
     @Binding var draft: String
     @Binding var fastMode: Bool
+    @Binding var providerID: String
     let isRunning: Bool
-    let metaLabel: String
-    let showClear: Bool
     let focus: FocusState<Bool>.Binding
-    let onClear: () -> Void
     let onStop: () -> Void
     let onSubmit: () -> Void
 
@@ -697,88 +1172,103 @@ private struct AskComposerBar: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             TextField(placeholder, text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .lineLimit(1...5)
+                .font(.system(size: 13.5))
+                .lineLimit(1...6)
                 .foregroundStyle(Theme.textPrimary)
                 .focused(focus)
                 .onSubmit { onSubmit() }
                 .disabled(isRunning)
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
+                Menu {
+                    ForEach(LLMProviders.all) { spec in
+                        Button {
+                            providerID = spec.id
+                        } label: {
+                            if providerID == spec.id {
+                                Label(askProviderLabel(spec.id), systemImage: "checkmark")
+                            } else {
+                                Text(askProviderLabel(spec.id))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(askProviderLabel(providerID))
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .opacity(0.6)
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .neutralBorderlessMenu(tint: Theme.textSecondary)
+                .hoverHighlight(cornerRadius: 8)
+                .disabled(isRunning)
+                .help("Switch AI provider")
+
                 Button {
                     fastMode.toggle()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: fastMode ? "bolt.fill" : "doc.text.magnifyingglass")
+                        Image(systemName: fastMode ? "bolt.fill" : "doc.text")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(fastMode ? Theme.accentLight : Theme.textSecondary)
                         Text(fastMode ? "Fast" : "Full")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Theme.textSecondary)
                     }
-                    .padding(.horizontal, 7.5)
-                    .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.05), in: Capsule(style: .continuous))
-                    .overlay(Capsule(style: .continuous).stroke(Theme.borderSubtle, lineWidth: 1))
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(
+                        fastMode ? Theme.accent.opacity(0.08) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PressFadeButtonStyle())
+                .hoverHighlight(cornerRadius: 8)
+                .disabled(isRunning)
                 .help(fastMode
-                    ? "Fast mode: low-latency flags + relevant transcript slices. Click for full transcript."
-                    : "Full mode: broader transcript context. Click for fast mode.")
-
-                Text(metaLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
+                    ? "Fast: focused context & quick response"
+                    : "Full: broader transcript context")
 
                 Spacer()
 
-                if showClear {
-                    Button("Clear", action: onClear)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textTertiary)
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 2)
+                Button(action: isRunning ? onStop : onSubmit) {
+                    Image(systemName: isRunning ? "stop.fill" : "arrow.up")
+                        .font(.system(size: isRunning ? 10 : 12.5, weight: .semibold))
+                        .foregroundStyle(isRunning ? Theme.textPrimary : (canSend ? .white : Theme.textTertiary))
+                        .frame(width: 30, height: 30)
+                        .background(
+                            isRunning
+                                ? Color.white.opacity(0.14)
+                                : (canSend ? Theme.accent : Color.white.opacity(0.07)),
+                            in: Circle())
+                        .contentTransition(.symbolEffect(.replace))
                 }
-
-                if isRunning {
-                    Button(action: onStop) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(Theme.textPrimary)
-                            .frame(width: 24, height: 24)
-                            .background(Color.white.opacity(0.11), in: Circle())
-                    }
-                    .buttonStyle(PressFadeButtonStyle())
-                    .help("Stop")
-                    .accessibilityLabel("Stop")
-                } else {
-                    Button(action: onSubmit) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(canSend ? .white : Theme.textTertiary)
-                            .frame(width: 24, height: 24)
-                            .background(canSend ? Theme.accent : Color.white.opacity(0.06), in: Circle())
-                    }
-                    .buttonStyle(PressFadeButtonStyle())
-                    .disabled(!canSend)
-                    .help("Ask (⏎)")
-                    .accessibilityLabel("Ask")
-                }
+                .buttonStyle(PressFadeButtonStyle())
+                .disabled(!isRunning && !canSend)
+                .help(isRunning ? "Stop generating" : "Send prompt (⏎)")
+                .accessibilityLabel(isRunning ? "Stop generating" : "Send prompt")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 9)
-        .padding(.bottom, 7)
-        .background(Theme.surfaceInput, in: shape)
+        .padding(9)
+        .background(Theme.surfaceCard, in: shape)
         .overlay(
             shape
                 .stroke(focus.wrappedValue ? Theme.borderFocus : Theme.border, lineWidth: 1)
                 .allowsHitTesting(false))
+        .shadow(color: Color.black.opacity(0.22), radius: 12, y: 4)
         .animation(reduceMotion ? nil : Theme.springSwap, value: isRunning)
+        .animation(reduceMotion ? nil : .easeOut(duration: Theme.motionFast), value: focus.wrappedValue)
     }
 }

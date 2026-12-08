@@ -56,8 +56,9 @@ Xcode project. Product state: `CONTEXT.md`.
   recurring-series matching for `HeroEventCard`; CoreAudio process list polling
   to detect meeting apps using the mic.
 - `Storage/` — `AppDatabase.swift` (GRDB `DatabasePool` WAL, append-only
-  migrations `v1..v11`: `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints`
-  for `speakerVoiceprint` and `meetingSpeakerEmbedding`) and `AudioStorage.swift`
+  migrations `v1..v12`: `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints`
+  for `speakerVoiceprint` and `meetingSpeakerEmbedding`, `v12-ask-history` for
+  `askThread` and `askMessage` persisted Q&A history) and `AudioStorage.swift`
   (disk usage inspection + selective `.m4a` purge preserving transcripts/notes).
 - `AppState.swift` — MainActor orchestrator: recording, meeting list, search/Ask
   transcript jumps (`TranscriptJump`), AI CLI auth status, sequential batch

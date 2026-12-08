@@ -44,11 +44,19 @@ final class AppState {
     /// Bumped whenever a meeting's speaker is renamed so observers (like the
     /// right-hand inspector) reload fresh speaker totals.
     private(set) var speakerRenameRevision = 0
+    /// Bumped when an Ask thread is saved or deleted so tab badges and history refresh.
+    private(set) var askHistoryRevision = 0
+    /// Opens the cross-meeting Ask AI workspace modal from anywhere (⌘J / Sidebar / Home).
+    var showGlobalAsk = false
     /// Why the local REST API is not listening, or nil when it is (or is disabled).
     private(set) var apiServerError: String?
 
     func noteSpeakerRenamed() {
         speakerRenameRevision &+= 1
+    }
+
+    func noteAskHistoryChanged() {
+        askHistoryRevision &+= 1
     }
 
     func openMeeting(_ id: String, jumpingTo jump: TranscriptJump? = nil) {
@@ -72,6 +80,15 @@ final class AppState {
 
     func processingProgress(for meetingID: String) -> Double? {
         processingMeetingID == meetingID ? processor?.stageProgress : nil
+    }
+
+    func workStartedAt(for meetingID: String) -> Date? {
+        processor?.workStartedAt[meetingID]
+    }
+
+    func cancelEnhancement(meetingID: String) {
+        processor?.cancelEnhancement(meetingID: meetingID)
+        ToastController.shared.show("Cancelled note generation")
     }
 
     func setAIProviderIssue(_ issue: String?) {

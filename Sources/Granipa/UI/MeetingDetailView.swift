@@ -73,6 +73,7 @@ struct MeetingDetailView: View {
     @State private var hasPendingSave = false
     @State private var hasRecordedAudioOnDisk = false
     @State private var renamingSpeaker: String?
+    @State private var askMessageCount = 0
     @State private var renameSpeakerTo = ""
     @State private var playback = MeetingPlaybackController()
     @State private var autoscroll = false
@@ -299,6 +300,9 @@ struct MeetingDetailView: View {
                 reloadPlayback(for: freshMeeting)
             }
         }
+        .task(id: "\(meeting.id)|\(app.askHistoryRevision)") {
+            askMessageCount = (try? app.database?.askMessageCount(forMeetingID: meeting.id)) ?? 0
+        }
         .onDisappear {
             flushPendingSave()
             playback.stopAndRelease()
@@ -478,21 +482,39 @@ struct MeetingDetailView: View {
 
                 Spacer(minLength: 8)
 
-                HStack(spacing: 2) {
-                    headerIconButton("doc.on.doc", help: "Copy transcript") {
-                        if let db = app.database {
-                            MeetingExporter.copyTranscript(meeting: fresh, database: db)
+                HStack(spacing: 6) {
+                    if !liveStage {
+                        Button {
+                            selectTab(.ask)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(Theme.accentLight)
+                                Text("Ask")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
                         }
+                        .granipaAskControl()
+                        .help("Ask about this meeting")
+                        .accessibilityLabel("Ask about this meeting")
                     }
-                    headerIconButton("square.and.arrow.up", help: "Export as Markdown") {
-                        flushPendingSave()
-                        if let db = app.database {
-                            MeetingExporter.exportViaSavePanel(
-                                meeting: freshMeeting, database: db,
-                                folder: app.folders.first { $0.id == meeting.folderID })
+                    HStack(spacing: 2) {
+                        headerIconButton("doc.on.doc", help: "Copy transcript") {
+                            if let db = app.database {
+                                MeetingExporter.copyTranscript(meeting: fresh, database: db)
+                            }
                         }
+                        headerIconButton("square.and.arrow.up", help: "Export as Markdown") {
+                            flushPendingSave()
+                            if let db = app.database {
+                                MeetingExporter.exportViaSavePanel(
+                                    meeting: freshMeeting, database: db,
+                                    folder: app.folders.first { $0.id == meeting.folderID })
+                            }
+                        }
+                        actionsMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                     }
-                    actionsMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                 }
             }
 
@@ -524,14 +546,18 @@ struct MeetingDetailView: View {
                     .foregroundStyle(Theme.textTertiary)
                 languageMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                 if phase.isLive {
-                    Text("·")
-                        .font(.system(size: 12))
+                    AnimatedStatusBadge(
+                        status: fresh.status == .recording ? .danger : .loading,
+                        text: phase.label)
+                    if isEnhancing {
+                        Button("Stop") {
+                            app.cancelEnhancement(meetingID: fresh.id)
+                        }
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.textTertiary)
-                    HStack(spacing: 5) {
-                        Circle().fill(phase.color).frame(width: 5.5, height: 5.5)
-                        Text(phase.label)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(phase.color)
+                        .buttonStyle(.plain)
+                        .hoverHighlight(cornerRadius: 5)
+                        .help("Cancel note generation")
                     }
                 }
                 Spacer(minLength: 0)
@@ -704,7 +730,13 @@ struct MeetingDetailView: View {
             let dotColor: Color = isEnhancing ? Theme.statusProcessing : Theme.statusFailed
             let showDot = item == .enhanced
                 && (isEnhancing || app.enhancementError(for: meeting.id) != nil)
-            let count: Int? = item == .actionItems && actionItemCount > 0 ? actionItemCount : nil
+            let count: Int? = {
+                switch item {
+                case .actionItems: return actionItemCount > 0 ? actionItemCount : nil
+                case .ask: return askMessageCount > 0 ? askMessageCount : nil
+                default: return nil
+                }
+            }()
             return UnderlinedTabItem(
                 id: item, title: item.rawValue, count: count, showDot: showDot, dotColor: dotColor)
         }

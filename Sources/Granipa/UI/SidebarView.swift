@@ -27,6 +27,9 @@ struct SidebarView: View {
                 .padding(.bottom, 12)
 
             searchField
+                .padding(.bottom, 6)
+
+            askSidebarButton
                 .padding(.bottom, 10)
 
             ForEach(SidebarDestination.appDestinations, id: \.self) { destination in
@@ -220,52 +223,101 @@ struct SidebarView: View {
         .help(app.recorder.captureWarningText ?? "Return to live recording")
     }
 
+    private var askSidebarButton: some View {
+        let disabled = app.meetings.isEmpty
+        return Button {
+            app.showGlobalAsk = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.accentLight)
+                Text("Ask AI")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.textPrimary)
+                Spacer(minLength: 4)
+                KeycapBadge(label: "⌘J")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: Theme.controlHeight)
+            .background(Theme.surfaceCard, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .stroke(
+                        disabled ? Theme.borderSubtle : Theme.accent.opacity(0.28),
+                        lineWidth: 1)
+                    .allowsHitTesting(false))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: Theme.radiusS, strokeOnHover: !disabled)
+        .disabled(disabled)
+        .keyboardShortcut("j", modifiers: .command)
+        .help("Ask across all meetings (⌘J)")
+        .accessibilityLabel("Ask AI")
+    }
+
     private var processingPill: some View {
         let activeID = app.processingMeetingID ?? app.enhancingMeetingIDs.first
         let progress = app.processingMeetingID.flatMap { app.processingProgress(for: $0) }
-        return Button {
-            if let id = activeID {
-                app.sidebarDestination = .home
-                app.selectedMeetingID = id
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text(
-                        app.processingMeetingID.flatMap { app.processingStage(for: $0)?.title }
-                            ?? "Writing notes…"
-                    )
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let progress, progress > 0 {
-                        Text("\(Int((progress * 100).rounded()))%")
-                            .font(.system(size: 10.5).monospacedDigit())
-                            .foregroundStyle(Theme.textTertiary)
+        let started = activeID.flatMap { app.workStartedAt(for: $0) }
+        let canCancel = activeID.map { app.enhancingMeetingIDs.contains($0) } ?? false
+        let stageTitle = app.processingMeetingID.flatMap { app.processingStage(for: $0)?.title }
+            ?? "Writing notes…"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Button {
+                    if let id = activeID {
+                        app.sidebarDestination = .home
+                        app.selectedMeetingID = id
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        PixelGridLoader(variant: .drive, cellSize: 2.6, gap: 1.0, color: Theme.accentLight)
+                        ThinkingShimmer(text: stageTitle, fontSize: 11.5)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if let progress, progress > 0 {
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(Theme.textTertiary)
+                        } else if let started {
+                            ElapsedClockText(since: started, fontSize: 10.5)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if canCancel, let activeID {
+                    IconActionButton(
+                        systemImage: "stop.fill",
+                        help: "Stop writing notes",
+                        size: 18,
+                        iconSize: 7.5,
+                        destructive: true
+                    ) {
+                        app.cancelEnhancement(meetingID: activeID)
                     }
                 }
-                if let progress {
-                    ThinProgressBar(
-                        progress: progress,
-                        trackColor: Color.white.opacity(0.08),
-                        height: 2,
-                        minWidth: 3)
-                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                Color.white.opacity(0.04),
-                in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                    .stroke(Theme.border, lineWidth: 1))
+            if let progress {
+                ThinProgressBar(
+                    progress: progress,
+                    trackColor: Color.white.opacity(0.08),
+                    height: 2,
+                    minWidth: 3)
+            }
         }
-        .buttonStyle(PressFadeButtonStyle())
-        .hoverHighlight(cornerRadius: Theme.radiusS)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Theme.surfaceCard,
+            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+                .allowsHitTesting(false))
     }
 
     private var brand: some View {

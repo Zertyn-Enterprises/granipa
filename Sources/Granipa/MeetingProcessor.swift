@@ -66,6 +66,8 @@ final class MeetingProcessor {
     private(set) var stage: Stage?
     /// Per-channel transcription progress (`0...1`) when transcribing audio files.
     private(set) var stageProgress: Double?
+    /// Wall clock when the current active job or enhancement started (for live elapsed timers).
+    private(set) var workStartedAt: [String: Date] = [:]
     /// Last enhancement failure per meeting, kept for this session only.
     private(set) var enhanceErrors: [String: String] = [:]
 
@@ -154,6 +156,14 @@ final class MeetingProcessor {
         enhanceTasks[id] != nil
     }
 
+    /// Cancels an in-flight AI notes CLI subprocess for `id` immediately.
+    func cancelEnhancement(meetingID id: String) {
+        enhanceTasks[id]?.cancel()
+        enhanceTasks[id] = nil
+        enhancingMeetingIDs.remove(id)
+        workStartedAt.removeValue(forKey: id)
+    }
+
     func forgetMeeting(id: String) {
         enhanceErrors.removeValue(forKey: id)
         enhanceTasks[id]?.cancel()
@@ -169,10 +179,12 @@ final class MeetingProcessor {
     private func run(meetingID id: String, source: Source) async {
         queuedCleanups.removeValue(forKey: id)
         processingMeetingID = id
+        workStartedAt[id] = .now
         defer {
             if processingMeetingID == id {
                 processingMeetingID = nil
                 stage = nil
+                workStartedAt.removeValue(forKey: id)
                 stageProgress = nil
             }
         }
@@ -315,7 +327,7 @@ final class MeetingProcessor {
         let defaults = UserDefaults.standard
         let diarizationEnabled = defaults.object(forKey: "diarizationEnabled") as? Bool ?? true
         let inferNames = defaults.object(forKey: "inferSpeakerNames") as? Bool ?? true
-        let providerID = defaults.string(forKey: "llmProvider") ?? "claude"
+        let providerID = LLMProviders.currentID
 
         if skipLocalDiarize {
             if inferNames {
@@ -406,7 +418,13 @@ final class MeetingProcessor {
         guard !segments.isEmpty || hasNotes else { return .nothingToEnhance }
 
         enhancingMeetingIDs.insert(meetingID)
-        defer { enhancingMeetingIDs.remove(meetingID) }
+        if workStartedAt[meetingID] == nil { workStartedAt[meetingID] = .now }
+        defer {
+            enhancingMeetingIDs.remove(meetingID)
+            if processingMeetingID != meetingID {
+                workStartedAt.removeValue(forKey: meetingID)
+            }
+        }
 
         let template =
             meeting.templateID.flatMap { try? db.fetchTemplate(id: $0) }
@@ -420,7 +438,8 @@ final class MeetingProcessor {
 
         let raw: String
         do {
-            raw = try await LLMService.generate(providerID: providerID, prompt: prompt)
+            raw = try await LLMService.generate(
+                providerID: providerID, prompt: prompt, fast: true, timeout: 180)
         } catch is CancellationError {
             return .failed("Cancelled")
         } catch {
