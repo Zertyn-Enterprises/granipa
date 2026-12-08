@@ -1,95 +1,71 @@
 # CONTEXT — Grañipa
 
-Product state. Rules live in `AGENTS.md` (`CLAUDE.md` is a symlink to it).
+Product state. Agent rules live in `AGENTS.md` (`CLAUDE.md` is a symlink to it).
 
 ## What it is
 
 Native macOS 26+ (Apple Silicon) meeting recorder and notes app. No bot joins
-the call. Mic + system audio, on-device live transcription, speaker diarization,
-AI-enhanced notes via the user's existing CLI subscriptions (claude / codex /
-gemini / grok — no API keys). Also: hold-to-talk dictation, clipboard history,
-OCR, window snapping, optional battery charge limit.
+the call. Captures microphone (64 kbps mono AAC) and system audio (128 kbps
+stereo AAC), transcribes on device after Stop (live ASR opt-in), diarizes
+remote speakers offline with FluidAudio, and writes structured AI notes and
+answers Q&A ("Ask") via your existing local CLI subscriptions (`claude`,
+`codex`, `gemini`, `grok` — no API keys). Also includes hold-to-talk dictation,
+clipboard history, OCR text capture, emoji picker trigger, and window snapping.
 
-Local by default. Optional cloud: Muse (system-channel ASR only), dictation
-text rewrite (SpaceXAI or a custom OpenAI-compatible URL).
+Local by default. Optional cloud: Muse (system-channel ASR or opt-in dictation),
+dictation text rewrite (SpaceXAI or a custom OpenAI-compatible URL).
 
-Bundle id `com.zertyn.granipa`. Data:
-`~/Library/Application Support/Granipa/`.
+Bundle id `com.zertyn.granipa`. Data: `~/Library/Application Support/Granipa/`.
 
 ## Stack
 
-Swift 6 · SwiftUI · SwiftPM (no Xcode project) · GRDB · FluidAudio 0.15.2 ·
-Sparkle 2.7+ · two executables: `Granipa` and `GranipaBatteryHelper`.
-Bundled by `Scripts/bundle.sh` into `build/Grañipa.app`.
+Swift 6 · SwiftUI · SwiftPM (no Xcode project) · GRDB (SQLite WAL + FTS5) ·
+FluidAudio 0.15.2 · Sparkle 2.7+ · single executable target `Granipa` bundled
+and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
+`build/Grañipa.app`.
 
-## Where it lives
+## Current state (2026-12-08, `main`)
 
-- Checkout: `~/Dev/02_hq/granipa` (default branch `main`).
-- V2 worktree: `.claude/worktrees/granipa-v2` on `feat/granipa-v2`.
-- GitHub: `Zertyn-Enterprises/granipa` (public).
-- Sparkle feed: `https://github.com/Zertyn-Enterprises/granipa/releases/latest/download/appcast.xml`.
+- **Shell & UI:** Restrained matte monochrome dark UI (`Theme.swift`, SF Pro
+  throughout, accent `#F05423` reserved for primary actions/tabs/playback).
+  Sidebar shows `Home` and `Dictation` only, plus folders and embedded Settings.
+  All 7 Settings panes use shared responsive custom primitives (`SettingsView.swift`).
+- **Home:** `All`, `Notes`, `Recordings`, and global `Tasks` filter (open action
+  items grouped by meeting, toggleable inline). Includes cross-meeting `Ask`
+  sheet, FTS5 search with transcript snippets & jump-to-line, early AI provider
+  auth warning, and sequential batch enhancement for pending recordings.
+- **Meeting Detail:** Compact header with inline language menu & `Re-transcribe in…`,
+  streamlined playback waveform bar, and tabs: `Overview`, `AI Notes`, `Transcript`
+  (grouped consecutive speaker turns, 1-click speaker rename, search highlighting,
+  language-mismatch 1-click recovery banner), `Action Items`, `Ask` (clickable
+  `[MM:SS]` citations), and `Notes`.
+- **Database:** Append-only migrations `v1..v10`:
+  - `v9-perf-indexes` — 8 query indexes across meetings, segments, webhooks,
+    dictation, and clipboard.
+  - `v10-fts5-search` — `meeting_fts` and `segment_fts` virtual tables
+    (`unicode61 remove_diacritics 2`) with maintenance triggers and cascade cleanup.
+- **Audio & Transcription:**
+  - Multi-channel / 96 kHz mic inputs downmixed and sample-rate normalized
+    cleanly without CoreAudio `'fmt?'` failures.
+  - Dual-channel voice-activity language probe (`0.012` RMS / `0.003` fallback)
+    plus one-shot mismatch recovery in `FileMeetingTranscriber`.
+  - Real per-channel transcription progress (`%`) surfaced in Overview,
+    Transcript, Sidebar, and Recording HUD.
+  - Shared personal `Glossary` vocabulary passed to both `Speech.AnalysisContext`
+    and LLM prompts.
+  - FluidAudio speaker IDs normalized (`"S1"` → `"1"` → `Speaker 1`).
+- **Removed:** Legacy `Battery` charge limiter and `GranipaBatteryHelper`
+  privileged daemon removed (macOS 26 provides native battery charge limiting).
 
-## Current state (2026-09-19)
+## Verification
 
-Verified this session against git, GitHub, `Info.plist`, and source.
+- `swift test --no-parallel`: 476 tests in 77 suites (all passing; live TCP,
+  pasteboard, and AVFoundation playback suites require host access).
+- `python3 Tests/Shell/test_bundle_signing.py`: 16/16 passing.
+- `./Scripts/bundle.sh release` + `codesign --verify --deep --strict build/Grañipa.app`.
 
-| Surface | What is actually there |
-|---|---|
-| `main` / `origin/main` | `bd05f9d` — v1.0.4 (2026-06-19). This is what `git clone` and the GitHub homepage show. |
-| `feat/granipa-v2` | `5505ee3`, **already pushed**. 145 commits ahead of `main`. Source version **2.0.1**, Sparkle build **8**. |
-| GitHub Release Latest | **v2.0.0** (build 6), published 2026-09-06. Zip + `appcast.xml`. Tag `v2.0.0` = `337d0f4`, not the branch tip. |
-| PR V2 → `main` | [#27](https://github.com/Zertyn-Enterprises/granipa/pull/27) open (hold). Do not merge from an agent. |
-| PR #25 | `chore/optimize-2026-09-04` → `main`. Open. That commit **is** an ancestor of `feat/granipa-v2`. |
-| PR #26 | `perf/post-recording-cpu` → `feat/granipa-v2`. Open, **not** in the V2 tip. |
+## Pending / Open items
 
-V2 UI that ships on `feat/granipa-v2`: sidebar is Home + Dictation. Home
-filters All / Notes / Recordings. Settings sections: General, Dictation,
-Shortcuts, Permissions, AI, Extras, Integrations. In-app Settings (not a
-separate window). FluidAudio is linked. Dictation history is migration `v8`.
-
-`docs/home.png` is still the 2026-06-11 v1 screenshot.
-
-### Why GitHub looks like nothing landed
-
-The updates **were pushed**. They were not merged to the default branch.
-
-- Lane merge policy was `hold` (human merges). T10 said open one PR, do not merge.
-- The 2.0.0 GitHub Release was published from the tag without merging that tag into `main`. Sparkle users can already get 2.0.0; a fresh clone cannot.
-- Later 2.0.1 work (helper approval/repair, stable signing, build 8 notarization) is on `feat/granipa-v2` only. No 2.0.1 GitHub Release.
-
-Do not treat "no commits on `main` since June" as "V2 never left this Mac".
-
-### Helper / battery (not done)
-
-Build 8 was notarized after explicit approval (submission
-`89606c75-71ac-4f9a-81bf-85d30b9c31aa`) and was **not** installed over
-build 7. Helper launch on the development Mac was still `EX_CONFIG` (78) /
-`needs LWCR update`. That is an OS launch-constraint failure, not a
-verified app-logic miss. Do not publish 2.0.1 as a helper fix.
-
-Last recorded suite (2026-09-06, not re-run this session): 465 tests /
-77 suites, `swift test --no-parallel`. 53 test files are in
-`Tests/GranipaTests/` on this branch.
-
-## Open decisions
-
-Still human one-way doors (plan + T0 contract). Not implemented as if decided:
-
-- Integrations / OAuth (none).
-- Audio retention policy.
-- Live AI on the recording stage.
-- Localization of chrome (English only).
-- Video / screen capture.
-- Participants / contacts.
-- Accuracy substitute (omit vs real metric). Light appearance (app forces dark).
-- Tags, standalone tasks, collections tables (T7 postponed 2026-09-05).
-- Merge `feat/granipa-v2` to `main`.
-- Publish 2.0.1 (blocked on helper + safe install of build 8).
-
-## Next
-
-1. Human merges [#27](https://github.com/Zertyn-Enterprises/granipa/pull/27) (or sets the default branch). Until then clones stay on 1.0.4.
-2. Decide PR #26 (post-recording CPU) into `feat/granipa-v2` before or after that merge.
-3. Helper LWCR / build-8 install remains a machine-local gate, not a docs gate.
-4. Replace `docs/home.png` with a V2 shot when one exists.
-5. Panel xreview 2026-09-19 vs `main`: Claude ISSUES + GLM ISSUES (listed on #27). Codex/Kimi did not run. Not fixed in the docs commit.
+- Decide whether to keep or remove `Window snapping` and `Emoji` utilities.
+- Refresh `docs/home.png` screenshot to match the current UI.
+- Push commits / publish updated Sparkle release when ready (human action).
