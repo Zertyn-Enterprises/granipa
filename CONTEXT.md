@@ -52,9 +52,10 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
   recovery banner, auto-reloads on `transcriptRevisions`), `Action Items`,
   **live streaming `Ask`** with persisted multi-turn history sidebar (`Fast`/
   `Full` simple toggle by default, plus optional `Settings → AI` manual toggle
-  exposing per-chat `Model`, `Effort`, and `Full` / `Part` transcript chips with
-  live model discovery for `grok models` and `~/.codex/models_cache.json` +
-  custom model IDs; `Full` sends the complete transcript up to `400k` chars
+  exposing per-chat `Model`, `Effort`, Codex `Speed` (`Ultrafast` / `Fast` /
+  `Standard` via `service_tier` on `gpt-6.2-sol`), and `Full` / `Part`
+  transcript chips with live model discovery for `grok models` and
+  `~/.codex/models_cache.json` + custom model IDs; `Full` sends the complete transcript up to `400k` chars
   [~6.5h] with `Summary`, `AI Notes`, manual notes, `Action Items`, and 6 prior
   turns; cross-meeting `Ask AI` expands up to 20 meetings / `160k` chars;
   low-latency CLI flags skipping MCP/tools/session writes with automatic
@@ -104,7 +105,7 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
 
 ## Verification
 
-- `swift test --no-parallel`: 557 tests in 84 suites (all passing; live TCP,
+- `swift test --no-parallel`: 558 tests in 84 suites (all passing; live TCP,
   pasteboard, and AVFoundation playback suites require host access).
 - `python3 Tests/Shell/test_bundle_signing.py`: 18/18 passing.
 - `./Scripts/bundle.sh release` + `codesign --verify --deep --strict build/Grañipa.app`.

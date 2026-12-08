@@ -990,7 +990,62 @@ import Testing
 
         #expect(AskPreferences.recommendedTimeout(scope: .relevant, effort: .low) == 180)
         #expect(AskPreferences.recommendedTimeout(scope: .relevant, effort: .high) == 360)
+        #expect(AskPreferences.recommendedTimeout(scope: .relevant, effort: .ultra) == 360)
         #expect(AskPreferences.recommendedTimeout(scope: .full, effort: .low) == 360)
+    }
+
+    @Test func codexSupportsUltrafastSpeedTierAndPreservesGpt62SolInCatalog() throws {
+        let codex = try #require(LLMProviders.spec(id: "codex"))
+        #expect(codex.supportedEfforts.contains(.max))
+        #expect(codex.supportedEfforts.contains(.ultra))
+        #expect(codex.supportedSpeedTiers(forModel: "gpt-6.2-sol") == [.auto, .standard, .fast, .ultrafast])
+        #expect(codex.supportedSpeedTiers(forModel: nil) == [.auto, .standard, .fast, .ultrafast])
+        #expect(codex.supportedSpeedTiers(forModel: "gpt-reserve") == [.auto, .standard, .fast])
+
+        let ultraArgs = codex.resolvedArguments(
+            streaming: true, fast: false, model: "gpt-6.2-sol", effort: .low, speedTier: .ultrafast
+        ).args
+        #expect(ultraArgs.prefix(3) == ["exec", "-m", "gpt-6.2-sol"])
+        #expect(ultraArgs.contains("model_reasoning_effort=\"low\""))
+        #expect(ultraArgs.contains("features.ultrafast_mode=true"))
+        #expect(ultraArgs.contains("service_tier=\"ultrafast\""))
+
+        let fastArgs = codex.resolvedArguments(
+            streaming: true, fast: false, model: "gpt-6.2-sol", effort: .ultra, speedTier: .fast
+        ).args
+        #expect(fastArgs.contains("model_reasoning_effort=\"ultra\""))
+        #expect(fastArgs.contains("features.fast_mode=true"))
+        #expect(fastArgs.contains("service_tier=\"fast\""))
+
+        let stdArgs = codex.resolvedArguments(
+            streaming: true, fast: false, model: "gpt-6.2-sol", effort: .auto, speedTier: .standard
+        ).args
+        #expect(stdArgs.contains("service_tier=\"\""))
+
+        let unsupportedTierArgs = codex.resolvedArguments(
+            streaming: true, fast: false, model: "gpt-reserve", effort: .low, speedTier: .ultrafast
+        ).args
+        #expect(!unsupportedTierArgs.contains("service_tier=\"ultrafast\""))
+
+        let claude = try #require(LLMProviders.spec(id: "claude"))
+        #expect(claude.supportedSpeedTiers(forModel: "opus").isEmpty)
+
+        // Merged catalog keeps gpt-6.2-sol at the front even when models_cache.json omits it.
+        let merged = LLMProviders.mergeModelCatalog(
+            presets: codex.defaultModelPresets,
+            discovered: ["gpt-6.1-terra", "gpt-reserve", "gpt-6.1-sol"])
+        #expect(merged.first == "gpt-6.2-sol")
+        #expect(merged.contains("gpt-6.1-terra"))
+        #expect(merged.contains("gpt-reserve"))
+
+        let suiteName = "granipa.test.speedtier.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        AskPreferences.setSavedSpeedTier(.ultrafast, for: "codex", defaults: defaults)
+        #expect(AskPreferences.savedSpeedTier(for: "codex", model: "gpt-6.2-sol", defaults: defaults) == .ultrafast)
+        #expect(AskPreferences.savedSpeedTier(for: "codex", model: "gpt-reserve", defaults: defaults) == .auto)
+        #expect(AskPreferences.savedSpeedTier(for: "claude", model: "opus", defaults: defaults) == .auto)
     }
 
     @Test func longMeetingFullScopeSendsCompleteTranscriptNotesAndActionItems() {

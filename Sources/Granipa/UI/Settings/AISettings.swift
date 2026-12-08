@@ -11,6 +11,7 @@ struct AISettings: View {
     @State private var discoveredModels: [String] = []
     @State private var defaultModelDraft = ""
     @State private var defaultEffort: LLMReasoningEffort = .auto
+    @State private var defaultSpeedTier: LLMSpeedTier = .auto
     @State private var voiceprints: [SpeakerVoiceprint] = []
     @State private var refreshTick = 0
 
@@ -71,6 +72,7 @@ struct AISettings: View {
                             Button {
                                 defaultModelDraft = ""
                                 AskPreferences.setSavedModel("", for: llmProvider)
+                                clampSpeedTier(for: activeSpec, model: "")
                             } label: {
                                 if AskPreferences.normalizedModel(defaultModelDraft) == nil {
                                     Label("Default (CLI)", systemImage: "checkmark")
@@ -84,6 +86,7 @@ struct AISettings: View {
                                     Button {
                                         defaultModelDraft = model
                                         AskPreferences.setSavedModel(model, for: llmProvider)
+                                        clampSpeedTier(for: activeSpec, model: model)
                                     } label: {
                                         if AskPreferences.normalizedModel(defaultModelDraft) == model {
                                             Label(model, systemImage: "checkmark")
@@ -108,6 +111,7 @@ struct AISettings: View {
                                     set: { newValue in
                                         defaultModelDraft = newValue
                                         AskPreferences.setSavedModel(newValue, for: llmProvider)
+                                        clampSpeedTier(for: activeSpec, model: newValue)
                                     })
                             )
                             .font(.system(size: 12).monospaced())
@@ -145,6 +149,33 @@ struct AISettings: View {
                                 }
                             } label: {
                                 SettingsMenuLabel(title: defaultEffort.title)
+                            }
+                            .neutralBorderlessMenu()
+                        }
+                    }
+
+                    let speedTiers = activeSpec.supportedSpeedTiers(forModel: defaultModelDraft)
+                    if !speedTiers.isEmpty {
+                        SettingsDivider()
+                        SettingsRow(
+                            title: "Default speed tier",
+                            subtitle: "Ultrafast delivers the lowest latency on gpt-6.2-sol and supported GPT-6 models."
+                        ) {
+                            Menu {
+                                ForEach(speedTiers) { tier in
+                                    Button {
+                                        defaultSpeedTier = tier
+                                        AskPreferences.setSavedSpeedTier(tier, for: llmProvider)
+                                    } label: {
+                                        if defaultSpeedTier == tier {
+                                            Label(tier.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(tier.title)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                SettingsMenuLabel(title: defaultSpeedTier.title)
                             }
                             .neutralBorderlessMenu()
                         }
@@ -229,8 +260,10 @@ struct AISettings: View {
             voiceprints = (try? app.database?.fetchVoiceprints()) ?? []
         }
         .task(id: "\(askManualControls)|\(llmProvider)|\(refreshTick)") {
-            defaultModelDraft = AskPreferences.savedModel(for: llmProvider)
+            let savedModel = AskPreferences.savedModel(for: llmProvider)
+            defaultModelDraft = savedModel
             defaultEffort = AskPreferences.savedEffort(for: llmProvider)
+            defaultSpeedTier = AskPreferences.savedSpeedTier(for: llmProvider, model: savedModel)
             guard askManualControls else { return }
             let pid = llmProvider
             let models = await Task.detached(priority: .utility) {
@@ -250,6 +283,13 @@ struct AISettings: View {
             list.insert(saved, at: 0)
         }
         return list
+    }
+
+    private func clampSpeedTier(for spec: LLMProviderSpec, model: String) {
+        let allowed = spec.supportedSpeedTiers(forModel: model)
+        if !allowed.contains(defaultSpeedTier) {
+            defaultSpeedTier = .auto
+        }
     }
 }
 

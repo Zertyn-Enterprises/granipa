@@ -23,6 +23,7 @@ struct MeetingAskView: View {
     @State private var draft = ""
     @State private var selectedModel = ""
     @State private var selectedEffort: LLMReasoningEffort = .auto
+    @State private var selectedSpeedTier: LLMSpeedTier = .auto
     @State private var availableModels: [String] = []
     @State private var activeTask: Task<Void, Never>?
     @State private var activeStartDate: Date?
@@ -82,7 +83,8 @@ struct MeetingAskView: View {
         askThinkingLabel(
             providerID: providerID,
             model: manualControls ? selectedModel : nil,
-            effort: manualControls ? selectedEffort : nil)
+            effort: manualControls ? selectedEffort : nil,
+            speedTier: manualControls ? selectedSpeedTier : nil)
     }
 
     var body: some View {
@@ -127,12 +129,20 @@ struct MeetingAskView: View {
                                 set: { newValue in
                                     selectedModel = newValue
                                     AskPreferences.setSavedModel(newValue, for: providerID)
+                                    selectedSpeedTier = AskPreferences.savedSpeedTier(
+                                        for: providerID, model: newValue)
                                 }),
                             selectedEffort: Binding(
                                 get: { selectedEffort },
                                 set: { newValue in
                                     selectedEffort = newValue
                                     AskPreferences.setSavedEffort(newValue, for: providerID)
+                                }),
+                            selectedSpeedTier: Binding(
+                                get: { selectedSpeedTier },
+                                set: { newValue in
+                                    selectedSpeedTier = newValue
+                                    AskPreferences.setSavedSpeedTier(newValue, for: providerID)
                                 }),
                             availableModels: availableModels,
                             scopeHelp: scopeHelpText,
@@ -156,8 +166,10 @@ struct MeetingAskView: View {
             inputFocused = true
         }
         .task(id: "\(manualControls)|\(providerID)") {
-            selectedModel = AskPreferences.savedModel(for: providerID)
+            let savedModel = AskPreferences.savedModel(for: providerID)
+            selectedModel = savedModel
             selectedEffort = AskPreferences.savedEffort(for: providerID)
+            selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
             guard manualControls else {
                 availableModels = []
                 return
@@ -362,6 +374,7 @@ struct MeetingAskView: View {
         let selectedProvider = providerID
         let chosenModel: String? = useManual ? AskPreferences.normalizedModel(selectedModel) : nil
         let chosenEffort: LLMReasoningEffort? = useManual ? selectedEffort : nil
+        let chosenSpeedTier: LLMSpeedTier? = useManual ? selectedSpeedTier : nil
         let timeout = AskPreferences.recommendedTimeout(scope: scope, effort: chosenEffort)
         let startedAt = Date.now
         activeStartDate = startedAt
@@ -406,6 +419,7 @@ struct MeetingAskView: View {
                     fast: useFast,
                     model: chosenModel,
                     effort: chosenEffort,
+                    speedTier: chosenSpeedTier,
                     timeout: timeout
                 ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
@@ -476,6 +490,7 @@ struct LibraryAskSheet: View {
     @State private var draft = ""
     @State private var selectedModel = ""
     @State private var selectedEffort: LLMReasoningEffort = .auto
+    @State private var selectedSpeedTier: LLMSpeedTier = .auto
     @State private var availableModels: [String] = []
     @State private var askTask: Task<Void, Never>?
     @State private var startDate: Date?
@@ -585,12 +600,20 @@ struct LibraryAskSheet: View {
                         set: { newValue in
                             selectedModel = newValue
                             AskPreferences.setSavedModel(newValue, for: providerID)
+                            selectedSpeedTier = AskPreferences.savedSpeedTier(
+                                for: providerID, model: newValue)
                         }),
                     selectedEffort: Binding(
                         get: { selectedEffort },
                         set: { newValue in
                             selectedEffort = newValue
                             AskPreferences.setSavedEffort(newValue, for: providerID)
+                        }),
+                    selectedSpeedTier: Binding(
+                        get: { selectedSpeedTier },
+                        set: { newValue in
+                            selectedSpeedTier = newValue
+                            AskPreferences.setSavedSpeedTier(newValue, for: providerID)
                         }),
                     availableModels: availableModels,
                     scopeHelp: effectiveScope == .full
@@ -620,8 +643,10 @@ struct LibraryAskSheet: View {
             focused = true
         }
         .task(id: "\(manualControls)|\(providerID)") {
-            selectedModel = AskPreferences.savedModel(for: providerID)
+            let savedModel = AskPreferences.savedModel(for: providerID)
+            selectedModel = savedModel
             selectedEffort = AskPreferences.savedEffort(for: providerID)
+            selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
             guard manualControls else {
                 availableModels = []
                 return
@@ -762,6 +787,7 @@ struct LibraryAskSheet: View {
         let selectedProvider = providerID
         let chosenModel: String? = useManual ? AskPreferences.normalizedModel(selectedModel) : nil
         let chosenEffort: LLMReasoningEffort? = useManual ? selectedEffort : nil
+        let chosenSpeedTier: LLMSpeedTier? = useManual ? selectedSpeedTier : nil
         let timeout = AskPreferences.recommendedTimeout(scope: scopeMode, effort: chosenEffort)
         let vocabulary = Glossary.current()
         let historyLimit = scopeMode == .full ? 4 : 2
@@ -813,6 +839,7 @@ struct LibraryAskSheet: View {
                     fast: useFast,
                     model: chosenModel,
                     effort: chosenEffort,
+                    speedTier: chosenSpeedTier,
                     timeout: timeout
                 ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
@@ -937,16 +964,23 @@ private func askProviderLabel(_ id: String) -> String {
 private func askThinkingLabel(
     providerID: String,
     model: String?,
-    effort: LLMReasoningEffort?
+    effort: LLMReasoningEffort?,
+    speedTier: LLMSpeedTier? = nil
 ) -> String {
     var parts = [askProviderLabel(providerID)]
-    if let cleanModel = AskPreferences.normalizedModel(model) {
+    let cleanModel = AskPreferences.normalizedModel(model)
+    if let cleanModel {
         parts.append(cleanModel)
     }
     if let effort, effort != .auto,
         LLMProviders.spec(id: providerID)?.supportedEfforts.contains(effort) == true
     {
         parts.append(effort.shortTitle)
+    }
+    if let speedTier, speedTier != .auto,
+        LLMProviders.spec(id: providerID)?.supportedSpeedTiers(forModel: cleanModel).contains(speedTier) == true
+    {
+        parts.append(speedTier.shortTitle)
     }
     return "Thinking with \(parts.joined(separator: " · "))…"
 }
@@ -1325,6 +1359,7 @@ private struct AskPromptComposer: View {
     @Binding var providerID: String
     @Binding var selectedModel: String
     @Binding var selectedEffort: LLMReasoningEffort
+    @Binding var selectedSpeedTier: LLMSpeedTier
     let availableModels: [String]
     let scopeHelp: String
     let isRunning: Bool
@@ -1349,6 +1384,10 @@ private struct AskPromptComposer: View {
 
     private var supportedEfforts: [LLMReasoningEffort] {
         activeSpec?.supportedEfforts ?? []
+    }
+
+    private var supportedSpeedTiers: [LLMSpeedTier] {
+        activeSpec?.supportedSpeedTiers(forModel: selectedModel) ?? []
     }
 
     private var canSend: Bool {
@@ -1376,6 +1415,9 @@ private struct AskPromptComposer: View {
                     modelMenu
                     if !supportedEfforts.isEmpty {
                         effortMenu
+                    }
+                    if !supportedSpeedTiers.isEmpty {
+                        speedMenu
                     }
                     scopeMenu
                 } else {
@@ -1513,6 +1555,34 @@ private struct AskPromptComposer: View {
         .hoverHighlight(cornerRadius: 8)
         .disabled(isRunning)
         .help("Reasoning effort: \(selectedEffort.title)")
+    }
+
+    private var speedMenu: some View {
+        let active = selectedSpeedTier != .auto
+        let isUltra = selectedSpeedTier == .ultrafast
+        return Menu {
+            ForEach(supportedSpeedTiers) { tier in
+                Button {
+                    selectedSpeedTier = tier
+                } label: {
+                    if selectedSpeedTier == tier {
+                        Label(tier.title, systemImage: "checkmark")
+                    } else {
+                        Text(tier.title)
+                    }
+                }
+            }
+        } label: {
+            composerMenuChip(
+                icon: "bolt.fill",
+                label: selectedSpeedTier.shortTitle,
+                highlighted: active,
+                accentTint: isUltra)
+        }
+        .neutralBorderlessMenu(tint: active ? Theme.textPrimary : Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help("Speed tier: \(selectedSpeedTier.title)")
     }
 
     private var scopeMenu: some View {

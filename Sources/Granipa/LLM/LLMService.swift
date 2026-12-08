@@ -8,6 +8,7 @@ enum LLMService {
         fast: Bool = false,
         model: String? = nil,
         effort: LLMReasoningEffort? = nil,
+        speedTier: LLMSpeedTier? = nil,
         timeout: TimeInterval = 600
     ) async throws -> String {
         try await invoke(
@@ -17,6 +18,7 @@ enum LLMService {
             fast: fast,
             model: model,
             effort: effort,
+            speedTier: speedTier,
             timeout: timeout,
             onDelta: nil)
     }
@@ -29,6 +31,7 @@ enum LLMService {
         fast: Bool = true,
         model: String? = nil,
         effort: LLMReasoningEffort? = nil,
+        speedTier: LLMSpeedTier? = nil,
         timeout: TimeInterval = 180,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
@@ -39,6 +42,7 @@ enum LLMService {
             fast: fast,
             model: model,
             effort: effort,
+            speedTier: speedTier,
             timeout: timeout,
             onDelta: onDelta)
     }
@@ -50,6 +54,7 @@ enum LLMService {
         fast: Bool,
         model: String?,
         effort: LLMReasoningEffort?,
+        speedTier: LLMSpeedTier?,
         timeout: TimeInterval,
         onDelta: (@Sendable (String) -> Void)?
     ) async throws -> String {
@@ -61,7 +66,7 @@ enum LLMService {
         }
 
         let resolved = spec.resolvedArguments(
-            streaming: streaming, fast: fast, model: model, effort: effort)
+            streaming: streaming, fast: fast, model: model, effort: effort, speedTier: speedTier)
         let fallback = spec.fallbackArguments(model: model)
         do {
             return try await execute(

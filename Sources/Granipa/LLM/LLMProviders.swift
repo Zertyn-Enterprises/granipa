@@ -14,6 +14,7 @@ enum LLMReasoningEffort: String, CaseIterable, Identifiable, Hashable, Sendable 
     case high
     case xhigh
     case max
+    case ultra
 
     var id: String { rawValue }
 
@@ -25,6 +26,7 @@ enum LLMReasoningEffort: String, CaseIterable, Identifiable, Hashable, Sendable 
         case .high: "High"
         case .xhigh: "Extra high"
         case .max: "Max"
+        case .ultra: "Ultra"
         }
     }
 
@@ -36,11 +38,41 @@ enum LLMReasoningEffort: String, CaseIterable, Identifiable, Hashable, Sendable 
         case .high: "High"
         case .xhigh: "XHigh"
         case .max: "Max"
+        case .ultra: "Ultra"
         }
     }
 
     var isHighLatency: Bool {
-        self == .high || self == .xhigh || self == .max
+        self == .high || self == .xhigh || self == .max || self == .ultra
+    }
+}
+
+/// Speed / service tier override supported by Codex (`-c service_tier="..."`),
+/// notably `Ultrafast` on `gpt-6.2-sol` and GPT-6 models.
+enum LLMSpeedTier: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case auto = ""
+    case standard
+    case fast
+    case ultrafast
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: "Default (CLI)"
+        case .standard: "Standard"
+        case .fast: "Fast"
+        case .ultrafast: "Ultrafast"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .auto: "Speed"
+        case .standard: "Standard"
+        case .fast: "Fast"
+        case .ultrafast: "Ultrafast"
+        }
     }
 }
 
@@ -74,6 +106,7 @@ enum AskPreferences {
 
     static func modelKey(for providerID: String) -> String { "askModel.\(providerID)" }
     static func effortKey(for providerID: String) -> String { "askEffort.\(providerID)" }
+    static func speedTierKey(for providerID: String) -> String { "askSpeedTier.\(providerID)" }
 
     static func normalizedModel(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -119,6 +152,32 @@ enum AskPreferences {
         }
     }
 
+    static func savedSpeedTier(
+        for providerID: String,
+        model: String? = nil,
+        defaults: UserDefaults = .standard
+    ) -> LLMSpeedTier {
+        guard let raw = defaults.string(forKey: speedTierKey(for: providerID)),
+            let parsed = LLMSpeedTier(rawValue: raw)
+        else { return .auto }
+        if let spec = LLMProviders.spec(id: providerID),
+            !spec.supportedSpeedTiers(forModel: model).contains(parsed)
+        {
+            return .auto
+        }
+        return parsed
+    }
+
+    static func setSavedSpeedTier(
+        _ tier: LLMSpeedTier, for providerID: String, defaults: UserDefaults = .standard
+    ) {
+        if tier == .auto {
+            defaults.removeObject(forKey: speedTierKey(for: providerID))
+        } else {
+            defaults.set(tier.rawValue, forKey: speedTierKey(for: providerID))
+        }
+    }
+
     static func recommendedTimeout(scope: AskTranscriptScope, effort: LLMReasoningEffort?) -> TimeInterval {
         if scope == .full || effort?.isHighLatency == true {
             return 360
@@ -144,10 +203,34 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     var supportedEfforts: [LLMReasoningEffort] {
         switch id {
         case "claude": [.auto, .low, .medium, .high, .xhigh, .max]
-        case "codex": [.auto, .low, .medium, .high, .xhigh]
+        case "codex": [.auto, .low, .medium, .high, .xhigh, .max, .ultra]
         case "grok": [.auto, .low, .medium, .high, .xhigh]
         default: []
         }
+    }
+
+    /// True when `model` (or the CLI default when `nil`) supports Codex Ultrafast
+    /// (`service_tier = "ultrafast"`), such as `gpt-6.2-sol` and GPT-6 models.
+    func supportsUltrafast(model: String?) -> Bool {
+        guard id == "codex" else { return false }
+        guard let clean = AskPreferences.normalizedModel(model)?.lowercased() else {
+            // Empty/Default uses ~/.codex/config.toml's default model (e.g. gpt-6.2-sol).
+            return true
+        }
+        return clean == "gpt-6.2-sol"
+            || clean.hasPrefix("gpt-6.2")
+            || clean.hasPrefix("gpt-6.")
+            || clean.hasPrefix("gpt-6-")
+            || clean.hasPrefix("gpt-5.6")
+            || clean.hasPrefix("gpt-5.5")
+    }
+
+    /// Speed / service tiers supported by this CLI for `model` (`[]` when unsupported).
+    func supportedSpeedTiers(forModel model: String? = nil) -> [LLMSpeedTier] {
+        guard id == "codex" else { return [] }
+        return supportsUltrafast(model: model)
+            ? [.auto, .standard, .fast, .ultrafast]
+            : [.auto, .standard, .fast]
     }
 
     /// Fallback model choices shown before or without dynamic CLI discovery.
@@ -170,7 +253,8 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
         streaming: Bool,
         fast: Bool,
         model: String? = nil,
-        effort: LLMReasoningEffort? = nil
+        effort: LLMReasoningEffort? = nil,
+        speedTier: LLMSpeedTier? = nil
     ) -> (args: [String], format: LLMStreamFormat) {
         let chosenModel = AskPreferences.normalizedModel(model)
         let chosenEffort: LLMReasoningEffort? = {
@@ -179,6 +263,12 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
                 return effort
             }
             return fast && supportedEfforts.contains(.low) ? .low : nil
+        }()
+        let chosenSpeed: LLMSpeedTier? = {
+            guard let speedTier, speedTier != .auto,
+                supportedSpeedTiers(forModel: chosenModel).contains(speedTier)
+            else { return nil }
+            return speedTier
         }()
 
         switch id {
@@ -214,6 +304,18 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
             ]
             if let chosenEffort {
                 args += ["-c", "model_reasoning_effort=\"\(chosenEffort.rawValue)\""]
+            }
+            if let chosenSpeed {
+                switch chosenSpeed {
+                case .ultrafast:
+                    args += ["-c", "features.ultrafast_mode=true", "-c", "service_tier=\"ultrafast\""]
+                case .fast:
+                    args += ["-c", "features.fast_mode=true", "-c", "service_tier=\"fast\""]
+                case .standard:
+                    args += ["-c", "service_tier=\"\""]
+                case .auto:
+                    break
+                }
             }
             args += ["-o", Self.outputPlaceholder, "-"]
             return (args, .plainText)
@@ -425,11 +527,23 @@ enum LLMProviders {
         default:
             break
         }
-        let result = discovered.isEmpty ? spec.defaultModelPresets : discovered
+        let result = mergeModelCatalog(presets: spec.defaultModelPresets, discovered: discovered)
         modelCatalogCache.withLock {
             $0[providerID] = ModelCatalogEntry(models: result, fetchedAt: now)
         }
         return result
+    }
+
+    /// Keeps flagship built-in presets (such as `gpt-6.2-sol`) available even when
+    /// `~/.codex/models_cache.json` refreshes with a subset of models.
+    static func mergeModelCatalog(presets: [String], discovered: [String]) -> [String] {
+        guard !discovered.isEmpty else { return presets }
+        var seen = Set<String>()
+        var merged: [String] = []
+        for item in presets + discovered where seen.insert(item).inserted {
+            merged.append(item)
+        }
+        return merged
     }
 
     /// Parses `grok models` output (`- model-id` / `* model-id (default)`).
