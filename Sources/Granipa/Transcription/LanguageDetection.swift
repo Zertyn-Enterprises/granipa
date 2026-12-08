@@ -97,7 +97,7 @@ enum LanguageDetection {
             ?? parseProbeLocales(UserDefaults.standard.string(forKey: "probeLocales"))
         if let last,
             let index = ordered.firstIndex(where: {
-                String($0.prefix(2)).lowercased() == String(last.prefix(2)).lowercased()
+                languageCode(of: $0).lowercased() == languageCode(of: last).lowercased()
             })
         {
             ordered.insert(ordered.remove(at: index), at: 0)
@@ -105,7 +105,7 @@ enum LanguageDetection {
 
         var seenLanguages = Set<String>()
         return ordered.filter {
-            seenLanguages.insert(String($0.prefix(2)).lowercased()).inserted
+            seenLanguages.insert(languageCode(of: $0).lowercased()).inserted
         }
     }
 
@@ -124,6 +124,33 @@ enum LanguageDetection {
         return recognizer.dominantLanguage
     }
 
+    /// Detects when a full transcript produced under `chosenLocale` strongly
+    /// reads as a *different* configured language (e.g. an English call
+    /// accidentally transcribed with Apple's `es-ES` model produces broken
+    /// pseudo-English that `NLLanguageRecognizer` identifies as `en` ≥ 0.70).
+    static func detectedMismatchLocale(
+        transcriptSample: String,
+        chosenLocale: String,
+        candidates: [String],
+        minimumCharacters: Int = 80,
+        minimumProbability: Double = 0.70
+    ) -> String? {
+        guard chosenLocale != "auto" else { return nil }
+        let trimmed = transcriptSample.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= minimumCharacters else { return nil }
+        let sample = String(trimmed.prefix(2_400))
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(sample)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 2)
+        guard let top = hypotheses.max(by: { $0.value < $1.value }),
+            top.value >= minimumProbability
+        else { return nil }
+        let detectedCode = languageCode(of: top.key.rawValue).lowercased()
+        let chosenCode = languageCode(of: chosenLocale).lowercased()
+        guard detectedCode != chosenCode else { return nil }
+        return candidates.first { languageCode(of: $0).lowercased() == detectedCode }
+    }
+
     static func decide(
         _ probes: [LanguageProbeResult], force: Bool, systemHint: String? = nil
     ) -> String? {
@@ -131,13 +158,13 @@ enum LanguageDetection {
         guard !nonEmpty.isEmpty else { return nil }
         if !force, (probes.map { $0.text.count }.max() ?? 0) < 40 { return nil }
 
-        func code(_ localeID: String) -> String { String(localeID.prefix(2)) }
+        func code(_ localeID: String) -> String { languageCode(of: localeID).lowercased() }
 
-        // What each model's own output reads as (2-letter code).
+        // What each model's own output reads as (normalized BCP-47 language code).
         var reads: [String: String] = [:]
-        for probe in probes {
+        for probe in nonEmpty {
             if let detected = dominantLanguage(of: probe.text)?.rawValue {
-                reads[probe.localeID] = String(detected.prefix(2))
+                reads[probe.localeID] = code(detected)
             }
         }
 
@@ -145,7 +172,7 @@ enum LanguageDetection {
         // RIGHT language — a cross-vote for the candidate it reads as. That
         // self-mismatch is the strongest signal.
         var crossVoted = Set<String>()
-        for probe in probes {
+        for probe in nonEmpty {
             guard let read = reads[probe.localeID], read != code(probe.localeID) else { continue }
             for other in probes
             where other.localeID != probe.localeID && code(other.localeID) == read {
@@ -157,9 +184,7 @@ enum LanguageDetection {
         // The vote only strengthens candidates that already hold mic text:
         // adopt() is irreversible, so the hint breaks ties, it never decides
         // alone.
-        if let read = systemHint.flatMap({ dominantLanguage(of: $0)?.rawValue }).map({
-            String($0.prefix(2))
-        }) {
+        if let read = systemHint.flatMap({ dominantLanguage(of: $0)?.rawValue }).map(code) {
             for probe in nonEmpty where code(probe.localeID) == read {
                 crossVoted.insert(probe.localeID)
             }
@@ -174,9 +199,14 @@ enum LanguageDetection {
             return winner
         }
 
-        let ranked = probes.sorted { $0.confidence > $1.confidence }
+        let ranked = nonEmpty.sorted { $0.confidence > $1.confidence }
         if ranked.count >= 2, ranked[0].confidence - ranked[1].confidence > 0.1 {
             return ranked[0].localeID
+        }
+        if nonEmpty.count == 1, probes.count >= 2,
+            let best = nonEmpty.first, best.confidence > 0.1
+        {
+            return best.localeID
         }
 
         guard force else { return nil }

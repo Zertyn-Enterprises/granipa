@@ -40,6 +40,9 @@ final class TranscriptionCoordinator {
     @ObservationIgnored private var volatileFlush: Task<Void, Never>?
     @ObservationIgnored private var systemASRStarted = false
     @ObservationIgnored private var pendingSystemStreams: [String: AsyncStream<AudioChunk>] = [:]
+    @ObservationIgnored private var useMuseForAttempt = false
+    @ObservationIgnored private var attemptGeneration = 0
+    @ObservationIgnored private var isFinishing = false
 
     private var isAuto: Bool { requestedLanguage == "auto" }
     private var effectiveLocale: String? { isAuto ? detectedLocale : requestedLanguage }
@@ -62,31 +65,41 @@ final class TranscriptionCoordinator {
                 last: UserDefaults.standard.string(forKey: "lastSpeechLocale"))
         }
         probeLocales = locales
+        attemptGeneration += 1
+        let attempt = attemptGeneration
         let task = Task {
             do {
                 // Model install and SpeechTranscriber setup must not run on the
                 // main actor — otherwise Record freezes the UI (Not Responding).
-                try await Task.detached {
+                try await Task.detached(priority: .medium) {
                     for localeID in locales {
+                        try Task.checkCancellation()
                         try await SpeechModels.ensureInstalled(
                             locale: Locale(identifier: localeID))
                     }
                 }.value
+            } catch is CancellationError {
+                return
             } catch {
+                guard !isFinishing, attempt == attemptGeneration else { return }
                 phase = .failed(error.localizedDescription)
                 return
             }
+            guard !isFinishing, attempt == attemptGeneration else { return }
             phase = .live
             startPumpsIfNeeded()
             startVolatileFlushLoop()
             if let adoptedLocale {
                 // Re-prime a locale a previous attempt had already decided on,
                 // so relaunched channels filter through the decided path.
-                adopt(locale: adoptedLocale)
+                adopt(locale: adoptedLocale, persistToMeeting: true)
             } else if isAuto, locales.count == 1 {
-                adopt(locale: locales[0])
+                // Single-locale live mode cannot probe alternate languages;
+                // route segments through the decided path without overwriting
+                // `meeting.language = "auto"` so "Transcribe again" still probes.
+                adopt(locale: locales[0], persistToMeeting: false)
             }
-            startLiveChannels(locales: locales)
+            startLiveChannels(locales: locales, attempt: attempt)
         }
         channelTasks.append(task)
     }
@@ -96,7 +109,7 @@ final class TranscriptionCoordinator {
     /// out fresh consumer streams, so the single-consumer session streams are
     /// never subscribed twice.
     func retryIfFailed() {
-        guard case .failed = phase else { return }
+        guard case .failed = phase, !isFinishing else { return }
         let adopted = detectedLocale
         detectedLocale = nil
         failedProbes = []
@@ -104,6 +117,11 @@ final class TranscriptionCoordinator {
         probeVolatiles = [:]
         pendingFinals = [:]
         systemASRStarted = false
+        systemUsedMuse = false
+        systemWarning = nil
+        volatileMic = ""
+        volatileSystem = ""
+        volatileMailbox.reset()
         finishAllProbes()
         phase = .preparing
         start(adoptedLocale: adopted)
@@ -117,14 +135,16 @@ final class TranscriptionCoordinator {
         pumpsStarted = true
         let micFan = self.micFan
         let systemFan = self.systemFan
-        channelTasks.append(Task.detached {
-            for await chunk in self.micChunks {
+        let micChunks = self.micChunks
+        let systemChunks = self.systemChunks
+        channelTasks.append(Task.detached(priority: .medium) {
+            for await chunk in micChunks {
                 micFan.yield(chunk)
             }
             micFan.finish()
         })
-        channelTasks.append(Task.detached {
-            for await chunk in self.systemChunks {
+        channelTasks.append(Task.detached(priority: .medium) {
+            for await chunk in systemChunks {
                 systemFan.yield(chunk)
             }
             systemFan.finish()
@@ -132,12 +152,17 @@ final class TranscriptionCoordinator {
     }
 
     func finishAndWait() async {
+        isFinishing = true
         if phase == .live || phase == .preparing {
             phase = .finishing
         }
         volatileFlush?.cancel()
         volatileFlush = nil
         volatileMailbox.reset()
+        if !pumpsStarted {
+            micFan.finish()
+            systemFan.finish()
+        }
         decideIfNeeded(force: true)
         // Channel tasks can be appended while we await (model install finishing
         // just as the meeting stops), so index instead of iterating a snapshot.
@@ -147,8 +172,8 @@ final class TranscriptionCoordinator {
             index += 1
         }
         decideIfNeeded(force: true)
-        volatileMic = ""
-        volatileSystem = ""
+        if !volatileMic.isEmpty { volatileMic = "" }
+        if !volatileSystem.isEmpty { volatileSystem = "" }
         if case .failed = phase {} else {
             phase = .done
         }
@@ -156,31 +181,35 @@ final class TranscriptionCoordinator {
 
     /// Mic analyzer first. The system analyzer waits until the mic model is
     /// loaded — two prepareToAnalyze at Record pegged the CPU and froze the UI.
-    private func startLiveChannels(locales: [String]) {
+    private func startLiveChannels(locales: [String], attempt: Int) {
         let micStreams = subscribe(.mic, locales: locales)
-        if !MeetingASRPolicy.usesMuseForSystem() {
+        let usesMuse = MeetingASRPolicy.usesMuseForSystem()
+        useMuseForAttempt = usesMuse
+        if !usesMuse {
             pendingSystemStreams = subscribe(.system, locales: locales)
         }
         let systemOnce = OnceFlag { [weak self] in
             Task { @MainActor in
-                self?.launchSystem(locales: locales)
+                self?.launchSystem(locales: locales, attempt: attempt)
             }
         }
         for localeID in locales {
-            launch(
-                channel: .mic,
-                localeID: localeID,
-                chunks: micStreams[localeID]!,
-                onReady: { systemOnce.fire() })
+            if let stream = micStreams[localeID] {
+                launch(
+                    channel: .mic,
+                    localeID: localeID,
+                    chunks: stream,
+                    onReady: { systemOnce.fire() })
+            }
         }
     }
 
-    private func launchSystem(locales: [String]) {
-        guard !systemASRStarted else { return }
+    private func launchSystem(locales: [String], attempt: Int) {
+        guard !isFinishing, attempt == attemptGeneration, !systemASRStarted else { return }
         systemASRStarted = true
-        if MeetingASRPolicy.usesMuseForSystem() {
+        if useMuseForAttempt {
             systemUsedMuse = true
-            startMuseSystem()
+            startMuseSystem(attempt: attempt)
             return
         }
         let streams = pendingSystemStreams
@@ -216,11 +245,11 @@ final class TranscriptionCoordinator {
         let mailbox = volatileMailbox
         volatileFlush = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(80))
+                try? await Task.sleep(for: .milliseconds(80), tolerance: .milliseconds(20))
                 guard let self, !Task.isCancelled else { return }
                 if let snap = mailbox.snapshotIfDirty() {
-                    volatileMic = snap.mic
-                    volatileSystem = snap.system
+                    if volatileMic != snap.mic { volatileMic = snap.mic }
+                    if volatileSystem != snap.system { volatileSystem = snap.system }
                 }
             }
         }
@@ -230,54 +259,71 @@ final class TranscriptionCoordinator {
         channel == .mic ? micFan : systemFan
     }
 
-    private func startMuseSystem() {
+    private func startMuseSystem(attempt: Int) {
+        let requested = requestedLanguage
+        let probeLocalesSnapshot = probeLocales
         let task = Task {
-            guard let apiKey = KeychainStore.get(account: KeychainStore.museAPIKeyAccount) else {
+            let apiKey = await Task.detached(priority: .utility) {
+                KeychainStore.get(account: KeychainStore.museAPIKeyAccount)
+            }.value
+            guard !isFinishing, attempt == attemptGeneration else { return }
+            guard let apiKey else {
                 systemUsedMuse = false
-                startChannel(.system, locales: probeLocales)
+                startChannel(.system, locales: probeLocalesSnapshot)
                 return
             }
             let biasIDs: [String] = {
-                if requestedLanguage == "auto" {
+                if requested == "auto" {
                     return LanguageDetection.parseProbeLocales(
                         UserDefaults.standard.string(forKey: "probeLocales"))
                 }
-                return [requestedLanguage]
+                return [requested]
             }()
             let keywords = MuseLanguages.keywords(
                 from: UserDefaults.standard.string(forKey: "dictationKeywords") ?? "")
             do {
-                // A fresh fan subscription per attempt: the Muse consumer owns
-                // this stream, never the single-consumer session stream, so a
-                // retry or fallback can always subscribe again.
-                let stream = systemFan.subscribe().stream
+                // Register the Muse continuation so retryIfFailed() tears down
+                // the previous WebSocket instead of duplicating streams/billing.
+                let (stream, continuation) = systemFan.subscribe()
+                probeContinuations["__muse__", default: []].append(continuation)
+                let pending = PendingFinalBox()
+                let mailbox = volatileMailbox
                 try await MuseSystemTranscriber.transcribe(
                     chunks: stream,
                     configuration: .init(
                         apiKey: apiKey,
                         languageBias: MuseLanguages.bias(forLocaleIDs: biasIDs),
                         keywords: keywords),
-                    onUpdate: { update in
-                        Task { @MainActor in
-                            self.applySystem(update)
+                    onUpdate: { [weak self] update in
+                        if update.isFinal {
+                            let applyTask = Task<Void, Never> { @MainActor [weak self] in
+                                self?.applySystem(update)
+                            }
+                            pending.add(applyTask)
+                        } else {
+                            mailbox.set(channel: .system, text: update.text)
                         }
                     },
-                    onStatus: { message in
-                        Task { @MainActor in
+                    onStatus: { [weak self] message in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.attemptGeneration == attempt else { return }
                             self.systemWarning = message
                         }
                     })
+                await pending.drain()
             } catch let error as DictationError {
+                guard !isFinishing, attempt == attemptGeneration else { return }
                 // The transcriber only throws before it starts consuming its
                 // fan stream, so the Apple fallback can always subscribe fresh.
                 switch error {
                 case .museConnect, .museFailed, .audioFormat:
                     systemUsedMuse = false
-                    startChannel(.system, locales: probeLocales)
+                    startChannel(.system, locales: probeLocalesSnapshot)
                 case .micBusy, .empty, .cancelled:
                     break
                 }
             } catch {
+                guard !isFinishing, attempt == attemptGeneration else { return }
                 // Post-consume failures are reported via onStatus; whatever
                 // Muse transcribed before dying stays in the transcript.
                 systemWarning = "Them transcription stopped unexpectedly."
@@ -297,6 +343,7 @@ final class TranscriptionCoordinator {
         // model is ready, then remains gated until remote speech arrives.
         let gating = channel == .system ? SpeechGate() : nil
         let task = Task.detached(priority: .medium) { [weak self] in
+            let pending = PendingFinalBox()
             do {
                 try await transcribeChannel(
                     channel: channel,
@@ -304,16 +351,20 @@ final class TranscriptionCoordinator {
                     chunks: chunks,
                     onReady: onReady,
                     gating: gating
-                ) { update in
+                ) { [weak self] update in
                     if update.isFinal {
-                        Task { @MainActor in
-                            self?.apply(update)
+                        let coordinator = self
+                        let applyTask = Task<Void, Never> { @MainActor in
+                            coordinator?.apply(update)
                         }
+                        pending.add(applyTask)
                     } else {
                         mailbox.set(channel: update.channel, text: update.text)
                     }
                 }
+                await pending.drain()
             } catch {
+                await pending.drain()
                 onReady?()
                 await MainActor.run {
                     self?.channelFailed(localeID: localeID, error: error)
@@ -396,8 +447,13 @@ final class TranscriptionCoordinator {
             } catch {
                 phase = .failed(error.localizedDescription)
             }
-            liveSegments.append(segment)
-            liveSegments.sort { $0.startSeconds < $1.startSeconds }
+            // Insert in timestamp order (O(1) tail append in the common case).
+            if let last = liveSegments.last, segment.startSeconds < last.startSeconds {
+                let insertIdx = liveSegments.partitioningIndex { $0.startSeconds > segment.startSeconds }
+                liveSegments.insert(segment, at: insertIdx)
+            } else {
+                liveSegments.append(segment)
+            }
             volatileMailbox.set(channel: update.channel, text: "")
         } else {
             volatileMailbox.set(channel: update.channel, text: update.text)
@@ -461,22 +517,20 @@ final class TranscriptionCoordinator {
         adopt(locale: winner)
     }
 
-    func adopt(locale: String) {
+    func adopt(locale: String, persistToMeeting: Bool = true) {
         guard detectedLocale == nil else { return }
         detectedLocale = locale
-        UserDefaults.standard.set(locale, forKey: "lastSpeechLocale")
+        if persistToMeeting {
+            UserDefaults.standard.set(locale, forKey: "lastSpeechLocale")
+        }
 
         let finals = (pendingFinals[locale] ?? []).sorted { $0.startSeconds < $1.startSeconds }
-        var failedSaves = 0
-        for segment in finals {
+        if !finals.isEmpty {
             do {
-                try database.save(segment)
+                try database.saveSegments(finals)
             } catch {
-                failedSaves += 1
+                phase = .failed("\(finals.count) transcript line(s) could not be saved.")
             }
-        }
-        if failedSaves > 0 {
-            phase = .failed("\(failedSaves) transcript line(s) could not be saved.")
         }
         // System finals (Muse) may already be saved and visible while the mic
         // probes were still deciding; keep them in the live timeline.
@@ -485,30 +539,84 @@ final class TranscriptionCoordinator {
         probes = [:]
         probeVolatiles = [:]
         volatileMailbox.reset()
-        volatileMic = ""
-        volatileSystem = ""
+        if !volatileMic.isEmpty { volatileMic = "" }
+        if !volatileSystem.isEmpty { volatileSystem = "" }
         systemSpeechText = ""
 
-        for (localeID, continuations) in probeContinuations where localeID != locale {
+        for (localeID, continuations) in probeContinuations
+        where localeID != locale && localeID != "__muse__" {
             for continuation in continuations {
                 continuation.finish()
             }
         }
-        probeContinuations = probeContinuations.filter { $0.key == locale }
+        probeContinuations = probeContinuations.filter {
+            $0.key == locale || $0.key == "__muse__"
+        }
 
-        if var meeting = try? database.fetchMeeting(id: meetingID), meeting.language != locale {
+        if persistToMeeting,
+            var meeting = try? database.fetchMeeting(id: meetingID),
+            meeting.language != locale
+        {
             meeting.language = locale
             try? database.save(meeting)
         }
     }
 }
 
+private final class PendingFinalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Task<Void, Never>] = []
+
+    func add(_ task: Task<Void, Never>) {
+        lock.lock()
+        tasks.append(task)
+        lock.unlock()
+    }
+
+    private func takeBatch() -> [Task<Void, Never>] {
+        lock.lock()
+        let batch = tasks
+        tasks.removeAll(keepingCapacity: false)
+        lock.unlock()
+        return batch
+    }
+
+    func drain() async {
+        while true {
+            let batch = takeBatch()
+            guard !batch.isEmpty else { return }
+            for task in batch {
+                await task.value
+            }
+        }
+    }
+}
+
+private extension Array {
+    func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Int {
+        var low = 0
+        var high = count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if belongsInSecondPartition(self[mid]) {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
+    }
+}
+
 /// Re-subscribable fan-out between the single-consumer session streams and
 /// per-attempt consumers. Dead consumers (finished or abandoned) drop off
 /// via `onTermination` so yield does not buffer PCM into an unread stream.
+/// Once finished, late subscriptions immediately return a finished stream so
+/// stopping during model install or fallback can never deadlock `finishAndWait`.
 final class ChunkFan: @unchecked Sendable {
     private let lock = NSLock()
     private var continuations: [UUID: AsyncStream<AudioChunk>.Continuation] = [:]
+    private var isFinished = false
 
     var subscriberCount: Int {
         lock.lock()
@@ -518,8 +626,14 @@ final class ChunkFan: @unchecked Sendable {
 
     func subscribe() -> (stream: AsyncStream<AudioChunk>, continuation: AsyncStream<AudioChunk>.Continuation) {
         let id = UUID()
-        let (stream, continuation) = AsyncStream.makeStream(of: AudioChunk.self)
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: AudioChunk.self, bufferingPolicy: .bufferingNewest(2_048))
         lock.lock()
+        if isFinished {
+            lock.unlock()
+            continuation.finish()
+            return (stream, continuation)
+        }
         continuations[id] = continuation
         lock.unlock()
         continuation.onTermination = { [weak self] _ in
@@ -530,6 +644,15 @@ final class ChunkFan: @unchecked Sendable {
 
     func yield(_ chunk: AudioChunk) {
         lock.lock()
+        guard !isFinished, !continuations.isEmpty else {
+            lock.unlock()
+            return
+        }
+        if continuations.count == 1, let single = continuations.values.first {
+            lock.unlock()
+            single.yield(chunk)
+            return
+        }
         let list = Array(continuations.values)
         lock.unlock()
         for continuation in list {
@@ -539,6 +662,7 @@ final class ChunkFan: @unchecked Sendable {
 
     func finish() {
         lock.lock()
+        isFinished = true
         let list = Array(continuations.values)
         continuations = [:]
         lock.unlock()

@@ -1,9 +1,9 @@
 import Foundation
 
 /// In-meeting transcript filter and talk-time. Search is a case-insensitive
-/// substring of already-loaded rows — not `AppDatabase.searchMeetings`, which
-/// is a meeting-level LIKE across title/notes/transcript and treats `%`/`_`
-/// as wildcards.
+/// substring of already-loaded rows — distinct from `AppDatabase.searchMeetings`,
+/// which runs a meeting-level SQL LIKE across title/notes/transcript (escaping
+/// `%` and `_` literally).
 enum TranscriptQuery {
     static func normalizedQuery(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,18 +55,32 @@ enum TranscriptQuery {
         _ segments: [TranscriptSegment],
         at seconds: Double
     ) -> [TranscriptSegment] {
-        guard seconds.isFinite else { return [] }
-        let hits = segments.filter { segment in
-            guard let (lo, hi) = bounds(of: segment), hi > lo else { return false }
-            return seconds >= lo && seconds < hi
+        guard seconds.isFinite, !segments.isEmpty else { return [] }
+        // Single-pass scan with zero intermediate allocations when unsorted;
+        // fast-skip suffixes once sorted startSeconds strictly exceeds `seconds`.
+        var hits: [TranscriptSegment] = []
+        var lastEnd = -Double.infinity
+        var sawFinite = false
+        for segment in segments {
+            guard let (lo, hi) = bounds(of: segment) else { continue }
+            if !sawFinite || hi > lastEnd {
+                lastEnd = hi
+                sawFinite = true
+            }
+            if hi > lo, seconds >= lo, seconds < hi {
+                hits.append(segment)
+            }
         }
         if !hits.isEmpty { return hits }
-        let lastEnd = segments.compactMap { bounds(of: $0)?.hi }.max()
-        guard lastEnd == seconds else { return [] }
-        return segments.filter { segment in
-            guard let (lo, hi) = bounds(of: segment) else { return false }
-            return hi == seconds && lo <= seconds
+        guard sawFinite, lastEnd == seconds else { return [] }
+        var eofHits: [TranscriptSegment] = []
+        for segment in segments {
+            guard let (lo, hi) = bounds(of: segment) else { continue }
+            if hi == seconds && lo <= seconds {
+                eofHits.append(segment)
+            }
         }
+        return eofHits
     }
 
     private static func bounds(of segment: TranscriptSegment) -> (lo: Double, hi: Double)? {

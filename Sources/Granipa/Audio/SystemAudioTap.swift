@@ -12,7 +12,12 @@ final class SystemAudioTap {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private let queue = DispatchQueue(label: "com.zertyn.granipa.system-tap", qos: .utility)
+    private let queue = DispatchQueue(label: "com.zertyn.granipa.system-tap", qos: .userInitiated)
+    private static let queueKey = DispatchSpecificKey<Void>()
+
+    init() {
+        queue.setSpecific(key: Self.queueKey, value: ())
+    }
 
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer, AudioTimeStamp) -> Void) throws {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -92,6 +97,9 @@ final class SystemAudioTap {
                 AudioDeviceStop(aggregateID, procID)
                 AudioDeviceDestroyIOProcID(aggregateID, procID)
                 self.procID = nil
+                if DispatchQueue.getSpecific(key: Self.queueKey) == nil {
+                    queue.sync {}
+                }
             }
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = AudioObjectID(kAudioObjectUnknown)

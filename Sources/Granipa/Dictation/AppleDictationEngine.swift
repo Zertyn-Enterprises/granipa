@@ -56,6 +56,13 @@ private final class FinalsBox: @unchecked Sendable {
     func bestText() -> String {
         lock.lock()
         defer { lock.unlock() }
+        let trimmedCommitted = committed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPartial = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        // `partial` is cleared on every `isFinal`, so any non-empty `partial`
+        // alongside `committed` is a trailing sentence still volatile at release.
+        if !trimmedCommitted.isEmpty, !trimmedPartial.isEmpty {
+            return trimmedCommitted + " " + trimmedPartial
+        }
         return DictationText.resolved(finals: committed, partial: partial)
     }
 }

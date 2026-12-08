@@ -29,9 +29,13 @@ final class RecordingSession: @unchecked Sendable {
     private let onLevel: @Sendable (AudioChannel, Float) -> Void
     private let fanOutChunks: Bool
     private let controlQueue = DispatchQueue(
-        label: "com.zertyn.granipa.session-control", qos: .utility)
-    private let writer = DispatchQueue(label: "com.zertyn.granipa.session-write")
+        label: "com.zertyn.granipa.session-control", qos: .userInitiated)
+    private let micWriterQueue = DispatchQueue(
+        label: "com.zertyn.granipa.session-write.mic", qos: .utility)
+    private let systemWriterQueue = DispatchQueue(
+        label: "com.zertyn.granipa.session-write.system", qos: .utility)
     private let controlState = Mutex(ControlState())
+    private let listenerState = Mutex(ListenerState())
 
     private let micWriter: ChannelFileWriter
     private let systemWriter: ChannelFileWriter
@@ -40,14 +44,21 @@ final class RecordingSession: @unchecked Sendable {
     // watchdog, written on the control queue.
     private let micStartFailure = Mutex(false)
     private let systemTapFailure = Mutex(false)
-    private var deviceChangeListener: AudioObjectPropertyListenerBlock?
-    private var inputDeviceChangeListener: AudioObjectPropertyListenerBlock?
+
+    private struct ListenerState: @unchecked Sendable {
+        var deviceChangeListener: AudioObjectPropertyListenerBlock?
+        var inputDeviceChangeListener: AudioObjectPropertyListenerBlock?
+    }
 
     private struct ControlState {
         var isStopping = false
         var micRestartPending = false
         var systemRestartPending = false
     }
+
+    /// Cap live fan-out buffers (~22 s stereo @ 48 kHz) so a stalled model
+    /// download or slow consumer cannot leak gigabytes of raw PCM in RAM.
+    private static let maxBufferedChunks = 2_048
 
     var micBufferCount: Int { micBuffers.withLock { $0 } }
     var micNonSilentCount: Int { micNonSilent.withLock { $0 } }
@@ -69,12 +80,14 @@ final class RecordingSession: @unchecked Sendable {
         let systemURL = directory.appendingPathComponent("system.m4a")
         self.micURL = micURL
         self.systemURL = systemURL
-        micWriter = ChannelFileWriter(url: micURL, bitRate: 96_000)
-        systemWriter = ChannelFileWriter(url: systemURL, bitRate: 128_000)
+        micWriter = ChannelFileWriter(url: micURL, bitRate: 64_000, maxChannels: 1)
+        systemWriter = ChannelFileWriter(url: systemURL, bitRate: 128_000, maxChannels: 2)
         self.fanOutChunks = fanOutChunks
         self.onLevel = onLevel
-        (micChunks, micContinuation) = AsyncStream.makeStream(of: AudioChunk.self)
-        (systemChunks, systemContinuation) = AsyncStream.makeStream(of: AudioChunk.self)
+        (micChunks, micContinuation) = AsyncStream.makeStream(
+            of: AudioChunk.self, bufferingPolicy: .bufferingNewest(Self.maxBufferedChunks))
+        (systemChunks, systemContinuation) = AsyncStream.makeStream(
+            of: AudioChunk.self, bufferingPolicy: .bufferingNewest(Self.maxBufferedChunks))
     }
 
     // Meetings never use voice processing: AEC on the input node pegs a core
@@ -82,6 +95,25 @@ final class RecordingSession: @unchecked Sendable {
     func startMic() throws {
         sessionStartHostSeconds = AVAudioTime.seconds(forHostTime: mach_absolute_time())
         try startMicRecorder()
+    }
+
+    func startMicOnControlQueue() async throws {
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, any Error>) in
+            controlQueue.async { [self] in
+                let shouldStart = controlState.withLock { !$0.isStopping }
+                guard shouldStart else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                do {
+                    try startMic()
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     // A configuration change stops the engine; restarting keeps appending to
@@ -140,6 +172,7 @@ final class RecordingSession: @unchecked Sendable {
     // Switching outputs mid-meeting (AirPods connecting, HDMI plugged in)
     // invalidates the tap's aggregate; rebuild it on the new device.
     private func installDeviceChangeListener() {
+        guard controlState.withLock({ !$0.isStopping }) else { return }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -147,10 +180,6 @@ final class RecordingSession: @unchecked Sendable {
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.restartSystemTap()
         }
-        deviceChangeListener = block
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
-
         // The mic engine stays bound to the input device it started on; when the
         // default input switches (AirPods in or out, a wired headset, a USB mic)
         // the old device stops delivering. Restart the mic onto the new default.
@@ -161,9 +190,17 @@ final class RecordingSession: @unchecked Sendable {
         let inputBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.restartMicForDefaultInputChange()
         }
-        inputDeviceChangeListener = inputBlock
+        listenerState.withLock {
+            $0.deviceChangeListener = block
+            $0.inputDeviceChangeListener = inputBlock
+        }
+        AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
         AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &inputAddress, DispatchQueue.main, inputBlock)
+        if controlState.withLock({ $0.isStopping }) {
+            removeDeviceChangeListener()
+        }
     }
 
     // A default-input switch must keep appending to the same mic file:
@@ -176,7 +213,7 @@ final class RecordingSession: @unchecked Sendable {
     // Test seams: inject a chunk into a channel's writer path, or a mic start
     // result, without audio hardware. startSeconds is meeting-relative, like handleMic's clock.
     func ingestMicBufferForTesting(_ buffer: AVAudioPCMBuffer, startSeconds: Double?) {
-        writer.sync { micWriter.write(buffer, startSeconds: startSeconds) }
+        micWriterQueue.sync { micWriter.write(buffer, startSeconds: startSeconds) }
     }
 
     func recordMicStartForTesting(_ start: () throws -> Void) throws {
@@ -184,28 +221,33 @@ final class RecordingSession: @unchecked Sendable {
     }
 
     func ingestSystemBufferForTesting(_ buffer: AVAudioPCMBuffer, startSeconds: Double?) {
-        writer.sync { systemWriter.write(buffer, startSeconds: startSeconds) }
+        systemWriterQueue.sync { systemWriter.write(buffer, startSeconds: startSeconds) }
     }
 #endif
 
     private func removeDeviceChangeListener() {
-        if let block = deviceChangeListener {
+        let (outputBlock, inputBlock) = listenerState.withLock { state in
+            defer {
+                state.deviceChangeListener = nil
+                state.inputDeviceChangeListener = nil
+            }
+            return (state.deviceChangeListener, state.inputDeviceChangeListener)
+        }
+        if let block = outputBlock {
             var address = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
             AudioObjectRemovePropertyListenerBlock(
                 AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
-            deviceChangeListener = nil
         }
-        if let block = inputDeviceChangeListener {
+        if let block = inputBlock {
             var address = AudioObjectPropertyAddress(
                 mSelector: kAudioHardwarePropertyDefaultInputDevice,
                 mScope: kAudioObjectPropertyScopeGlobal,
                 mElement: kAudioObjectPropertyElementMain)
             AudioObjectRemovePropertyListenerBlock(
                 AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
-            inputDeviceChangeListener = nil
         }
     }
 
@@ -265,7 +307,7 @@ final class RecordingSession: @unchecked Sendable {
         if recreateFile {
             let pad =
                 AVAudioTime.seconds(forHostTime: mach_absolute_time()) - sessionStartHostSeconds
-            writer.async { [weak self] in
+            micWriterQueue.async { [weak self] in
                 self?.micWriter.reset(padSeconds: pad)
             }
         }
@@ -284,8 +326,10 @@ final class RecordingSession: @unchecked Sendable {
                 removeDeviceChangeListener()
                 mic.stop()
                 tap.stop()
-                writer.sync {
+                micWriterQueue.sync {
                     micWriter.close()
+                }
+                systemWriterQueue.sync {
                     systemWriter.close()
                 }
                 micContinuation.finish()
@@ -296,12 +340,15 @@ final class RecordingSession: @unchecked Sendable {
     }
 
     private func handleMic(_ buffer: AVAudioPCMBuffer, time: AVAudioTime) {
+        guard buffer.frameLength > 0, controlState.withLock({ !$0.isStopping }) else { return }
         let count = micBuffers.withLock { count in
             count += 1
             return count
         }
         if count == 1 {
-            Self.log.info("first mic buffer: \(buffer.format.sampleRate)Hz")
+            Self.log.info(
+                "first mic buffer: \(buffer.format.sampleRate, privacy: .public)Hz/\(buffer.format.channelCount, privacy: .public)ch"
+            )
         }
         let level = buffer.rmsLevel
         if level > 0.0005 {
@@ -316,18 +363,21 @@ final class RecordingSession: @unchecked Sendable {
         if fanOutChunks {
             micContinuation.yield(chunk)
         }
-        writer.async { [weak self] in
+        micWriterQueue.async { [weak self] in
             self?.micWriter.write(chunk.buffer, startSeconds: chunk.startSeconds)
         }
     }
 
     private func handleSystem(_ buffer: AVAudioPCMBuffer, timestamp: AudioTimeStamp) {
+        guard buffer.frameLength > 0, controlState.withLock({ !$0.isStopping }) else { return }
         let count = systemBuffers.withLock { count in
             count += 1
             return count
         }
         if count == 1 {
-            Self.log.info("first system buffer: \(buffer.format.sampleRate)Hz")
+            Self.log.info(
+                "first system buffer: \(buffer.format.sampleRate, privacy: .public)Hz/\(buffer.format.channelCount, privacy: .public)ch"
+            )
         }
         let level = buffer.rmsLevel
         if level > 0.0005 {
@@ -335,16 +385,14 @@ final class RecordingSession: @unchecked Sendable {
         }
         onLevel(.system, level)
         guard let copy = buffer.deepCopy() else { return }
-        var startSeconds: Double?
-        if timestamp.mFlags.contains(.hostTimeValid) {
-            startSeconds =
-                AVAudioTime.seconds(forHostTime: timestamp.mHostTime) - sessionStartHostSeconds
-        }
+        let host = timestamp.mFlags.contains(.hostTimeValid)
+            ? timestamp.mHostTime : mach_absolute_time()
+        let startSeconds = AVAudioTime.seconds(forHostTime: host) - sessionStartHostSeconds
         let chunk = AudioChunk(buffer: copy, startSeconds: startSeconds)
         if fanOutChunks {
             systemContinuation.yield(chunk)
         }
-        writer.async { [weak self] in
+        systemWriterQueue.async { [weak self] in
             self?.systemWriter.write(chunk.buffer, startSeconds: chunk.startSeconds)
         }
     }

@@ -199,6 +199,6 @@ struct SystemHealthWatch {
         if sample.buffers == 0 {
             return elapsed >= SystemTapRetryPolicy.missingWarningSeconds ? .missing : nil
         }
-        return sample.nonSilent == 0 && sample.buffers > 200 ? .silent : nil
+        return sample.nonSilent == 0 && sample.buffers > 1_500 ? .silent : nil
     }
 }

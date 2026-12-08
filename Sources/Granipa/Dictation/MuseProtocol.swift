@@ -81,7 +81,7 @@ enum MuseLanguages {
         var seen = Set<String>()
         var names: [String] = []
         for id in ids {
-            let code = String(id.prefix(2)).lowercased()
+            let code = LanguageDetection.languageCode(of: id).lowercased()
             guard let name = namesByCode[code], seen.insert(name).inserted else { continue }
             names.append(name)
         }

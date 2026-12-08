@@ -20,15 +20,31 @@ enum PCM16Encoder {
             return nil
         }
         let frames = Int(buffer.frameLength)
+        let channelCount = max(channels, 1)
+        let isInterleaved = buffer.format.isInterleaved
         var samples = [Int16](repeating: 0, count: frames)
-        for frame in 0..<frames {
-            var mixed: Float = 0
-            for channel in 0..<channels {
-                mixed += floatChannels[channel][frame]
+        if isInterleaved {
+            let base = floatChannels[0]
+            for frame in 0..<frames {
+                var mixed: Float = 0
+                let offset = frame * channelCount
+                for channel in 0..<channelCount {
+                    mixed += base[offset + channel]
+                }
+                mixed /= Float(channelCount)
+                let clipped = max(-1, min(1, mixed))
+                samples[frame] = Int16((clipped * Float(Int16.max)).rounded())
             }
-            mixed /= Float(max(channels, 1))
-            let clipped = max(-1, min(1, mixed))
-            samples[frame] = Int16((clipped * Float(Int16.max)).rounded())
+        } else {
+            for frame in 0..<frames {
+                var mixed: Float = 0
+                for channel in 0..<channelCount {
+                    mixed += floatChannels[channel][frame]
+                }
+                mixed /= Float(channelCount)
+                let clipped = max(-1, min(1, mixed))
+                samples[frame] = Int16((clipped * Float(Int16.max)).rounded())
+            }
         }
         return samples.withUnsafeBufferPointer { Data(buffer: $0) }
     }

@@ -26,8 +26,10 @@ final class MicRecorder {
         let format = input.outputFormat(forBus: 0)
         Self.log.info(
             "mic start: aec=\(echoCancellation) format=\(format.sampleRate, privacy: .public)Hz ch=\(format.channelCount)")
-        guard format.sampleRate > 0 else {
-            Self.log.error("mic input format has zero sample rate - input device not ready")
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            Self.log.error(
+                "mic input format invalid (\(format.sampleRate, privacy: .public)Hz/\(format.channelCount, privacy: .public)ch) - input device not ready"
+            )
             throw NSError(
                 domain: "Granipa", code: 2,
                 userInfo: [NSLocalizedDescriptionKey: "Microphone input device is not ready."])
@@ -65,5 +67,9 @@ final class MicRecorder {
             hasTap = false
         }
         engine.stop()
+    }
+
+    deinit {
+        stop()
     }
 }

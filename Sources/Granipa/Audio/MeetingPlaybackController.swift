@@ -56,16 +56,21 @@ private actor PlaybackEngine {
         player?.rate = rate
     }
 
+    struct Snapshot: Sendable {
+        let currentTime: TimeInterval
+        let duration: TimeInterval
+        let isPlaying: Bool
+    }
+
+    func snapshot() -> Snapshot {
+        Snapshot(
+            currentTime: player?.currentTime ?? 0,
+            duration: player?.duration ?? 0,
+            isPlaying: player?.isPlaying ?? false)
+    }
+
     func currentTime() -> TimeInterval {
         player?.currentTime ?? 0
-    }
-
-    func duration() -> TimeInterval {
-        player?.duration ?? 0
-    }
-
-    func isPlaying() -> Bool {
-        player?.isPlaying ?? false
     }
 
     func stopPlayback() {
@@ -101,6 +106,8 @@ final class MeetingPlaybackController {
     /// channel replacement apply in submission order.
     @ObservationIgnored private var controlTask: Task<Void, Never> = Task {}
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var pendingSeek: TimeInterval?
+    @ObservationIgnored private var seekQueued = false
     @ObservationIgnored private var micPath: String?
     @ObservationIgnored private var systemPath: String?
 
@@ -154,7 +161,7 @@ final class MeetingPlaybackController {
             guard started, current == self.generation, self.state == .playing else {
                 if started {
                     await engine.pause()
-                } else if self.state == .playing {
+                } else if current == self.generation, self.state == .playing {
                     self.state = .failed(.loadFailed("Could not start playback"))
                 }
                 return
@@ -181,17 +188,28 @@ final class MeetingPlaybackController {
     }
 
     func seek(to time: TimeInterval) {
-        guard duration > 0 else {
-            currentTime = 0
+        guard duration > 0, time.isFinite else {
+            if currentTime != 0 { currentTime = 0 }
             return
         }
         let clamped = min(max(0, time), duration)
-        currentTime = clamped
+        if currentTime != clamped {
+            currentTime = clamped
+        }
         if state == .ended, clamped < duration {
             state = .paused
         }
+        // Coalesce rapid scrubber drags so 60–120 Hz pointer events execute a
+        // single seek to the latest target instead of queuing back-to-back AAC seeks.
+        pendingSeek = clamped
+        guard !seekQueued else { return }
+        seekQueued = true
+        let current = generation
         enqueue { engine in
-            await engine.seek(to: clamped)
+            self.seekQueued = false
+            guard current == self.generation, let target = self.pendingSeek else { return }
+            self.pendingSeek = nil
+            await engine.seek(to: target)
         }
     }
 
@@ -205,9 +223,10 @@ final class MeetingPlaybackController {
 
     func selectChannel(_ channel: AudioChannel) {
         guard channel != self.channel, availableChannels.contains(channel) else { return }
-        let resumeTime = currentTime
+        let resumeTime = duration > 0 ? min(currentTime, duration) : nil
         self.channel = channel
-        openCurrentChannel(resumingAt: duration > 0 ? min(resumeTime, duration) : nil)
+        duration = 0
+        openCurrentChannel(resumingAt: resumeTime)
     }
 
     func stopAndRelease() {
@@ -247,7 +266,7 @@ final class MeetingPlaybackController {
         let url = URL(fileURLWithPath: path)
         state = .preparing
         delegateBox?.controller = nil
-        let box = PlaybackDelegateBox()
+        let box = PlaybackDelegateBox(generation: current)
         box.controller = self
         delegateBox = box
         let appliedRate = rate
@@ -299,13 +318,16 @@ final class MeetingPlaybackController {
 
     private func cancelOpen() {
         generation += 1
+        pendingSeek = nil
+        seekQueued = false
         tickTask?.cancel()
         tickTask = nil
     }
 
     // MARK: - End of playback
 
-    fileprivate func handleFinished(successfully: Bool) {
+    fileprivate func handleFinished(successfully: Bool, generation eventGeneration: Int) {
+        guard eventGeneration == generation, state == .playing else { return }
         tickTask?.cancel()
         tickTask = nil
         if successfully {
@@ -313,13 +335,17 @@ final class MeetingPlaybackController {
             state = .ended
         } else {
             state = .paused
+            let current = generation
             enqueue { engine in
-                self.currentTime = await engine.currentTime()
+                let time = await engine.currentTime()
+                guard current == self.generation else { return }
+                self.currentTime = time
             }
         }
     }
 
-    fileprivate func handleDecodeError(_ message: String) {
+    fileprivate func handleDecodeError(_ message: String, generation eventGeneration: Int) {
+        guard eventGeneration == generation else { return }
         tickTask?.cancel()
         tickTask = nil
         state = .failed(.loadFailed(message))
@@ -335,24 +361,24 @@ final class MeetingPlaybackController {
             while let self, !Task.isCancelled, current == self.generation,
                 self.state == .playing
             {
-                let time = await self.engine.currentTime()
-                let playerDuration = await self.engine.duration()
-                let stillPlaying = await self.engine.isPlaying()
-                // The awaits free the main actor: a load, stop or pause can
+                let snap = await self.engine.snapshot()
+                // The await frees the main actor: a load, stop or pause can
                 // have advanced the state in between, so nothing may be
                 // published — and EOF declared — without re-validating.
                 guard !Task.isCancelled, current == self.generation,
                     self.state == .playing
                 else { break }
-                self.currentTime = time
-                if playerDuration > 0 {
-                    self.duration = playerDuration
+                if self.pendingSeek == nil, self.currentTime != snap.currentTime {
+                    self.currentTime = snap.currentTime
                 }
-                if !stillPlaying {
-                    self.handleFinished(successfully: true)
+                if snap.duration > 0, self.duration != snap.duration {
+                    self.duration = snap.duration
+                }
+                if !snap.isPlaying {
+                    self.handleFinished(successfully: true, generation: current)
                     break
                 }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(50), tolerance: .milliseconds(10))
             }
         }
     }
@@ -368,17 +394,24 @@ final class MeetingPlaybackController {
 /// AVAudioPlayer callbacks can arrive off the main actor; hop back in.
 private final class PlaybackDelegateBox: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
     weak var controller: MeetingPlaybackController?
+    let generation: Int
+
+    init(generation: Int) {
+        self.generation = generation
+    }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let gen = generation
         Task { @MainActor in
-            controller?.handleFinished(successfully: flag)
+            controller?.handleFinished(successfully: flag, generation: gen)
         }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         let message = error?.localizedDescription ?? "Decode failed"
+        let gen = generation
         Task { @MainActor in
-            controller?.handleDecodeError(message)
+            controller?.handleDecodeError(message, generation: gen)
         }
     }
 }
