@@ -15,43 +15,53 @@ struct NotesLibraryRow: View {
     }
 
     var body: some View {
+        let excerptText = excerpt
+        let hasAI = meeting.enhancedNotesMarkdown?.contains(where: { !$0.isWhitespace }) == true
         Button {
             app.selectedMeetingID = meeting.id
         } label: {
-            HStack(alignment: .top, spacing: 14) {
-                AvatarView(letterSource: meeting.title, fallbackIcon: "square.and.pencil", size: 42)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(meeting.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    Text(excerpt)
+            HStack(alignment: .top, spacing: 12) {
+                AvatarView(letterSource: meeting.title, fallbackIcon: "square.and.pencil", size: 34)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(meeting.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(meeting.createdAt, format: .dateTime.hour().minute())
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .frame(height: 20)
+                    Text(excerptText)
                         .font(.system(size: 13))
+                        .lineSpacing(2)
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     LibraryMetaRow(
                         status: phase.isLive ? phase.label : nil,
+                        statusColor: phase.color,
                         folder: folder?.name,
+                        hasAINotes: hasAI,
                         duration: MeetingLibrary.durationLabel(
                             from: meeting.startedAt, to: meeting.endedAt),
                         date: meeting.createdAt)
+                    .padding(.top, 2)
                 }
-                Spacer(minLength: 8)
-                Text(meeting.createdAt, format: .dateTime.hour().minute())
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .padding(.horizontal, 16)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFadeButtonStyle())
-        .card(cornerRadius: Theme.radiusM)
-        .hoverHighlight(cornerRadius: Theme.radiusM)
+        .hoverHighlight(cornerRadius: 0)
         .contextMenu {
             MeetingRowContextMenu(meeting: meeting)
         }
-        .accessibilityLabel("\(meeting.title), \(excerpt)")
+        .accessibilityLabel("\(meeting.title), \(excerptText)")
     }
 }

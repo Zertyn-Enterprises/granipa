@@ -44,6 +44,7 @@ enum HomeLibraryFilter: String, CaseIterable, Sendable, Hashable, Identifiable {
     case all
     case notes
     case recordings
+    case tasks
 
     var id: String { rawValue }
 
@@ -52,6 +53,7 @@ enum HomeLibraryFilter: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .all: "All"
         case .notes: "Notes"
         case .recordings: "Recordings"
+        case .tasks: "Tasks"
         }
     }
 }
@@ -239,6 +241,7 @@ enum MeetingLibrary {
         case .all: typed = meetings
         case .notes: typed = notes(in: meetings)
         case .recordings: typed = recordings(in: meetings)
+        case .tasks: typed = meetingsWithTasks(in: meetings)
         }
         guard let folderID else { return typed }
         return typed.filter { $0.folderID == folderID }
@@ -259,8 +262,7 @@ enum MeetingLibrary {
 
     static func notes(in meetings: [Meeting]) -> [Meeting] {
         meetings.filter { meeting in
-            let trimmed = meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return true }
+            if meeting.notesMarkdown.contains(where: { !$0.isWhitespace }) { return true }
             let hasAudio = meeting.audioMicPath != nil || meeting.audioSystemPath != nil
             return !hasAudio && meeting.status != .recording
         }
@@ -271,6 +273,13 @@ enum MeetingLibrary {
             meeting.status == .recording
                 || meeting.audioMicPath != nil
                 || meeting.audioSystemPath != nil
+        }
+    }
+
+    static func meetingsWithTasks(in meetings: [Meeting]) -> [Meeting] {
+        meetings.filter { meeting in
+            guard let json = meeting.actionItemsJSON, json.count > 2 else { return false }
+            return !ActionItem.decodeList(from: json).isEmpty
         }
     }
 

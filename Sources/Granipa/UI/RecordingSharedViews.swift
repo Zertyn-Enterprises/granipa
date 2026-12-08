@@ -52,8 +52,9 @@ struct RecordingTimer: View {
     }
 
     static func elapsed(from start: Date, to now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+        let interval = now.timeIntervalSince(start)
+        guard interval.isFinite, interval > 0 else { return LiveStageFormat.elapsed(0) }
+        return LiveStageFormat.elapsed(Int(interval))
     }
 }
 

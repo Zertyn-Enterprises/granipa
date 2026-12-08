@@ -35,33 +35,59 @@ struct RecordingHUD: View {
                     expandedCard
                 }
             } else if let title = processingMeetingTitle {
-                HStack(spacing: 10) {
-                    Image(systemName: "gearshape.2")
-                        .foregroundStyle(Theme.statusProcessing)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(processingStageTitle)
+                let progress = app.processingMeetingID.flatMap { app.processingProgress(for: $0) }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                            .controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                progress.flatMap { $0 > 0 ? "\(processingStageTitle) \(Int(($0 * 100).rounded()))%" : nil }
+                                    ?? processingStageTitle
+                            )
                             .font(Theme.fontBody.weight(.semibold))
+                            .monospacedDigit()
                             .foregroundStyle(Theme.textPrimary)
-                        Text(title)
-                            .font(Theme.fontCaption)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
+                            Text(title)
+                                .font(Theme.fontCaption)
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    if let progress {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.08))
+                                Capsule()
+                                    .fill(Theme.accent)
+                                    .frame(width: max(4, geo.size.width * CGFloat(progress)))
+                            }
+                        }
+                        .frame(height: 2.5)
                     }
                 }
-                .padding(Theme.spaceL)
-                .background(
-                    Theme.card,
-                    in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(minWidth: 260)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .background(Theme.canvasBg.opacity(0.74), in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
+                        .stroke(Theme.overlayStroke, lineWidth: 1))
             } else {
                 VStack(spacing: 8) {
                     Text("Not recording")
                         .foregroundStyle(.secondary)
                     Button("Close") { dismiss() }
+                        .granipaSecondaryControl()
+                        .controlSize(.small)
                 }
                 .padding(Theme.spaceL)
-                .background(
-                    Theme.card,
-                    in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .background(Theme.canvasBg.opacity(0.74), in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
+                        .stroke(Theme.overlayStroke, lineWidth: 1))
             }
         }
         .preferredColorScheme(.dark)
@@ -88,23 +114,17 @@ struct RecordingHUD: View {
                 .accessibilityLabel("Recording problem: \(warning)")
                 .accessibilityHint("Expands the recording window")
             }
-            HStack(spacing: 6) {
-                ActivityDot(
-                    level: app.recorder.micLevel, hasWarning: app.recorder.micWarning != nil)
-                ActivityDot(
-                    level: app.recorder.systemLevel,
-                    hasWarning: app.recorder.systemAudioWarning != nil)
-            }
+            HUDCompactDots(recorder: app.recorder)
             Button {
                 Task { await app.stopRecording() }
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 24, height: 24)
-                    .background(.red, in: Circle())
+                    .frame(width: 26, height: 26)
+                    .background(Theme.statusListening, in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressFadeButtonStyle())
             .help("Stop recording")
             Button {
                 compact = false
@@ -118,8 +138,9 @@ struct RecordingHUD: View {
         }
         .padding(.vertical, Theme.spaceL)
         .padding(.horizontal, Theme.spaceL)
-        .background(Theme.card, in: Capsule())
-        .overlay(Capsule().stroke(Theme.strokeStrong, lineWidth: 1))
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(Theme.canvasBg.opacity(0.74), in: Capsule())
+        .overlay(Capsule().stroke(Theme.overlayStroke, lineWidth: 1))
         .contentShape(Capsule())
         .gesture(WindowDragGesture())
     }
@@ -151,14 +172,14 @@ struct RecordingHUD: View {
                 .help("Shrink to pill")
             }
             HStack(spacing: 16) {
-                LevelMeter(label: "Mic", level: app.recorder.micLevel)
-                LevelMeter(label: "System", level: app.recorder.systemLevel)
+                HUDMetersRow(recorder: app.recorder)
                 Spacer()
                 Button("Stop", systemImage: "stop.fill") {
                     Task { await app.stopRecording() }
                 }
                 .controlSize(.large)
-                .tint(.red)
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.statusListening)
             }
             if let warning = app.recorder.micWarning {
                 AudioWarningLabel(text: warning, icon: "mic.slash")
@@ -182,11 +203,7 @@ struct RecordingHUD: View {
                         app.transcription?.retryIfFailed()
                     }
                 default:
-                    LiveTranscriptSnippet(
-                        lastSegment: live.liveSegments.last,
-                        volatileSystem: live.volatileSystem,
-                        volatileMic: live.volatileMic,
-                        style: .hud)
+                    HUDLiveSnippet(live: live)
                 }
             } else if app.recorder.isRecording {
                 Text("Transcript after you stop")
@@ -198,12 +215,50 @@ struct RecordingHUD: View {
         .padding(.vertical, 18)
         .frame(width: 520)
         .background(
-            Theme.card,
+            .ultraThinMaterial,
+            in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+        .background(
+            Theme.canvasBg.opacity(0.76),
             in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
-                .stroke(Theme.strokeStrong, lineWidth: 1))
+                .stroke(Theme.overlayStroke, lineWidth: 1))
         .gesture(WindowDragGesture())
+    }
+}
+
+private struct HUDCompactDots: View {
+    let recorder: RecordingEngine
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ActivityDot(level: recorder.micLevel, hasWarning: recorder.micWarning != nil)
+            ActivityDot(
+                level: recorder.systemLevel, hasWarning: recorder.systemAudioWarning != nil)
+        }
+    }
+}
+
+private struct HUDMetersRow: View {
+    let recorder: RecordingEngine
+
+    var body: some View {
+        HStack(spacing: 16) {
+            LevelMeter(label: "Mic", level: recorder.micLevel)
+            LevelMeter(label: "System", level: recorder.systemLevel)
+        }
+    }
+}
+
+private struct HUDLiveSnippet: View {
+    let live: TranscriptionCoordinator
+
+    var body: some View {
+        LiveTranscriptSnippet(
+            lastSegment: live.liveSegments.last,
+            volatileSystem: live.volatileSystem,
+            volatileMic: live.volatileMic,
+            style: .hud)
     }
 }
 

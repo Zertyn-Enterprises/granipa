@@ -6,17 +6,31 @@ struct MainWindow: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("onboardingCompleted") private var onboardingCompleted = false
-    @State private var windowWidth = ShellLayout.defaultWindowWidth
+    @State private var isWideWindow =
+        ShellLayout.defaultWindowWidth >= ShellLayout.inspectorBreakWidth
     @State private var inspectorOverride: Bool?
-    @State private var settingsSession = SettingsSession()
+    @State private var settingsSession = SettingsSessionStore()
     @State private var settingsReturn: AppNavigation.SettingsReturn?
 
     private var showsSettings: Bool { app.sidebarDestination == .settings }
+
+    private var effectiveWindowWidth: CGFloat {
+        isWideWindow ? ShellLayout.inspectorBreakWidth : ShellLayout.inspectorBreakWidth - 1
+    }
 
     private static func looksLikePermissionIssue(_ message: String) -> Bool {
         let lower = message.lowercased()
         return lower.contains("permission") || lower.contains("denied")
             || lower.contains("not authorized") || lower.contains("privacy")
+    }
+
+    private static func looksLikeAIIssue(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("settings → ai") || lower.contains("grok")
+            || lower.contains("claude") || lower.contains("codex")
+            || lower.contains("gemini") || lower.contains("notes failed")
+            || lower.contains("sign in") || lower.contains("logged in")
+            || lower.contains("enhance")
     }
 
     /// Fixture launches skip the welcome window in-process. They must not
@@ -29,13 +43,13 @@ struct MainWindow: View {
         AppNavigation.inspectorKind(
             destination: app.sidebarDestination,
             dictationShowsInspector: AppNavigation.dictationShowsInspector(app.dictation.phase),
-            windowWidth: windowWidth,
+            windowWidth: effectiveWindowWidth,
             meetingSelected: app.sidebarDestination != .dictation && app.selectedMeeting != nil)
     }
 
     private var inspectorPresentation: InspectorPresentation {
         ShellLayout.presentation(
-            windowWidth: windowWidth,
+            windowWidth: effectiveWindowWidth,
             userExpanded: inspectorOverride,
             kind: inspectorKind)
     }
@@ -59,7 +73,7 @@ struct MainWindow: View {
             } else {
                 SidebarView()
                     .frame(width: ShellLayout.sidebarWidth)
-                    .background(Theme.bgSidebar)
+                    .background(Theme.sidebarBg)
             }
 
             Rectangle()
@@ -67,28 +81,33 @@ struct MainWindow: View {
                 .frame(width: 1)
 
             if showsSettings {
-                SettingsView(session: $settingsSession)
+                SettingsView(session: settingsSession)
             } else {
                 contentColumn
             }
 
             if inspectorPresentation == .column {
                 Rectangle()
-                    .fill(Theme.border)
+                    .fill(Color.white.opacity(0.08))
                     .frame(width: 1)
                 InspectorPane(kind: inspectorKind)
                     .frame(width: ShellLayout.inspectorColumnWidth)
             }
         }
+        .background(Theme.canvasBg)
         .overlay(alignment: .trailing) {
             if inspectorPresentation == .overlay {
                 InspectorPane(kind: inspectorKind)
                     .frame(minWidth: ShellLayout.inspectorOverlayMinWidth)
                     .frame(width: ShellLayout.inspectorColumnWidth)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(Theme.border).frame(width: 1)
+                        Rectangle().fill(Theme.strokeStrong).frame(width: 1)
                     }
+                    .shadow(color: .black.opacity(0.42), radius: 24, x: -8)
             }
+        }
+        .environment(\.openAISettings) {
+            openEmbeddedSettings(section: .ai)
         }
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
@@ -97,18 +116,12 @@ struct MainWindow: View {
             idealWidth: ShellLayout.defaultWindowWidth,
             minHeight: ShellLayout.minHeight,
             idealHeight: ShellLayout.defaultWindowHeight)
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: MainWindowWidthKey.self, value: proxy.size.width)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width >= ShellLayout.inspectorBreakWidth
+        } action: { wide in
+            if isWideWindow != wide {
+                isWideWindow = wide
             }
-        }
-        .onPreferenceChange(MainWindowWidthKey.self) { windowWidth = $0 }
-        .background {
-            Button("Settings…") { openEmbeddedSettings() }
-                .keyboardShortcut(",", modifiers: .command)
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .accessibilityHidden(true)
         }
         .onChange(of: app.sidebarDestination) { old, new in
             if new == .settings,
@@ -147,14 +160,24 @@ struct MainWindow: View {
                 openWindow(id: "recording-hud")
             }
         }
-        .alert("Error", isPresented: .constant(app.loadError != nil)) {
-            if let error = app.loadError, Self.looksLikePermissionIssue(error) {
+        .alert(
+            "Error",
+            isPresented: Binding(
+                get: { app.loadError != nil },
+                set: { if !$0 { app.loadError = nil } })
+        ) {
+            if let error = app.loadError, Self.looksLikeAIIssue(error) {
+                Button("Open AI Settings") {
+                    app.loadError = nil
+                    openEmbeddedSettings(section: .ai)
+                }
+            } else if let error = app.loadError, Self.looksLikePermissionIssue(error) {
                 Button("Open Settings") {
                     app.loadError = nil
-                    openEmbeddedSettings()
+                    openEmbeddedSettings(section: .permissions)
                 }
             }
-            Button("OK") { app.loadError = nil }
+            Button("OK", role: .cancel) { app.loadError = nil }
         } message: {
             Text(app.loadError ?? "")
         }
@@ -173,17 +196,15 @@ struct MainWindow: View {
     }
 
     private var contentColumn: some View {
-        VStack(spacing: 0) {
-            if let appName = app.detector.detectedApp, !app.recorder.isRecording {
+        let detectedApp = app.recorder.isRecording ? nil : app.detector.detectedApp
+        return VStack(spacing: 0) {
+            if let appName = detectedApp {
                 detectionBanner(appName: appName)
                     .transition(
                         reduceMotion
                             ? .opacity
                             : .move(edge: .top).combined(with: .opacity)
                     )
-                    .animation(
-                        reduceMotion ? nil : .easeOut(duration: Theme.motionNormal),
-                        value: appName)
             }
             Group {
                 if app.sidebarDestination == .dictation {
@@ -208,36 +229,45 @@ struct MainWindow: View {
                 }
             }
         }
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: Theme.motionNormal),
+            value: detectedApp)
         .frame(maxWidth: .infinity)
-        .background(Theme.bg)
+        .background(Theme.canvasBg)
     }
 
     private func detectionBanner(appName: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "video.fill")
-                .foregroundStyle(Theme.accent)
-            Text("Looks like \(appName) is in a call.")
-                .font(.system(size: 13, weight: .medium))
+            Circle()
+                .fill(Theme.statusDone)
+                .frame(width: 7, height: 7)
+            Text("\(appName) is in a call")
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
             Button("Record") {
                 app.startRecordingFromDetection()
             }
+            .font(.system(size: 12, weight: .semibold))
             .granipaPrimaryControl()
             Button("Dismiss") {
                 app.detector.dismiss()
             }
+            .font(.system(size: 12, weight: .medium))
             .granipaSecondaryControl()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Theme.accent.opacity(0.08))
+        .padding(.horizontal, 24)
+        .padding(.vertical, 9)
+        .background(Theme.surfaceCard)
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.border).frame(height: 1)
         }
     }
 
-    private func openEmbeddedSettings() {
+    private func openEmbeddedSettings(section: SettingsSection? = nil) {
+        if let section {
+            settingsSession.section = section
+        }
         app.sidebarDestination = .settings
     }
 
@@ -250,9 +280,6 @@ struct MainWindow: View {
     }
 }
 
-private struct MainWindowWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = ShellLayout.defaultWindowWidth
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
+extension EnvironmentValues {
+    @Entry var openAISettings: (() -> Void)?
 }

@@ -44,8 +44,14 @@ enum LanguageInstallProbe {
 struct PermissionsSettings: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("probeLocales") private var probeLocalesRaw = "en-US,es-ES"
     private let center = PermissionCenter.shared
     @State private var isRefreshing = true
+    @State private var languagesState = PermissionLanguagesState()
+
+    private var probeLocaleIDs: [String] {
+        LanguageDetection.parseProbeLocales(probeLocalesRaw)
+    }
 
     private var health: PermissionHealth {
         PermissionHealth(snapshot: PermissionSnapshot(center: center, isRefreshing: isRefreshing))
@@ -71,17 +77,33 @@ struct PermissionsSettings: View {
                     bottomCards
                     footer
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 26)
+                .frame(maxWidth: 880, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.bg)
+        .background(Theme.canvasBg)
         .task { await rescan() }
+        .task(
+            id: LanguageInstallProbe.taskID(
+                localeIDs: probeLocaleIDs, refreshTick: languagesState.refreshTick)
+        ) {
+            await languagesState.refreshInstalled(requested: probeLocaleIDs) {
+                self.probeLocaleIDs
+            }
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
         ) { _ in
             Task { await center.refresh() }
+            languagesState.refreshTick += 1
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+        ) { _ in
+            languagesState.refreshTick += 1
         }
     }
 
@@ -89,10 +111,11 @@ struct PermissionsSettings: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Permissions")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(Theme.pageTitleFont)
+                    .tracking(-0.4)
                     .foregroundStyle(Theme.textPrimary)
-                Text("Grant the permissions Grañipa needs to capture and transcribe meetings.")
-                    .font(.system(size: 12))
+                Text("Grant macOS permissions needed to capture and transcribe meetings.")
+                    .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -150,13 +173,14 @@ struct PermissionsSettings: View {
     }
 
     private var bottomCards: some View {
-        ViewThatFits(in: .horizontal) {
+        let locales = probeLocaleIDs
+        return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) {
-                PermissionLanguagesCard()
+                PermissionLanguagesCard(localeIDs: locales, state: languagesState)
                 PermissionPrivacyCard()
             }
             VStack(spacing: 12) {
-                PermissionLanguagesCard()
+                PermissionLanguagesCard(localeIDs: locales, state: languagesState)
                 PermissionPrivacyCard()
             }
         }
@@ -240,8 +264,8 @@ struct PermissionsListView: View {
             onOpenPane: openPermissionPane)
             .task {
                 isRefreshing = true
+                defer { isRefreshing = false }
                 await center.refresh()
-                isRefreshing = false
             }
             .onReceive(
                 NotificationCenter.default.publisher(
@@ -402,12 +426,9 @@ private struct PermissionRowView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Image(systemName: row.kind.systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 28, height: 28)
-                .background(
-                    Theme.accent.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 24, height: 24)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -440,16 +461,9 @@ private struct PermissionRowView: View {
             .help("Open the System Settings pane for \(row.kind.title).")
             .accessibilityLabel("Open System Settings for \(row.kind.title)")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(highlighted ? Theme.accent.opacity(0.08) : .clear)
-        .overlay(alignment: .leading) {
-            if highlighted {
-                Rectangle()
-                    .fill(Theme.accent)
-                    .frame(width: 2)
-            }
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(highlighted ? Color.white.opacity(0.03) : .clear)
         .hoverHighlight(cornerRadius: 0)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(row.kind.title), \(row.statusLabel). \(row.kind.summary)")
@@ -536,17 +550,57 @@ private struct PermissionLegend: View {
     }
 }
 
-private struct PermissionLanguagesCard: View {
-    @AppStorage("probeLocales") private var probeLocalesRaw = "en-US,es-ES"
-    @State private var installedIDs: Set<String>?
-    @State private var checkedLocaleIDs: [String] = []
-    @State private var refreshTick = 0
-    @State private var downloadErrors: [String: String] = [:]
-    @State private var downloading: Set<String> = []
+@MainActor
+@Observable
+private final class PermissionLanguagesState {
+    var installedIDs: Set<String>?
+    var checkedLocaleIDs: [String] = []
+    var refreshTick = 0
+    var downloadErrors: [String: String] = [:]
+    var downloading: Set<String> = []
 
-    private var localeIDs: [String] {
-        LanguageDetection.parseProbeLocales(probeLocalesRaw)
+    func download(_ id: String) {
+        downloading.insert(id)
+        downloadErrors[id] = nil
+        Task {
+            do {
+                // Model downloads are long; keep them off the main actor.
+                try await Task.detached {
+                    try await SpeechModels.ensureInstalled(locale: Locale(identifier: id))
+                }.value
+            } catch {
+                downloadErrors[id] = error.localizedDescription
+            }
+            downloading.remove(id)
+            refreshTick += 1
+        }
     }
+
+    func refreshInstalled(requested: [String], currentLocales: () -> [String]) async {
+        if LanguageInstallProbe.shouldClearKnown(
+            checkedLocales: checkedLocaleIDs, visibleLocales: requested)
+        {
+            installedIDs = nil
+        }
+        var installed: Set<String> = []
+        for id in requested {
+            if Task.isCancelled { return }
+            if await SpeechModels.isInstalled(locale: Locale(identifier: id)) {
+                installed.insert(id)
+            }
+        }
+        if Task.isCancelled { return }
+        if LanguageInstallProbe.isStale(requested: requested, visible: currentLocales()) {
+            return
+        }
+        installedIDs = installed
+        checkedLocaleIDs = requested
+    }
+}
+
+private struct PermissionLanguagesCard: View {
+    let localeIDs: [String]
+    let state: PermissionLanguagesState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -567,7 +621,7 @@ private struct PermissionLanguagesCard: View {
             ) {
                 ForEach(localeIDs, id: \.self) { id in
                     let status = LanguageChipStatus.resolve(
-                        knownInstalled: installedIDs, localeID: id)
+                        knownInstalled: state.installedIDs, localeID: id)
                     let name = LanguageDetection.displayName(id)
                     HStack(spacing: 6) {
                         HStack(spacing: 6) {
@@ -591,19 +645,6 @@ private struct PermissionLanguagesCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .card(cornerRadius: Theme.radiusM)
-        .task(id: LanguageInstallProbe.taskID(localeIDs: localeIDs, refreshTick: refreshTick)) {
-            await refreshInstalled()
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-        ) { _ in
-            refreshTick += 1
-        }
-        .onReceive(
-            NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
-        ) { _ in
-            refreshTick += 1
-        }
     }
 
     @ViewBuilder
@@ -622,58 +663,19 @@ private struct PermissionLanguagesCard: View {
 
     @ViewBuilder
     private func downloadControl(_ id: String, name: String) -> some View {
-        if downloading.contains(id) {
+        if state.downloading.contains(id) {
             ProgressView()
                 .controlSize(.mini)
                 .accessibilityLabel("Downloading \(name)")
         } else {
-            let error = downloadErrors[id]
-            Button(error == nil ? "Download" : "Retry") { download(id) }
+            let error = state.downloadErrors[id]
+            Button(error == nil ? "Download" : "Retry") { state.download(id) }
                 .buttonStyle(.borderless)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(error == nil ? Theme.accent : .orange)
                 .help(error.map { "Download failed: \($0)" } ?? "Download the on-device model for \(name).")
                 .accessibilityLabel(error == nil ? "Download \(name)" : "Retry downloading \(name)")
         }
-    }
-
-    private func download(_ id: String) {
-        downloading.insert(id)
-        downloadErrors[id] = nil
-        Task {
-            do {
-                // Model downloads are long; keep them off the main actor.
-                try await Task.detached {
-                    try await SpeechModels.ensureInstalled(locale: Locale(identifier: id))
-                }.value
-            } catch {
-                downloadErrors[id] = error.localizedDescription
-            }
-            downloading.remove(id)
-            refreshTick += 1
-        }
-    }
-
-    private func refreshInstalled() async {
-        let requested = localeIDs
-        if LanguageInstallProbe.shouldClearKnown(
-            checkedLocales: checkedLocaleIDs, visibleLocales: requested)
-        {
-            installedIDs = nil
-        }
-        var installed: Set<String> = []
-        for id in requested {
-            if Task.isCancelled { return }
-            if await SpeechModels.isInstalled(locale: Locale(identifier: id)) {
-                installed.insert(id)
-            }
-        }
-        if Task.isCancelled { return }
-        if LanguageInstallProbe.isStale(requested: requested, visible: localeIDs) {
-            return
-        }
-        installedIDs = installed
-        checkedLocaleIDs = requested
     }
 }
 
@@ -701,8 +703,8 @@ private struct PermissionPrivacyCard: View {
     private func policyRow(icon: String, title: String, detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.accent)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textSecondary)
                 .frame(width: 18)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 1) {

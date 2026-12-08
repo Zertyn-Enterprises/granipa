@@ -13,6 +13,8 @@ struct OnboardingView: View {
     @AppStorage("onboardingCompleted") private var onboardingCompleted = false
     @AppStorage("windowSnappingEnabled") private var windowSnapping = true
     @State private var step = 0
+    @State private var installedProviderIDs: [String] = []
+    @State private var checkedProviders = false
 
     private let totalSteps = 3
 
@@ -32,8 +34,8 @@ struct OnboardingView: View {
 
             footer
         }
-        .frame(width: 540, height: 600)
-        .background(Theme.bg)
+        .frame(width: 540, height: 590)
+        .background(Theme.canvasBg)
         .preferredColorScheme(.dark)
     }
 
@@ -44,9 +46,10 @@ struct OnboardingView: View {
             Spacer()
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
-                .frame(width: 96, height: 96)
+                .frame(width: 76, height: 76)
             Text("Welcome to Grañipa")
-                .font(.system(size: 28, weight: .semibold, design: .serif))
+                .font(.system(size: 26, weight: .bold))
+                .tracking(-0.4)
                 .foregroundStyle(Theme.textPrimary)
             VStack(spacing: 10) {
                 bullet("waveform", "Records meetings without a bot — your mic and the other participants, straight from system audio.")
@@ -65,7 +68,8 @@ struct OnboardingView: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Permissions, explained")
-                .font(.system(size: 24, weight: .semibold, design: .serif))
+                .font(.system(size: 22, weight: .bold))
+                .tracking(-0.3)
                 .foregroundStyle(Theme.textPrimary)
             Text("Calendars and Notifications are requested when Grañipa first opens, and Accessibility too while the dictation key is Right Option or Right Command. macOS asks for the rest the first time you use the feature that needs it. This list shows the live status (revisit it anytime in Settings → Permissions):")
                 .font(Theme.fontBody)
@@ -79,14 +83,11 @@ struct OnboardingView: View {
     // MARK: - Step 2
 
     private var toolsAndShortcuts: some View {
-        let installedIDs = LLMProviders.all.compactMap { spec in
-            LLMProviders.resolveExecutable(named: spec.executableName) == nil
-                ? nil : spec.id
-        }
-        let installedProviderIDs = Set(installedIDs)
+        let installedSet = Set(installedProviderIDs)
         return VStack(alignment: .leading, spacing: 10) {
             Text("Your AI & shortcuts")
-                .font(.system(size: 24, weight: .semibold, design: .serif))
+                .font(.system(size: 22, weight: .bold))
+                .tracking(-0.3)
                 .foregroundStyle(Theme.textPrimary)
 
             Text("AI providers detected (used for note enhancement — install and log into at least one):")
@@ -94,24 +95,26 @@ struct OnboardingView: View {
                 .foregroundStyle(Theme.textSecondary)
             VStack(spacing: 6) {
                 ForEach(LLMProviders.all) { spec in
+                    let installed = installedSet.contains(spec.id)
                     HStack {
-                        Image(
-                            systemName: installedProviderIDs.contains(spec.id)
-                                ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(
-                                installedProviderIDs.contains(spec.id)
-                                    ? Theme.statusDone : Theme.textTertiary)
+                        Image(systemName: installed ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(installed ? Theme.statusDone : Theme.textTertiary)
                         Text(spec.displayName)
                             .font(Theme.fontBody)
                             .foregroundStyle(Theme.textPrimary)
                         Spacer()
+                        if installed {
+                            Text("Installed")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Theme.statusDone)
+                        }
                     }
                 }
             }
-            .padding(12)
-            .card(cornerRadius: Theme.radiusOverlay)
+            .padding(14)
+            .card(cornerRadius: Theme.radiusL)
 
-            if installedProviderIDs.isEmpty, let claude = LLMProviders.spec(id: "claude"),
+            if checkedProviders, installedSet.isEmpty, let claude = LLMProviders.spec(id: "claude"),
                 let install = claude.installCommand
             {
                 HStack(spacing: 6) {
@@ -154,17 +157,25 @@ struct OnboardingView: View {
                         "Snap & maximize windows")
                 }
             }
-            .padding(12)
-            .card(cornerRadius: Theme.radiusOverlay)
+            .padding(14)
+            .card(cornerRadius: Theme.radiusL)
             Text("Cloud engines (Muse transcription, instant rewrite) stay off until you enable them in Settings → Dictation.")
                 .font(Theme.fontSmall)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.top, 2)
             Spacer()
         }
-        .onAppear {
+        .task {
+            let found = await Task.detached(priority: .utility) {
+                LLMProviders.all.compactMap { spec in
+                    LLMProviders.resolveExecutable(named: spec.executableName) == nil ? nil : spec.id
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            installedProviderIDs = found
+            checkedProviders = true
             if let id = OnboardingDefaults.provider(
-                installedIDs: installedIDs,
+                installedIDs: found,
                 chosen: UserDefaults.standard.string(forKey: "llmProvider"))
             {
                 UserDefaults.standard.set(id, forKey: "llmProvider")
@@ -175,17 +186,18 @@ struct OnboardingView: View {
     // MARK: - Pieces
 
     private func bullet(_ icon: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.accent)
-                .frame(width: 20)
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 22, height: 22)
+                .padding(.top, 1)
             Text(text)
                 .font(Theme.fontBody)
                 .foregroundStyle(Theme.textSecondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
     }
 
     private func shortcutRow(_ keys: String, _ what: String) -> some View {
@@ -207,15 +219,15 @@ struct OnboardingView: View {
         HStack {
             if step > 0 {
                 Button("Back") { step -= 1 }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
+                    .font(.system(size: 13, weight: .medium))
+                    .granipaSecondaryControl()
             }
             Spacer()
             HStack(spacing: 6) {
                 ForEach(0..<totalSteps, id: \.self) { index in
-                    Circle()
-                        .fill(index == step ? Theme.accent : Theme.strokeStrong)
-                        .frame(width: 7, height: 7)
+                    Capsule()
+                        .fill(index == step ? Theme.accent : (index < step ? Theme.accent.opacity(0.45) : Theme.strokeStrong))
+                        .frame(width: index == step ? 24 : 8, height: 5)
                 }
             }
             Spacer()
@@ -227,8 +239,7 @@ struct OnboardingView: View {
                     step += 1
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
+            .granipaPrimaryControl()
             .keyboardShortcut(.defaultAction)
         }
         .padding(20)

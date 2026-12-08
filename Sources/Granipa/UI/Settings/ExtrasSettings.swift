@@ -4,71 +4,112 @@ struct ProductivitySettings: View {
     @Environment(AppState.self) private var app
     @AppStorage("clipboardHistoryEnabled") private var clipboardEnabled = true
     @AppStorage("autoPasteEnabled") private var autoPaste = true
+    @State private var confirmClearHistory = false
 
     var body: some View {
-        Form {
-            Section("Clipboard history") {
-                Toggle("Capture clipboard history", isOn: $clipboardEnabled)
+        SettingsScrollBody {
+            SettingsGroup(
+                "Clipboard history",
+                footer: "Keeps the last 500 items locally. Skips concealed/transient entries (password managers), text over 1 MB, and images over 20 MB."
+            ) {
+                SettingsToggleRow(
+                    title: "Capture clipboard history",
+                    subtitle: "Record copied text and images on this Mac.",
+                    isOn: $clipboardEnabled)
                 .onChange(of: clipboardEnabled) { app.setClipboardCaptureEnabled(clipboardEnabled) }
-                Toggle("Paste automatically after selecting", isOn: $autoPaste)
-                    .onChange(of: autoPaste) {
-                        if autoPaste, !PasteService.isTrusted {
-                            PasteService.requestTrust()
-                        }
-                    }
-                Text("Sends ⌘V to the active app. Needs Accessibility permission.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Keeps the last 500 items locally. Skips items the source app marks as concealed or transient — check that your password manager sets that flag — and text over 1 MB or images over 20 MB.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Clear history", role: .destructive) {
-                    if let db = app.database {
-                        ClipboardMonitor.removeImageFiles((try? db.clearClipboardItems()) ?? [])
+
+                SettingsDivider()
+
+                SettingsToggleRow(
+                    title: "Paste after selecting",
+                    subtitle: "Sends ⌘V to the front app. Requires Accessibility.",
+                    isOn: $autoPaste)
+                .onChange(of: autoPaste) {
+                    if autoPaste, !PasteService.isTrusted {
+                        PasteService.requestTrust()
                     }
                 }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "Clear saved items",
+                    subtitle: "Removes all clipboard history and cached images."
+                ) {
+                    Button("Clear history…", role: .destructive) {
+                        confirmClearHistory = true
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.statusListening)
+                    .granipaSecondaryControl()
+                }
             }
-            Section("Text capture (OCR)") {
-                Text("Recognized text lands in your clipboard. Needs Screen Recording on first use.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
+            SettingsGroup(
+                "Utilities",
+                footer: "Bind shortcuts for Clipboard, OCR, and Emoji in Settings → Shortcuts."
+            ) {
+                SettingsRow(
+                    title: "Text capture (OCR)",
+                    subtitle: "Recognizes screen regions into your clipboard. Uses Screen Recording permission."
+                ) {
+                    EmptyView()
+                }
+                SettingsDivider()
+                SettingsRow(
+                    title: "Emoji & Symbols",
+                    subtitle: "Triggers macOS character picker (⌃⌘Space) in the front app."
+                ) {
+                    EmptyView()
+                }
             }
-            Section("Emoji & Symbols") {
-                Text("Sends ⌃⌘Space to the front app (the system emoji picker). Needs Accessibility, same as auto-paste.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Text("Keyboard shortcuts for these live in Settings → Shortcuts, including the global macro key.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
+        .alert("Clear clipboard history?", isPresented: $confirmClearHistory) {
+            Button("Clear all", role: .destructive) {
+                guard let db = app.database else { return }
+                let paths = (try? db.clearClipboardItems()) ?? []
+                ImageCache.shared.evictAll()
+                if !paths.isEmpty {
+                    Task.detached(priority: .utility) {
+                        ClipboardMonitor.removeImageFiles(paths)
+                    }
+                }
+                ToastController.shared.show("Clipboard history cleared")
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All saved clipboard entries and cached images will be permanently removed.")
+        }
     }
 }
 
 struct WindowSettings: View {
     @AppStorage("windowSnappingEnabled") private var snapping = true
+    @AppStorage("globalMacroKey") private var globalMacroKeyRaw = WindowHyperKey.off.rawValue
     @State private var conflictingApp: String?
 
     var body: some View {
-        Form {
-            Toggle("Window snapping shortcuts", isOn: $snapping)
+        let _ = globalMacroKeyRaw
+        SettingsScrollBody {
+            SettingsGroup(
+                "Window snapping",
+                footer: "If a window is already parked left or right, snapping another fills the remaining space. Shortcuts live in Settings → Shortcuts."
+            ) {
+                SettingsToggleRow(
+                    title: "Enable window snapping",
+                    subtitle: "Snap windows to halves, quarters, thirds, center, or maximize.",
+                    isOn: $snapping)
                 .onChange(of: snapping) { WindowManager.shared.setEnabled(snapping) }
-            Text("If a window is already parked on the left (or right), snapping another window that way fills the remaining space instead of covering it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text("Keys and the global macro live in Settings → Shortcuts.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if WindowHyperKey.current == .off, let conflictingApp {
-                Label(
-                    "\(conflictingApp) is running and owns ⌃⌥. Set a macro key in Shortcuts, or quit that app.",
-                    systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+
+                if WindowHyperKey.current == .off, let conflictingApp {
+                    SettingsNotice(
+                        text: "\(conflictingApp) is running and owns ⌃⌥. Set a macro key in Shortcuts or quit that app."
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
             }
         }
-        .formStyle(.grouped)
         .onAppear {
             let knownConflicts = [
                 "com.knollsoft.Rectangle": "Rectangle",
@@ -79,154 +120,5 @@ struct WindowSettings: View {
                 .compactMap { $0.bundleIdentifier.flatMap { knownConflicts[$0] } }
                 .first
         }
-    }
-}
-
-struct BatterySettings: View {
-    var body: some View {
-        @Bindable var battery = BatteryService.shared
-        let helperHealthy = battery.helperHealthy
-        Form {
-            if !battery.snapshot.isPresent {
-                Text("No internal battery — charge limiting is for MacBooks.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Label(
-                    "Experimental. Charge control writes to the battery controller through a root helper; these controls stay off until the helper works.",
-                    systemImage: "flask")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                LabeledContent("Current charge", value: "\(battery.snapshot.percent)%")
-                if let temp = battery.temperatureC {
-                    LabeledContent("Battery temperature", value: String(format: "%.1f°C", temp))
-                }
-                // Turning a control off stays possible so a broken helper never
-                // traps the Mac in a limited state.
-                Toggle("Limit charging", isOn: $battery.limiterEnabled)
-                    .disabled(battery.isCalibrating || (!helperHealthy && !battery.limiterEnabled))
-                if battery.limiterEnabled {
-                    Slider(
-                        value: Binding(
-                            get: { Double(battery.limit) },
-                            set: { battery.limit = Int($0) }),
-                        in: Double(ChargePolicy.minLimit)...Double(ChargePolicy.maxLimit),
-                        step: 5,
-                        onEditingChanged: { editing in
-                            if !editing { battery.tick() }
-                        })
-                    .disabled(!helperHealthy)
-                    Text("Stop charging at \(battery.limit)%. To come down from a higher level or charge to 100% once, use Discharge or Top Up in the menu bar.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                if battery.canControl {
-                    Section("Battery helper") {
-                        LabeledContent(
-                            "Status",
-                            value: battery.helperEnabled ? "Registered" : "Not registered")
-                        Text(
-                            "Registration reflects macOS Login Items state; it does not confirm the helper is running."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        if let message = battery.helperSetupMessage ?? battery.controlMessage {
-                            Text(message)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-                        if battery.helperSetupMessage != nil {
-                            Button("Open Login Items…") {
-                                battery.openHelperApproval()
-                            }
-                        }
-                        Button(
-                            battery.helperEnabled
-                                ? "Repair battery helper…" : "Install battery helper…"
-                        ) {
-                            Task { await battery.repairHelper() }
-                        }
-                        .disabled(battery.helperBusy)
-                        Text(
-                            "Charge-limit writes need a root helper. After installing, approve Grañipa in System Settings → General → Login Items."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("Heat Protection") {
-                    Toggle("Heat Protection", isOn: $battery.heatProtection)
-                        .disabled(
-                            battery.isCalibrating || (!helperHealthy && !battery.heatProtection))
-                    if battery.heatProtection {
-                        Stepper(
-                            "Halt charging at \(battery.heatThresholdC)°C",
-                            value: $battery.heatThresholdC, in: 30...45)
-                        .disabled(!helperHealthy)
-                        Text("Recommended 35°C. Disabled automatically during calibration.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("Calibration Mode") {
-                    Text("Charge to 100% → discharge to 10% → charge to 100% → hold 1h → discharge to 75%. Recalibrates the battery gauge. Leave the Mac plugged in.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
-                        ForEach(CalibrationStep.allCases) { step in
-                            Text(step.title)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(
-                                    battery.calibrationStep == step
-                                        ? Theme.accent : Theme.textTertiary)
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    if battery.isCalibrating {
-                        Button("Stop Calibration", role: .destructive) {
-                            battery.stopCalibration()
-                        }
-                    } else {
-                        Button("Start Calibration") {
-                            battery.startCalibration()
-                        }
-                        .disabled(!helperHealthy)
-                    }
-                    LabeledContent("Last calibration") {
-                        if let date = battery.lastCalibrationAt {
-                            Text(date, format: .dateTime.month().day().hour().minute())
-                        } else {
-                            Text("—")
-                        }
-                    }
-                }
-
-                if battery.hasMagSafeLED {
-                    Section("MagSafe LED") {
-                        Picker("LED setting", selection: $battery.magSafeLED) {
-                            ForEach(MagSafeLEDMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .disabled(!helperHealthy)
-                    }
-                }
-
-                if !battery.canControl, let message = battery.controlMessage {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                Text("On quit, Grañipa re-enables charging and returns the MagSafe LED to System. macOS 26 also has a system charge limit in System Settings → Battery; the lower of the two wins.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-        .onAppear { BatteryService.shared.beginObservingReadout() }
-        .onDisappear { BatteryService.shared.endObservingReadout() }
     }
 }

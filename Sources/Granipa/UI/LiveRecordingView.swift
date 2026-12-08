@@ -93,10 +93,8 @@ struct LevelHistory: Equatable {
 /// HUD stays independent and functional alongside it.
 struct LiveRecordingView: View {
     @Environment(AppState.self) private var app
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let meeting: Meeting
     let quickNote: () -> Void
-    @State private var levels = LevelHistory()
 
     private var state: LiveStageState? {
         LiveStage.state(
@@ -112,23 +110,20 @@ struct LiveRecordingView: View {
         return coordinator
     }
 
-    private var languageCode: String {
-        let language = app.meetings.first { $0.id == meeting.id }?.language ?? meeting.language
-        return language == "auto" ? "Auto" : String(language.prefix(2)).uppercased()
-    }
-
-    private var languageRaw: String {
-        app.meetings.first { $0.id == meeting.id }?.language ?? meeting.language
-    }
-
     var body: some View {
         if let state {
-            stageCard(state)
+            let langRaw = app.meetings.first { $0.id == meeting.id }?.language ?? meeting.language
+            let langCode = langRaw == "auto" ? "Auto" : String(langRaw.prefix(2)).uppercased()
+            stageCard(state, languageCode: langCode, languageRaw: langRaw)
                 .frame(maxWidth: .infinity)
         }
     }
 
-    private func stageCard(_ state: LiveStageState) -> some View {
+    private func stageCard(
+        _ state: LiveStageState,
+        languageCode: String,
+        languageRaw: String
+    ) -> some View {
         VStack(spacing: Theme.spaceL) {
             ZStack {
                 LiveStageRings()
@@ -137,49 +132,39 @@ struct LiveRecordingView: View {
                     statusLine(state)
                     Text(languageCode)
                         .font(.system(size: 10, weight: .bold))
+                        .tracking(0.6)
                         .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Theme.fillSubtle, in: Capsule())
+                        .background(Theme.fillSubtle, in: Capsule(style: .continuous))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Theme.border, lineWidth: 1))
                         .accessibilityLabel("Language \(languageRaw)")
                 }
             }
-            .frame(minHeight: 188)
+            .frame(minHeight: 196)
             .frame(maxWidth: .infinity)
 
-            LiveLevelWaveform(samples: levels.samples)
-                // Gated-RMS sparkline only (C5): gate-rate publish, and static
-                // under Reduce Motion.
-                .onChange(of: app.recorder.micLevel) { _, value in
-                    guard !reduceMotion else { return }
-                    levels.append(max(value, app.recorder.systemLevel))
-                }
-                .onChange(of: app.recorder.systemLevel) { _, value in
-                    guard !reduceMotion else { return }
-                    levels.append(max(app.recorder.micLevel, value))
-                }
+            LiveWaveformSparkline(recorder: app.recorder)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .recessedDeck(cornerRadius: Theme.radiusM)
 
-            HStack(spacing: Theme.spaceXL) {
-                LevelMeter(label: "Mic", level: app.recorder.micLevel)
-                    .accessibilityLabel("Microphone level")
-                LevelMeter(label: "System", level: app.recorder.systemLevel)
-                    .accessibilityLabel("System level")
-            }
+            LiveMetersStrip(recorder: app.recorder)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Theme.surfaceRecessed, in: Capsule(style: .continuous))
+                .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
 
             transcriptionStatus
             warnings
             controls(state)
         }
-        .padding(.horizontal, Theme.spaceXL)
-        .padding(.vertical, 22)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 28)
         .frame(maxWidth: .infinity)
-        .background(
-            Theme.card,
-            in: RoundedRectangle(cornerRadius: Theme.radiusL, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusL, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusL, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+        .card(cornerRadius: Theme.radiusL)
     }
 
     @ViewBuilder
@@ -208,7 +193,7 @@ struct LiveRecordingView: View {
             TimelineView(.periodic(from: started, by: 1)) { context in
                 let text = LiveStageFormat.elapsed(Int(context.date.timeIntervalSince(started)))
                 Text(text)
-                    .font(.system(size: 76, weight: .light).monospacedDigit())
+                    .font(.system(size: 68, weight: .light).monospacedDigit())
                     .foregroundStyle(Theme.textPrimary)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)
@@ -216,7 +201,7 @@ struct LiveRecordingView: View {
             }
         } else {
             Text(LiveStageFormat.elapsed(0))
-                .font(.system(size: 76, weight: .light).monospacedDigit())
+                .font(.system(size: 68, weight: .light).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
@@ -266,9 +251,9 @@ struct LiveRecordingView: View {
         HStack(spacing: Theme.spaceL) {
             Button(action: quickNote) {
                 Label("Quick note", systemImage: "square.and.pencil")
+                    .font(.system(size: 13, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .tint(.white)
+            .granipaSecondaryControl()
             .keyboardShortcut("n", modifiers: .command)
             .help("Focus meeting notes (⌘N)")
 
@@ -280,16 +265,17 @@ struct LiveRecordingView: View {
                 } label: {
                     ZStack {
                         Circle()
-                            .stroke(Theme.statusListening.opacity(0.45), lineWidth: 3)
+                            .stroke(Theme.statusListening.opacity(0.45), lineWidth: 2)
                         Circle()
-                            .fill(Theme.statusListening.opacity(0.16))
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Theme.statusListening.opacity(0.12))
+                            .padding(3)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Theme.statusListening)
                             .frame(width: 16, height: 16)
                     }
-                    .frame(width: 56, height: 56)
+                    .frame(width: 54, height: 54)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressFadeButtonStyle())
                 .keyboardShortcut(".", modifiers: .command)
                 .help("Stop recording (⌘.)")
                 .accessibilityLabel("Stop recording")
@@ -297,10 +283,10 @@ struct LiveRecordingView: View {
                 Button {
                     Task { await app.stopRecording() }
                 } label: {
-                    Label("Cancel", systemImage: "xmark")
+                    Text("Cancel")
+                        .font(.system(size: 13, weight: .medium))
                 }
-                .buttonStyle(.bordered)
-                .tint(Theme.statusFailed)
+                .granipaSecondaryControl()
                 .keyboardShortcut(".", modifiers: .command)
                 .help("Cancel the recording start")
                 .accessibilityLabel("Cancel starting the recording")
@@ -366,14 +352,52 @@ private struct PulsingDot: View {
         Circle()
             .fill(color)
             .frame(width: 9, height: 9)
-            .opacity(dim ? 0.35 : 1)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
-            }
+            .opacity(reduceMotion ? 1 : (dim ? 0.32 : 1))
+            .onAppear { syncPulse() }
+            .onChange(of: reduceMotion) { syncPulse() }
             .accessibilityHidden(true)
+    }
+
+    private func syncPulse() {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { dim = false }
+        } else {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                dim = true
+            }
+        }
+    }
+}
+
+/// Isolated gated-RMS observer so `LiveRecordingView` never rebuilds on meter ticks.
+private struct LiveWaveformSparkline: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let recorder: RecordingEngine
+    @State private var levels = LevelHistory()
+
+    var body: some View {
+        let peak = max(recorder.micLevel, recorder.systemLevel)
+        LiveLevelWaveform(samples: levels.samples)
+            .onChange(of: peak) { _, value in
+                guard !reduceMotion else { return }
+                levels.append(value)
+            }
+    }
+}
+
+/// Isolated meter strip observer so parent stage chrome stays static.
+private struct LiveMetersStrip: View {
+    let recorder: RecordingEngine
+
+    var body: some View {
+        HStack(spacing: Theme.spaceXL) {
+            LevelMeter(label: "Mic", level: recorder.micLevel)
+                .accessibilityLabel("Microphone level")
+            LevelMeter(label: "System", level: recorder.systemLevel)
+                .accessibilityLabel("System level")
+        }
     }
 }
 
@@ -387,8 +411,10 @@ private struct LiveLevelWaveform: View {
         Canvas { context, size in
             let values = samples.isEmpty ? [Float.zero] : samples
             let step = size.width / CGFloat(Self.barCount)
-            let barWidth = step * 0.5
+            let barWidth = max(1.5, step * 0.5)
+            let radius = barWidth / 2
             let center = size.height / 2
+            var path = Path()
             for index in 0..<Self.barCount {
                 let progress = CGFloat(index) / CGFloat(Self.barCount - 1)
                 let position = progress * CGFloat(values.count - 1)
@@ -404,12 +430,11 @@ private struct LiveLevelWaveform: View {
                     y: center - amplitude,
                     width: barWidth,
                     height: amplitude * 2)
-                context.fill(
-                    Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                    with: .color(Theme.statusListening.opacity(0.85)))
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
             }
+            context.fill(path, with: .color(Theme.statusListening.opacity(0.72)))
         }
-        .frame(height: 56)
+        .frame(height: 44)
         .accessibilityHidden(true)
     }
 }
@@ -417,14 +442,14 @@ private struct LiveLevelWaveform: View {
 /// Static concentric rings behind the timer. Not animated — Reduce Motion
 /// does not need a branch (contract: no looping ambient animation).
 private struct LiveStageRings: View {
-    private static let diameters: [CGFloat] = [176, 248, 320]
+    private static let diameters: [CGFloat] = [172, 236, 300]
 
     var body: some View {
         ZStack {
             ForEach(Array(Self.diameters.enumerated()), id: \.offset) { index, diameter in
                 Circle()
                     .stroke(
-                        Theme.statusListening.opacity(0.20 - Double(index) * 0.05),
+                        Color.white.opacity(0.05 - Double(index) * 0.013),
                         lineWidth: 1)
                     .frame(width: diameter, height: diameter)
             }

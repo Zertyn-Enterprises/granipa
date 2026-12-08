@@ -85,6 +85,41 @@ enum MarkdownParser {
     }
 }
 
+/// Bounded cache for parsed inline markdown `AttributedString`s so toggling an
+/// action item or disclosure does not re-parse every visible block.
+@MainActor
+enum InlineMarkdownCache {
+    private final class Box {
+        let attributed: AttributedString
+        init(_ attributed: AttributedString) { self.attributed = attributed }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 512
+        return c
+    }()
+
+    static func text(for markdown: String) -> Text {
+        // Plain text without markdown syntax tokens needs no Foundation parse.
+        if !markdown.contains(where: { $0 == "*" || $0 == "_" || $0 == "`" || $0 == "[" || $0 == "~" || $0 == "\\" }) {
+            return Text(markdown)
+        }
+        let key = markdown as NSString
+        if let cached = cache.object(forKey: key) {
+            return Text(cached.attributed)
+        }
+        if let attributed = try? AttributedString(
+            markdown: markdown,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        {
+            cache.setObject(Box(attributed), forKey: key)
+            return Text(attributed)
+        }
+        return Text(markdown)
+    }
+}
+
 /// Renders pre-parsed blocks. The parse belongs to `EnhancedNotesDocument`,
 /// so body evaluation never touches the raw markdown, and the lazy stack
 /// only instantiates rows as they approach the viewport.
@@ -93,8 +128,8 @@ struct MarkdownBlocksView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 11) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
+            ForEach(blocks.indices, id: \.self) { index in
+                blockView(blocks[index])
             }
         }
         .textSelection(.enabled)
@@ -104,55 +139,52 @@ struct MarkdownBlocksView: View {
     private func blockView(_ block: MarkdownBlock) -> some View {
         switch block {
         case .heading(let level, let text):
-            inline(text)
-                .font(headingFont(level))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.top, level <= 2 ? 16 : 8)
-        case .bullet(let indent, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(indent == 0 ? "•" : "◦")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textTertiary)
-                inline(text)
-                    .font(.system(size: 14.5))
-                    .lineSpacing(4.5)
+            VStack(alignment: .leading, spacing: 6) {
+                InlineMarkdownCache.text(for: text)
+                    .font(headingFont(level))
                     .foregroundStyle(Theme.textPrimary)
+                if level <= 2 {
+                    Rectangle()
+                        .fill(Theme.borderSubtle)
+                        .frame(height: 1)
+                }
+            }
+            .padding(.top, level <= 2 ? 16 : 10)
+        case .bullet(let indent, let text):
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Text(indent == 0 ? "•" : "◦")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textTertiary)
+                InlineMarkdownCache.text(for: text)
+                    .font(.system(size: 14))
+                    .lineSpacing(5)
+                    .foregroundStyle(Theme.textPrimary.opacity(0.9))
             }
             .padding(.leading, CGFloat(indent) * 18)
         case .numbered(let indent, let marker, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Text(marker)
-                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.textTertiary)
-                inline(text)
-                    .font(.system(size: 14.5))
-                    .lineSpacing(4.5)
-                    .foregroundStyle(Theme.textPrimary)
+                InlineMarkdownCache.text(for: text)
+                    .font(.system(size: 14))
+                    .lineSpacing(5)
+                    .foregroundStyle(Theme.textPrimary.opacity(0.9))
             }
             .padding(.leading, CGFloat(indent) * 18)
         case .paragraph(let text):
-            inline(text)
-                .font(.system(size: 14.5))
-                .lineSpacing(4.5)
-                .foregroundStyle(Theme.textPrimary)
+            InlineMarkdownCache.text(for: text)
+                .font(.system(size: 14))
+                .lineSpacing(5)
+                .foregroundStyle(Theme.textPrimary.opacity(0.9))
         }
-    }
-
-    private func inline(_ text: String) -> Text {
-        if let attributed = try? AttributedString(
-            markdown: text,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        {
-            return Text(attributed)
-        }
-        return Text(text)
     }
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: return .system(size: 21, weight: .semibold, design: .serif)
-        case 2: return .system(size: 18, weight: .semibold, design: .serif)
-        default: return .system(size: 15.5, weight: .semibold)
+        case 1: return .system(size: 19, weight: .semibold)
+        case 2: return .system(size: 16.5, weight: .semibold)
+        default: return .system(size: 14.5, weight: .semibold)
         }
     }
 }

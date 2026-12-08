@@ -18,102 +18,154 @@ struct ShortcutsSettings: View {
     }
 
     var body: some View {
-        Form {
-            Section("Macro key") {
-                Picker("Macro key", selection: $hyperRaw) {
-                    ForEach(WindowHyperKey.allCases) { key in
-                        Text(key.title).tag(key.rawValue)
+        SettingsScrollBody {
+            SettingsGroup(
+                "Macro key",
+                footer: "Click any binding and press the new shortcut. Esc cancels. Hold-to-dictate stays in Settings → Dictation."
+            ) {
+                SettingsRow(title: "Global macro key", subtitle: hyperHelp) {
+                    Menu {
+                        ForEach(WindowHyperKey.allCases) { key in
+                            Button(key.title) { hyperRaw = key.rawValue }
+                        }
+                    } label: {
+                        SettingsMenuLabel(title: hyper.title)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .tint(Theme.textPrimary)
+                    .onChange(of: hyperRaw) {
+                        WindowHyperKey.setCurrent(hyper)
+                        ShortcutHub.shared.rebind()
                     }
                 }
-                .onChange(of: hyperRaw) {
-                    WindowHyperKey.setCurrent(hyper)
-                    ShortcutHub.shared.rebind()
-                }
-                Text(hyperHelp)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Click a shortcut, then press the full chord (⌘→, ⌃⌥←, ⌥⇧V…). Esc cancels.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Hold to dictate stays on the Dictation tab — that key is independent so you can talk without arming the macro.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-            Section("Productivity") {
-                extraRow(.clipboard)
-                extraRow(.ocr)
-                extraRow(.emoji)
-                extraRow(.history)
+
+            SettingsGroup("Productivity") {
+                shortcutList(
+                    items: [ExtraShortcut.clipboard, .ocr, .emoji, .history].map {
+                        (
+                            $0.title,
+                            WindowShortcuts.chordLabel(for: $0, hyper: hyper),
+                            ShortcutRecordTarget.extra($0)
+                        )
+                    })
             }
+
             if snapping {
-                Section("Windows") {
-                    ForEach(
-                        [
+                SettingsGroup("Windows") {
+                    shortcutList(
+                        items: [
                             WindowAction.leftHalf, .rightHalf, .topHalf, .bottomHalf,
                             .maximize, .center, .restore,
-                        ], id: \.self
-                    ) { windowRow($0) }
+                        ].map {
+                            (
+                                $0.title,
+                                WindowShortcuts.chordLabel(for: $0, hyper: hyper),
+                                ShortcutRecordTarget.window($0)
+                            )
+                        })
                 }
-                Section("Quarters") {
-                    ForEach(
-                        [WindowAction.topLeft, .topRight, .bottomLeft, .bottomRight],
-                        id: \.self
-                    ) { windowRow($0) }
+
+                SettingsGroup("Quarters") {
+                    shortcutList(
+                        items: [
+                            WindowAction.topLeft, .topRight, .bottomLeft, .bottomRight,
+                        ].map {
+                            (
+                                $0.title,
+                                WindowShortcuts.chordLabel(for: $0, hyper: hyper),
+                                ShortcutRecordTarget.window($0)
+                            )
+                        })
                 }
-                Section("Thirds") {
-                    ForEach(
-                        [WindowAction.firstThird, .centerThird, .lastThird],
-                        id: \.self
-                    ) { windowRow($0) }
+
+                SettingsGroup("Thirds") {
+                    shortcutList(
+                        items: [
+                            WindowAction.firstThird, .centerThird, .lastThird,
+                        ].map {
+                            (
+                                $0.title,
+                                WindowShortcuts.chordLabel(for: $0, hyper: hyper),
+                                ShortcutRecordTarget.window($0)
+                            )
+                        })
                 }
             }
-            Button("Reset shortcuts") {
-                WindowShortcuts.reset()
-                hyperRaw = WindowHyperKey.off.rawValue
-                stamp += 1
-                ShortcutHub.shared.rebind()
+
+            HStack {
+                Button("Reset shortcuts") {
+                    let wasOff = hyperRaw == WindowHyperKey.off.rawValue
+                    WindowShortcuts.reset()
+                    hyperRaw = WindowHyperKey.off.rawValue
+                    stamp += 1
+                    if wasOff {
+                        ShortcutHub.shared.rebind()
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .granipaSecondaryControl()
+                Spacer()
             }
         }
-        .formStyle(.grouped)
         .onDisappear { stopCapture() }
+    }
+
+    private func shortcutList(
+        items: [(title: String, label: String, target: ShortcutRecordTarget)]
+    ) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                recorderRow(title: item.title, label: item.label, target: item.target)
+                if index < items.count - 1 {
+                    SettingsDivider()
+                }
+            }
+        }
     }
 
     private var hyperHelp: String {
         switch hyper {
         case .off:
-            "Each shortcut keeps its built-in modifiers (⌥⇧ for clipboard, ⌃⌥ for windows)."
+            "Shortcuts keep their built-in modifiers (⌥⇧ for tools, ⌃⌥ for windows)."
         case .capsLock:
-            "Press Caps Lock to arm, then any shortcut (⇪V clipboard, ⇪← left half). Press Caps Lock again to exit. Needs Accessibility."
+            "Press Caps Lock to arm, then a key (⇪V clipboard, ⇪← left half). Press again to exit."
         case .rightShift, .rightCommand, .rightOption:
-            "Hold the macro key, then any shortcut. Other apps never see that chord. Needs Accessibility."
+            "Hold the macro key, then press a shortcut. Requires Accessibility."
         }
     }
 
-    private func extraRow(_ item: ExtraShortcut) -> some View {
-        recorderRow(
-            title: item.title,
-            label: WindowShortcuts.chordLabel(for: item, hyper: hyper),
-            target: .extra(item))
-    }
-
-    private func windowRow(_ action: WindowAction) -> some View {
-        recorderRow(
-            title: action.title,
-            label: WindowShortcuts.chordLabel(for: action, hyper: hyper),
-            target: .window(action))
-    }
-
-    private func recorderRow(title: String, label: String, target: ShortcutRecordTarget)
-        -> some View
-    {
-        HStack {
+    private func recorderRow(title: String, label: String, target: ShortcutRecordTarget) -> some View {
+        let isRecording = recording == target
+        return HStack(spacing: 12) {
             Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Button(recording == target ? "Press a key…" : label) {
-                beginCapture(target)
+            Button {
+                if isRecording {
+                    stopCapture()
+                } else {
+                    beginCapture(target)
+                }
+            } label: {
+                Text(isRecording ? "Press keys…" : label)
+                    .font(.system(size: 11.5, weight: .medium).monospaced())
+                    .foregroundStyle(isRecording ? Theme.accent : Theme.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        isRecording ? Theme.accentSoft : Theme.surfaceInput,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(isRecording ? Theme.accentBorder : Theme.border, lineWidth: 1))
             }
-            .font(.system(.body, design: .monospaced))
+            .buttonStyle(.plain)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .id("\(title)-\(stamp)-\(hyperRaw)")
     }
 

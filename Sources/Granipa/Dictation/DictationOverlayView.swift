@@ -20,8 +20,8 @@ struct DictationOverlayView: View {
                 .truncationMode(.head)
                 .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38, alignment: .topLeading)
 
-            VoiceWaveform(
-                samples: dictation.waveform,
+            DictationOverlayWaveform(
+                dictation: dictation,
                 isActive: isLive,
                 reduceMotion: reduceMotion)
             .frame(height: 30)
@@ -29,15 +29,18 @@ struct DictationOverlayView: View {
         .padding(14)
         .frame(width: 440, height: 132, alignment: .topLeading)
         .background(
-            Theme.card.opacity(0.98),
+            .ultraThinMaterial,
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(
+            Theme.canvasBg.opacity(0.80),
             in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(
-                    isLive ? Theme.brandPink.opacity(0.34) : Theme.strokeStrong,
-                    lineWidth: 1))
-        .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
-        .padding(16)
+                .stroke(Theme.overlayStroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.38), radius: 20, y: 8)
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 34)
         .frame(maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .animation(
@@ -46,27 +49,18 @@ struct DictationOverlayView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                Circle()
-                    .fill(dotColor.opacity(0.16))
-                Image(systemName: statusIcon)
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(dotColor)
-            }
-            .frame(width: 20, height: 20)
+        HStack(spacing: 7) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
 
-            Text(statusTitle.uppercased())
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(Theme.textSecondary)
-                .tracking(0.7)
+            Text(statusTitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
 
-            Text(engineLabel)
-                .font(.system(size: 10.5, weight: .medium))
+            Text("· \(engineLabel)")
+                .font(.system(size: 11.5))
                 .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Theme.fillSubtle, in: Capsule())
 
             Spacer(minLength: 8)
             trailingAction
@@ -108,20 +102,9 @@ struct DictationOverlayView: View {
         case .preparing: "Preparing"
         case .listening: "Listening"
         case .processing: dictation.isRewriting ? "Rewriting" : "Processing"
-        case .done: "Pasted"
+        case .done: dictation.lastCommitWasPasted ? "Pasted" : "Copied"
         case .failed: "Needs attention"
         case .idle: ""
-        }
-    }
-
-    private var statusIcon: String {
-        switch dictation.phase {
-        case .preparing: "ellipsis"
-        case .listening: "waveform"
-        case .processing: "sparkles"
-        case .done: "checkmark"
-        case .failed: "exclamationmark"
-        case .idle: "mic.fill"
         }
     }
 
@@ -157,7 +140,27 @@ struct DictationOverlayView: View {
     }
 }
 
+/// Isolates 12.5 Hz waveform observation from overlay header and preview text.
+private struct DictationOverlayWaveform: View {
+    let dictation: DictationController
+    let isActive: Bool
+    let reduceMotion: Bool
+
+    var body: some View {
+        VoiceWaveform(
+            samples: dictation.waveform,
+            isActive: isActive,
+            reduceMotion: reduceMotion)
+    }
+}
+
 private struct VoiceWaveform: View {
+    private static let pointCount = 72
+    private static let edgeEnvelopes: [CGFloat] = (0..<pointCount).map { point in
+        let progress = CGFloat(point) / CGFloat(pointCount - 1)
+        return pow(sin(.pi * progress), 0.42)
+    }
+
     let samples: [Float]
     let isActive: Bool
     let reduceMotion: Bool
@@ -172,17 +175,9 @@ private struct VoiceWaveform: View {
             Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: true) {
                 context, size in
                 let path = waveformPath(in: size, phase: phase)
-                let gradient = Gradient(colors: [
-                    Theme.brandPurple.opacity(0.9),
-                    Theme.brandPink,
-                    Theme.accent.opacity(0.92),
-                ])
                 context.fill(
                     path,
-                    with: .linearGradient(
-                        gradient,
-                        startPoint: CGPoint(x: 0, y: size.height / 2),
-                        endPoint: CGPoint(x: size.width, y: size.height / 2)))
+                    with: .color(isActive ? Theme.accent.opacity(0.88) : Color.white.opacity(0.32)))
             }
         }
         .opacity(isActive ? 1 : 0.34)
@@ -190,7 +185,8 @@ private struct VoiceWaveform: View {
 
     private func waveformPath(in size: CGSize, phase: Double) -> Path {
         let values = samples.isEmpty ? [Float.zero] : samples
-        let pointCount = 72
+        let pointCount = Self.pointCount
+        let envelopes = Self.edgeEnvelopes
         let centerY = size.height / 2
         var upper: [CGPoint] = []
         var lower: [CGPoint] = []
@@ -205,7 +201,7 @@ private struct VoiceWaveform: View {
             let fraction = samplePosition - CGFloat(lowerIndex)
             let sample = CGFloat(values[lowerIndex])
                 + (CGFloat(values[upperIndex]) - CGFloat(values[lowerIndex])) * fraction
-            let edgeEnvelope = pow(sin(.pi * progress), 0.42)
+            let edgeEnvelope = envelopes[point]
             let motion = 0.76 + 0.24 * sin(progress * .pi * 12 - phase)
             let amplitude = edgeEnvelope * motion * (1.5 + sample * (size.height * 0.46))
             let drift = sin(progress * .pi * 2 + phase * 0.18) * 0.7

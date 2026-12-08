@@ -455,7 +455,7 @@ import Testing
     }
 
     @Test func homeFilterDefaultsToAllAndLeftoverRoutesMapToType() {
-        #expect(HomeLibraryFilter.allCases.map(\.title) == ["All", "Notes", "Recordings"])
+        #expect(HomeLibraryFilter.allCases.map(\.title) == ["All", "Notes", "Recordings", "Tasks"])
         #expect(
             AppNavigation.activeLibraryFilter(destination: .home, stored: .all) == .all)
         #expect(

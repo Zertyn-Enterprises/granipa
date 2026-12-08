@@ -10,13 +10,14 @@ final class DictationHistoryPanelController: NSObject, NSWindowDelegate {
     static let shared = DictationHistoryPanelController()
     private var panel: HistoryKeyablePanel?
     private weak var appState: AppState?
+    private var isHiding = false
 
     func configure(appState: AppState) {
         self.appState = appState
     }
 
     func toggle() {
-        if panel?.isVisible == true {
+        if panel?.isVisible == true, !isHiding {
             hide()
         } else {
             show()
@@ -25,7 +26,10 @@ final class DictationHistoryPanelController: NSObject, NSWindowDelegate {
 
     func show() {
         guard let appState else { return }
-        let content = DictationHistoryView(onClose: { [weak self] in self?.hide() })
+        isHiding = false
+        let content = DictationHistoryView(onClose: { [weak self] completion in
+            self?.hide(then: completion)
+        })
             .environment(appState)
         let host = NSHostingView(rootView: AnyView(content))
 
@@ -35,7 +39,7 @@ final class DictationHistoryPanelController: NSObject, NSWindowDelegate {
             panel.contentView = host
         } else {
             panel = HistoryKeyablePanel(
-                contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
+                contentRect: NSRect(x: 0, y: 0, width: 580, height: 640),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false)
@@ -54,20 +58,30 @@ final class DictationHistoryPanelController: NSObject, NSWindowDelegate {
             let frame = screen.visibleFrame
             PanelMotion.appear(
                 panel,
-                at: NSPoint(x: frame.midX - 280, y: frame.midY - 280),
+                at: NSPoint(x: frame.midX - 290, y: frame.midY - 280),
                 makeKey: true)
         } else {
             panel.makeKeyAndOrderFront(nil)
         }
     }
 
-    func hide() {
-        guard let panel else { return }
-        PanelMotion.disappear(panel)
+    func hide(then completion: (@MainActor @Sendable () -> Void)? = nil) {
+        guard let panel, panel.isVisible, !isHiding else {
+            if !isHiding { panel?.contentView = nil }
+            completion?()
+            return
+        }
+        isHiding = true
+        PanelMotion.disappear(panel) { [weak self, weak panel] in
+            self?.isHiding = false
+            panel?.contentView = nil
+            completion?()
+        }
     }
 
     nonisolated func windowDidResignKey(_ notification: Notification) {
         Task { @MainActor in
+            guard !self.isHiding else { return }
             self.hide()
         }
     }

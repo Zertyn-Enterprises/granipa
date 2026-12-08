@@ -16,8 +16,9 @@ enum MeetingHeaderMeta {
         hasAudio: Bool
     ) -> [Item] {
         var result: [Item] = [
-            Item(text: dateText(createdAt: createdAt, startedAt: startedAt, endedAt: endedAt),
-                 systemImage: "calendar")
+            Item(
+                text: dateText(createdAt: createdAt, startedAt: startedAt, endedAt: endedAt),
+                systemImage: "calendar")
         ]
         if let duration = MeetingLibrary.durationLabel(from: startedAt, to: endedAt) {
             result.append(Item(text: duration, systemImage: "clock"))
@@ -59,6 +60,9 @@ enum MeetingTabAccessory {
 
 struct MeetingDetailView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("probeLocales") private var probeLocalesRaw = "en-US,es-ES"
+    @Namespace private var tabNamespace
     /// Editor copy; `baseline` is the stored meeting it was last synced to,
     /// so a save writes only what the user changed since.
     @State private var meeting: Meeting
@@ -67,17 +71,27 @@ struct MeetingDetailView: View {
     @State private var transcript = MeetingTranscriptModel()
     @State private var enhancedDocument = EnhancedNotesDocument()
     @State private var saveTask: Task<Void, Never>?
+    @State private var hasPendingSave = false
+    @State private var hasRecordedAudioOnDisk = false
     @State private var renamingSpeaker: String?
     @State private var renameSpeakerTo = ""
     @State private var playback = MeetingPlaybackController()
     @State private var autoscroll = false
     @State private var selectedSegmentID: String?
+    @State private var scrollToSegmentID: String?
+    @State private var deferredJump: TranscriptJump?
+    @State private var jumpHighlightQuery = ""
     @State private var transcriptSearch = ""
     @State private var speakerFilter: String?
     @State private var deletingMeetingID: String?
     @State private var confirmTranscribeAgain = false
+    @State private var pendingRetranscribeLocale: String?
     @FocusState private var notesFocused: Bool
     @State private var quickNoteScrolls = 0
+
+    private static let commonLocales = [
+        "en-US", "es-ES", "fr-FR", "de-DE", "pt-BR", "it-IT", "nl-NL", "ja-JP", "ko-KR", "zh-CN",
+    ]
 
     private var isEnhancing: Bool {
         app.enhancingMeetingIDs.contains(meeting.id)
@@ -87,12 +101,37 @@ struct MeetingDetailView: View {
         app.recorder.isBusy && app.recorder.meetingID == meeting.id
     }
 
-    private var actionItemCount: Int {
-        ActionItem.decodeList(from: freshMeeting.actionItemsJSON).count
-    }
-
     private var freshMeeting: Meeting {
         app.meetings.first { $0.id == meeting.id } ?? meeting
+    }
+
+    private var configuredLanguageChoices: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for id in LanguageDetection.parseProbeLocales(probeLocalesRaw) {
+            if seen.insert(id).inserted { result.append(id) }
+        }
+        return result
+    }
+
+    private var secondaryLanguageChoices: [String] {
+        let configuredCodes = Set(
+            configuredLanguageChoices.map { LanguageDetection.languageCode(of: $0).lowercased() })
+        return Self.commonLocales.filter {
+            !configuredCodes.contains(LanguageDetection.languageCode(of: $0).lowercased())
+        }
+    }
+
+    private var allCandidateLocales: [String] {
+        var list = configuredLanguageChoices
+        var seenCodes = Set(list.map { LanguageDetection.languageCode(of: $0).lowercased() })
+        for id in Self.commonLocales {
+            let code = LanguageDetection.languageCode(of: id).lowercased()
+            if seenCodes.insert(code).inserted {
+                list.append(id)
+            }
+        }
+        return list
     }
 
     enum Tab: String, CaseIterable {
@@ -100,6 +139,7 @@ struct MeetingDetailView: View {
         case enhanced = "AI Notes"
         case transcript = "Transcript"
         case actionItems = "Action Items"
+        case ask = "Ask"
         case notes = "Notes"
     }
 
@@ -111,83 +151,165 @@ struct MeetingDetailView: View {
 
     /// Landing tab when someone opens a meeting from the library. Everything
     /// starts on Overview; only the Notes library routes straight to Notes.
-    /// Meeting fields no longer matter: audio/no-audio both land on Overview,
-    /// and while a recording is live the stage replaces tab content anyway.
     static func initialTab(preferNotes: Bool) -> Tab {
         preferNotes ? .notes : .overview
     }
 
     var body: some View {
+        let fresh = freshMeeting
+        let live = liveTranscription
+        let liveStage = isLiveStage
+        let phase = app.pipelinePhase(for: fresh)
+        let postStop: Bool = {
+            guard !liveStage else { return false }
+            switch phase {
+            case .finishing, .transcribing, .enhancing: return true
+            default: return false
+            }
+        }()
+        let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: hasRecordedAudioOnDisk)
+        let itemCount = ActionItem.decodeList(from: fresh.actionItemsJSON).count
+        let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")"
+        let segmentTaskKey = "\(live != nil)-\(fresh.status.rawValue)"
+
         VStack(spacing: 0) {
-            header
+            header(
+                fresh: fresh,
+                phase: phase,
+                liveStage: liveStage,
+                actionItemCount: itemCount,
+                canRetranscribe: canRetranscribe)
             Rectangle().fill(Theme.border).frame(height: 1)
-            if isLiveStage {
+            if liveStage {
                 liveContent
             } else {
                 switch tab {
                 case .overview:
                     MeetingOverviewView(
-                        meeting: freshMeeting,
-                        isProcessing: isPostStopProcessing,
-                        onOpenNotes: { tab = .notes },
-                        onOpenEnhanced: { tab = .enhanced },
-                        onOpenActionItems: { tab = .actionItems })
+                        meeting: fresh,
+                        isProcessing: postStop,
+                        onOpenNotes: { selectTab(.notes) },
+                        onOpenEnhanced: { selectTab(.enhanced) },
+                        onOpenActionItems: { selectTab(.actionItems) },
+                        onBeforeEnhance: { flushPendingSave() })
                 case .enhanced:
                     EnhancedNotesView(
-                        meetingID: meeting.id, document: enhancedDocument,
-                        isProcessing: isPostStopProcessing)
+                        meetingID: meeting.id,
+                        document: enhancedDocument,
+                        isProcessing: postStop,
+                        onBeforeEnhance: { flushPendingSave() })
                 case .transcript:
                     MeetingTranscriptView(
                         segments: transcript.segments,
                         loadPhase: transcript.phase,
-                        live: liveTranscription,
-                        isProcessing: isPostStopProcessing,
+                        live: live,
+                        isProcessing: postStop,
                         processingStage: app.processingStage(for: meeting.id),
+                        processingProgress: app.processingProgress(for: meeting.id),
+                        meetingLanguage: fresh.language,
+                        candidateLocales: allCandidateLocales,
                         playback: playback,
                         autoscroll: $autoscroll,
                         selectedID: $selectedSegmentID,
                         search: $transcriptSearch,
                         speakerFilter: $speakerFilter,
+                        scrollToSegmentID: $scrollToSegmentID,
+                        jumpHighlightQuery: jumpHighlightQuery,
                         onRename: { speaker in
                             renameSpeakerTo = speaker
                             renamingSpeaker = speaker
                         },
                         onRetry: { loadSegments() },
-                        onTranscribeAgain: app.canTranscribeAgain(freshMeeting)
-                            ? { Task { await app.transcribeAgain(meetingID: meeting.id) } } : nil)
+                        onTranscribeAgain: canRetranscribe
+                            ? { Task { await app.transcribeAgain(meetingID: meeting.id) } } : nil,
+                        onTranscribeAgainWithLanguage: canRetranscribe
+                            ? { localeID in
+                                Task {
+                                    await app.transcribeAgain(
+                                        meetingID: meeting.id, language: localeID)
+                                }
+                            } : nil)
                 case .actionItems:
-                    MeetingActionItemsView(meeting: freshMeeting)
+                    MeetingActionItemsView(meeting: fresh)
+                case .ask:
+                    MeetingAskView(
+                        meeting: fresh,
+                        segments: transcript.segments,
+                        onJumpToSeconds: { seconds in
+                            applyJump(
+                                TranscriptJump(
+                                    meetingID: meeting.id,
+                                    segmentID: nil,
+                                    seconds: seconds,
+                                    highlightQuery: nil))
+                        })
                 case .notes:
                     notesEditor
                 }
             }
         }
-        .task(id: taskKey) { loadSegments() }
-        .task(id: audioPathsKey) { reloadPlayback() }
-        .onChange(of: freshMeeting) { _, stored in
-            // Pipeline and Home writes (AI title, folder move, language) flow
-            // into fields the user is not editing.
+        .task(id: segmentTaskKey) { loadSegments() }
+        .task(id: audioKey) {
+            reloadPlayback(for: fresh)
+            let micPath = fresh.audioMicPath
+            let sysPath = fresh.audioSystemPath
+            if micPath == nil && sysPath == nil {
+                hasRecordedAudioOnDisk = false
+                return
+            }
+            let exists = await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                let hasMic = micPath.map { fm.fileExists(atPath: $0) } ?? false
+                let hasSys = sysPath.map { fm.fileExists(atPath: $0) } ?? false
+                return hasMic || hasSys
+            }.value
+            guard !Task.isCancelled else { return }
+            hasRecordedAudioOnDisk = exists
+        }
+        .onChange(of: fresh) { _, stored in
             meeting = Meeting.mergingEditorEdits(meeting, baseline: baseline, into: stored)
             baseline = stored
+        }
+        .onAppear {
+            if let jump = app.consumeTranscriptJump(for: meeting.id) {
+                applyJump(jump)
+            }
+        }
+        .onChange(of: app.pendingTranscriptJump) {
+            if let jump = app.consumeTranscriptJump(for: meeting.id) {
+                applyJump(jump)
+            }
         }
         .onChange(of: transcript.phase) { _, phase in
             guard case .loaded = phase else { return }
             speakerFilter = TranscriptQuery.retainedSpeakerFilter(
                 speakerFilter, in: transcript.segments)
+            if let jump = deferredJump {
+                deferredJump = nil
+                resolveLoadedJump(jump)
+            }
         }
         .onChange(of: app.recorder.isBusy) { _, busy in
             if busy { playback.stopAndRelease() }
-            else { reloadPlayback() }
+            else { reloadPlayback(for: freshMeeting) }
         }
         .onChange(of: app.dictation.phase.isActive) { _, active in
             if active {
                 playback.stopAndRelease()
             } else if !isLiveStage {
-                reloadPlayback()
+                reloadPlayback(for: freshMeeting)
             }
         }
-        .onDisappear { playback.stopAndRelease() }
-        .alert("Rename speaker", isPresented: .constant(renamingSpeaker != nil)) {
+        .onDisappear {
+            flushPendingSave()
+            playback.stopAndRelease()
+        }
+        .alert(
+            "Rename speaker",
+            isPresented: Binding(
+                get: { renamingSpeaker != nil },
+                set: { if !$0 { renamingSpeaker = nil } })
+        ) {
             TextField("Name", text: $renameSpeakerTo)
             Button("Rename") {
                 if let from = renamingSpeaker, let db = app.database {
@@ -196,6 +318,7 @@ struct MeetingDetailView: View {
                         try? db.renameSpeaker(meetingID: meeting.id, from: from, to: to)
                         speakerFilter = TranscriptQuery.remappedSpeakerFilter(
                             speakerFilter, from: from, to: to)
+                        app.noteSpeakerRenamed()
                         loadSegments()
                     }
                 }
@@ -213,126 +336,293 @@ struct MeetingDetailView: View {
         } message: {
             Text("The transcript, speaker names, and AI notes are made again from the saved audio.")
         }
+        .alert(
+            pendingRetranscribeTitle,
+            isPresented: Binding(
+                get: { pendingRetranscribeLocale != nil },
+                set: { if !$0 { pendingRetranscribeLocale = nil } }),
+            presenting: pendingRetranscribeLocale
+        ) { localeID in
+            Button("Re-transcribe") {
+                pendingRetranscribeLocale = nil
+                Task { await app.transcribeAgain(meetingID: meeting.id, language: localeID) }
+            }
+            Button("Change label only") {
+                pendingRetranscribeLocale = nil
+                var updated = freshMeeting
+                updated.language = localeID
+                app.update(updated)
+            }
+            Button("Cancel", role: .cancel) { pendingRetranscribeLocale = nil }
+        } message: { _ in
+            Text("Re-transcribing rebuilds the transcript and AI notes from the saved audio using the chosen language.")
+        }
         .meetingDeletionConfirmation($deletingMeetingID)
+    }
+
+    private var pendingRetranscribeTitle: String {
+        guard let localeID = pendingRetranscribeLocale else { return "Re-transcribe?" }
+        if localeID == "auto" { return "Re-transcribe with auto-detect?" }
+        return "Re-transcribe in \(InspectorFormat.languageLabel(forIdentifier: localeID))?"
+    }
+
+    private func selectLanguage(_ localeID: String, fresh: Meeting, canRetranscribe: Bool) {
+        guard localeID != fresh.language else { return }
+        if canRetranscribe {
+            pendingRetranscribeLocale = localeID
+        } else {
+            var updated = fresh
+            updated.language = localeID
+            app.update(updated)
+        }
+    }
+
+    private func selectTab(_ next: Tab) {
+        if reduceMotion {
+            tab = next
+        } else {
+            withAnimation(.easeOut(duration: Theme.motionFast)) {
+                tab = next
+            }
+        }
+    }
+
+    private func applyJump(_ jump: TranscriptJump) {
+        tab = .transcript
+        speakerFilter = nil
+        transcriptSearch = ""
+        jumpHighlightQuery = jump.highlightQuery ?? ""
+        if case .loaded = transcript.phase {
+            resolveLoadedJump(jump)
+        } else {
+            deferredJump = jump
+        }
+    }
+
+    private func resolveLoadedJump(_ jump: TranscriptJump) {
+        let target: TranscriptSegment?
+        if let id = jump.segmentID {
+            target = transcript.segments.first { $0.id == id }
+        } else if let seconds = jump.seconds {
+            target =
+                transcript.segments.last(where: { $0.startSeconds <= seconds + 1.5 })
+                ?? transcript.segments.first(where: { $0.startSeconds >= seconds })
+        } else {
+            target = nil
+        }
+        if let target {
+            selectedSegmentID = target.id
+            scrollToSegmentID = target.id
+        }
+        if let seekTo = jump.seconds ?? target?.startSeconds {
+            if playback.duration > 0 {
+                playback.seek(to: min(max(0, seekTo), playback.duration))
+            }
+        }
     }
 
     // MARK: - Header
 
     private var backLabel: String {
         AppNavigation.resolvedAppDestination(app.sidebarDestination) == .home
-            ? "Back to Home" : "Back"
+            ? "Home" : "Back"
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+    private func header(
+        fresh: Meeting,
+        phase: MeetingPipelinePhase,
+        liveStage: Bool,
+        actionItemCount: Int,
+        canRetranscribe: Bool
+    ) -> some View {
+        let folderName = app.folders.first { $0.id == meeting.folderID }?.name
+        let dateString = MeetingHeaderMeta.dateText(
+            createdAt: meeting.createdAt,
+            startedAt: fresh.startedAt,
+            endedAt: fresh.endedAt)
+        let duration = MeetingLibrary.durationLabel(from: fresh.startedAt, to: fresh.endedAt)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
                 Button {
+                    flushPendingSave()
                     app.selectedMeetingID = nil
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text(backLabel)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
                     .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hoverHighlight(cornerRadius: 6)
-                .accessibilityLabel(backLabel)
+                .accessibilityLabel("Back to \(backLabel)")
+
+                if let folderName, !folderName.isEmpty {
+                    Text("/")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                    Text(folderName)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
 
                 Spacer(minLength: 8)
 
-                Button {
-                    if let db = app.database {
-                        MeetingExporter.exportViaSavePanel(
-                            meeting: freshMeeting, database: db,
-                            folder: app.folders.first { $0.id == meeting.folderID })
+                HStack(spacing: 2) {
+                    headerIconButton("doc.on.doc", help: "Copy transcript") {
+                        if let db = app.database {
+                            MeetingExporter.copyTranscript(meeting: fresh, database: db)
+                        }
                     }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                    headerIconButton("square.and.arrow.up", help: "Export as Markdown") {
+                        flushPendingSave()
+                        if let db = app.database {
+                            MeetingExporter.exportViaSavePanel(
+                                meeting: freshMeeting, database: db,
+                                folder: app.folders.first { $0.id == meeting.folderID })
+                        }
+                    }
+                    actionsMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                 }
-                .buttonStyle(.plain)
-                .hoverHighlight(cornerRadius: 6)
-                .help("Export as Markdown")
-                .accessibilityLabel("Export as Markdown")
-
-                actionsMenu
             }
 
             TextField("Title", text: $meeting.title, axis: .vertical)
                 .font(Theme.meetingTitleFont)
+                .tracking(-0.4)
                 .foregroundStyle(Theme.textPrimary)
                 .textFieldStyle(.plain)
-                .lineLimit(1...3)
+                .lineLimit(1...2)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("Meeting title")
                 .onChange(of: meeting.title) { scheduleSave() }
 
-            metadataRow
+            HStack(spacing: 8) {
+                Text(dateString)
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                if let duration {
+                    Text("·")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                    Text(duration)
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Text("·")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                languageMenu(fresh: fresh, canRetranscribe: canRetranscribe)
+                if phase.isLive {
+                    Text("·")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                    HStack(spacing: 5) {
+                        Circle().fill(phase.color).frame(width: 5.5, height: 5.5)
+                        Text(phase.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(phase.color)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
 
-            if !isLiveStage {
-                MeetingPlaybackBar(playback: playback, meeting: freshMeeting)
-                tabBar
+            if !liveStage {
+                MeetingPlaybackBar(playback: playback, meeting: fresh)
+                    .padding(.top, 2)
+                tabBar(actionItemCount: actionItemCount)
             }
         }
         .padding(.horizontal, 28)
-        .padding(.top, 14)
-        .padding(.bottom, isLiveStage ? 14 : 0)
+        .padding(.top, 12)
+        .padding(.bottom, liveStage ? 14 : 0)
+        .background(Theme.canvasBg)
     }
 
-    private var metadataRow: some View {
-        let folderName = app.folders.first { $0.id == meeting.folderID }?.name
-        let chips = MeetingHeaderMeta.items(
-            createdAt: meeting.createdAt,
-            startedAt: freshMeeting.startedAt,
-            endedAt: freshMeeting.endedAt,
-            language: meeting.language,
-            folderName: folderName,
-            phase: app.pipelinePhase(for: freshMeeting),
-            hasAudio: freshMeeting.audioMicPath != nil || freshMeeting.audioSystemPath != nil)
-        return ViewThatFits(in: .horizontal) {
-            chipsRow(chips)
-            ScrollView(.horizontal, showsIndicators: false) {
-                chipsRow(chips)
+    private func headerIconButton(
+        _ icon: String,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 28, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverHighlight(cornerRadius: 6)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func languageMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
+        Menu {
+            ForEach(configuredLanguageChoices, id: \.self) { id in
+                languageMenuItem(id, current: fresh.language, fresh: fresh, canRetranscribe: canRetranscribe)
+            }
+            Divider()
+            Button {
+                selectLanguage("auto", fresh: fresh, canRetranscribe: canRetranscribe)
+            } label: {
+                if fresh.language == "auto" {
+                    Label("Auto-detect", systemImage: "checkmark")
+                } else {
+                    Text("Auto-detect")
+                }
+            }
+            Menu("More languages") {
+                ForEach(secondaryLanguageChoices, id: \.self) { id in
+                    languageMenuItem(
+                        id, current: fresh.language, fresh: fresh, canRetranscribe: canRetranscribe)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(InspectorFormat.languageLabel(forIdentifier: fresh.language))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.65)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(Theme.textSecondary)
+        .fixedSize()
+        .help("Change language or re-transcribe from saved audio")
+        .accessibilityLabel("Transcript language")
+    }
+
+    @ViewBuilder
+    private func languageMenuItem(
+        _ id: String,
+        current: String,
+        fresh: Meeting,
+        canRetranscribe: Bool
+    ) -> some View {
+        let label = InspectorFormat.languageLabel(forIdentifier: id)
+        Button {
+            selectLanguage(id, fresh: fresh, canRetranscribe: canRetranscribe)
+        } label: {
+            if current == id {
+                Label(label, systemImage: "checkmark")
+            } else {
+                Text(label)
             }
         }
-    }
-
-    private func chipsRow(_ chips: [MeetingHeaderMeta.Item]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Array(chips.enumerated()), id: \.offset) { _, item in
-                metaChip(item)
-            }
-        }
-    }
-
-    private func metaChip(_ item: MeetingHeaderMeta.Item) -> some View {
-        let phase = app.pipelinePhase(for: freshMeeting)
-        let isRecorded = item.text == "Recorded"
-        let isLive = phase.isLive && item.text == phase.label
-        let color: Color = {
-            if isRecorded { return Theme.statusDone }
-            if isLive { return phase.color }
-            return Theme.textSecondary
-        }()
-        return Label(item.text, systemImage: item.systemImage)
-            .font(.system(size: 11, weight: .medium))
-            .monospacedDigit()
-            .foregroundStyle(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                isRecorded || isLive ? color.opacity(0.14) : Theme.fillSubtle,
-                in: Capsule())
-            .lineLimit(1)
     }
 
     private var folderSection: some View {
@@ -365,12 +655,13 @@ struct MeetingDetailView: View {
         }
     }
 
-    private var actionsMenu: some View {
+    private func actionsMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
         Menu {
             folderSection
             templateSection
             Divider()
             Button("Export as Markdown…") {
+                flushPendingSave()
                 if let db = app.database {
                     MeetingExporter.exportViaSavePanel(
                         meeting: freshMeeting, database: db,
@@ -380,14 +671,31 @@ struct MeetingDetailView: View {
             .accessibilityLabel("Export as Markdown")
             Button("Copy transcript") {
                 if let db = app.database {
-                    MeetingExporter.copyTranscript(meeting: freshMeeting, database: db)
+                    MeetingExporter.copyTranscript(meeting: fresh, database: db)
                 }
             }
-            if freshMeeting.audioMicPath != nil || freshMeeting.audioSystemPath != nil {
+            if fresh.audioMicPath != nil || fresh.audioSystemPath != nil {
                 Button("Transcribe again…") { confirmTranscribeAgain = true }
-                    .disabled(!app.canTranscribeAgain(freshMeeting))
+                    .disabled(!canRetranscribe)
+                Menu("Re-transcribe in…") {
+                    ForEach(configuredLanguageChoices, id: \.self) { id in
+                        Button(InspectorFormat.languageLabel(forIdentifier: id)) {
+                            pendingRetranscribeLocale = id
+                        }
+                    }
+                    Divider()
+                    Button("Auto-detect") {
+                        pendingRetranscribeLocale = "auto"
+                    }
+                    ForEach(secondaryLanguageChoices, id: \.self) { id in
+                        Button(InspectorFormat.languageLabel(forIdentifier: id)) {
+                            pendingRetranscribeLocale = id
+                        }
+                    }
+                }
+                .disabled(!canRetranscribe)
             }
-            if let draft = freshMeeting.emailDraft, !draft.isEmpty {
+            if let draft = fresh.emailDraft, !draft.isEmpty {
                 Button("Copy email") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(draft, forType: .string)
@@ -400,32 +708,42 @@ struct MeetingDetailView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 28, height: 28)
+                .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 6)
         .fixedSize()
         .accessibilityLabel("Meeting actions")
     }
 
-    private var tabBar: some View {
+    private func tabBar(actionItemCount: Int) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 22) {
+            HStack(spacing: 20) {
                 ForEach(Tab.allCases, id: \.self) { item in
+                    let isSelected = tab == item
                     Button {
-                        tab = item
+                        selectTab(item)
                     } label: {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 6) {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 5) {
                                 Text(item.rawValue)
-                                    .font(.system(size: 13, weight: tab == item ? .semibold : .regular))
+                                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
                                     .foregroundStyle(
-                                        tab == item ? Theme.textPrimary : Theme.textSecondary)
+                                        isSelected ? Theme.textPrimary : Theme.textSecondary)
                                 if item == .enhanced, isEnhancing {
                                     Circle()
                                         .fill(Theme.statusProcessing)
+                                        .frame(width: 5, height: 5)
+                                } else if item == .enhanced,
+                                    app.enhancementError(for: meeting.id) != nil
+                                {
+                                    Circle()
+                                        .fill(Theme.statusFailed)
                                         .frame(width: 5, height: 5)
                                 }
                                 if item == .actionItems,
@@ -433,34 +751,36 @@ struct MeetingDetailView: View {
                                         actionItemCount)
                                 {
                                     Text(count)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(
-                                            tab == item ? Theme.accent : Theme.textTertiary)
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundStyle(Theme.textTertiary)
                                         .accessibilityLabel("Action Items, \(count)")
                                 }
                             }
-                            .padding(.bottom, 8)
-                            Rectangle()
-                                .fill(tab == item ? Theme.accent : .clear)
-                                .frame(height: 2)
+                            ZStack {
+                                Color.clear.frame(height: 1.5)
+                                if isSelected {
+                                    Rectangle()
+                                        .fill(Theme.accent)
+                                        .frame(height: 1.5)
+                                        .matchedGeometryEffect(id: "detail-tab", in: tabNamespace)
+                                }
+                            }
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.rawValue)
-                    .accessibilityAddTraits(tab == item ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, 4)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Live stage
 
-    /// Scroll anchor for Quick note: in the stacked layout the notes card
-    /// sits under the stage, so focusing the editor must also bring it onscreen.
     private var liveHasTranscript: Bool {
         guard let live = liveTranscription else { return false }
         let state = LiveStage.state(
@@ -501,8 +821,6 @@ struct MeetingDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .onChange(of: quickNoteScrolls) { _, _ in
-                    // Deliberately unanimated so Reduce Motion gets a step
-                    // change instead of a scroll.
                     scrollProxy.scrollTo(LiveNotesAnchor.cardID, anchor: .top)
                 }
             }
@@ -511,18 +829,17 @@ struct MeetingDetailView: View {
 
     private func focusQuickNote() {
         notesFocused = true
-        // Counter, not the focus flag: ⌘N while already focused must re-scroll.
         quickNoteScrolls += 1
     }
 
     private var liveNotesCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label("Meeting notes", systemImage: "square.and.pencil")
-                .font(Theme.fontCaption.weight(.semibold))
+            Text("Notes")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, Theme.spaceL)
-                .padding(.top, Theme.spaceL)
-                .padding(.bottom, 8)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
             notesTextEditor
                 .padding(.horizontal, Theme.spaceL)
                 .padding(.bottom, Theme.spaceL)
@@ -530,35 +847,61 @@ struct MeetingDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(LiveNotesAnchor.cardID)
-        .card(cornerRadius: Theme.radiusL)
+        .card(cornerRadius: Theme.radiusM)
     }
 
     // MARK: - Notes
 
     private var notesTextEditor: some View {
         TextEditor(text: $meeting.notesMarkdown)
-            .font(.system(size: 14))
-            .lineSpacing(3)
+            .font(.system(size: 14.5))
+            .lineSpacing(5)
             .foregroundStyle(Theme.textPrimary)
             .scrollContentBackground(.hidden)
             .focused($notesFocused)
             .onChange(of: meeting.notesMarkdown) { scheduleSave() }
             .overlay(alignment: .topLeading) {
                 if meeting.notesMarkdown.isEmpty {
-                    Text("Type your rough notes here — the AI will expand them after the meeting.")
-                        .font(.system(size: 14))
+                    Text("Write rough notes here — AI expands them after the meeting.")
+                        .font(.system(size: 14.5))
                         .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
                         .allowsHitTesting(false)
                 }
             }
     }
 
     private var notesEditor: some View {
-        notesTextEditor
-            .padding(.horizontal, 22)
-            .padding(.vertical, 14)
+        let words = meeting.notesMarkdown.split(whereSeparator: \.isWhitespace).count
+        return VStack(spacing: 0) {
+            notesTextEditor
+                .padding(.horizontal, 28)
+                .padding(.top, 24)
+                .padding(.bottom, 16)
+                .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+
+            HStack(spacing: 8) {
+                Text(words == 1 ? "1 word" : "\(words.formatted()) words")
+                    .monospacedDigit()
+                Spacer()
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(hasPendingSave ? Theme.statusLoading : Theme.statusDone)
+                        .frame(width: 5, height: 5)
+                    Text(hasPendingSave ? "Saving…" : "Saved")
+                }
+            }
+            .font(.system(size: 11.5))
+            .foregroundStyle(Theme.textTertiary)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 8)
+            .overlay(alignment: .top) {
+                Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+            }
+        }
+        .background(Theme.canvasBg)
     }
 
     // MARK: - Data
@@ -570,35 +913,11 @@ struct MeetingDetailView: View {
         return coordinator
     }
 
-    private var isPostStopProcessing: Bool {
-        guard !isLiveStage else { return false }
-        switch app.pipelinePhase(for: freshMeeting) {
-        case .finishing, .transcribing, .enhancing: return true
-        default: return false
-        }
-    }
-
-    /// Reload segments when the live coordinator detaches (stop) and again
-    /// when the pipeline finishes — the local copy can lag both writes.
-    private var taskKey: String {
-        "\(liveTranscription != nil)-\(freshStatus.rawValue)"
-    }
-
-    private var freshStatus: MeetingStatus {
-        app.meetings.first { $0.id == meeting.id }?.status ?? meeting.status
-    }
-
-    private var audioPathsKey: String {
-        let fresh = freshMeeting
-        return "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")"
-    }
-
-    private func reloadPlayback() {
+    private func reloadPlayback(for fresh: Meeting) {
         guard !isLiveStage else {
             playback.stopAndRelease()
             return
         }
-        let fresh = freshMeeting
         playback.load(micPath: fresh.audioMicPath, systemPath: fresh.audioSystemPath)
     }
 
@@ -612,25 +931,35 @@ struct MeetingDetailView: View {
         }
     }
 
+    private func commitEdits(snapshot: Meeting, snapshotBaseline: Meeting) {
+        hasPendingSave = false
+        guard let current = app.meetings.first(where: { $0.id == snapshot.id }) else {
+            return
+        }
+        let merged = Meeting.mergingEditorEdits(
+            snapshot, baseline: snapshotBaseline, into: current)
+        if merged != current {
+            app.update(merged)
+        }
+    }
+
+    private func flushPendingSave() {
+        guard saveTask != nil else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        commitEdits(snapshot: meeting, snapshotBaseline: baseline)
+    }
+
     private func scheduleSave() {
         saveTask?.cancel()
+        hasPendingSave = true
         let snapshot = meeting
         let snapshotBaseline = baseline
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            // The editor snapshot can be older than pipeline writes (stop →
-            // status/endedAt/audio paths; enhance → summary/notes), so merge
-            // the edited fields onto the freshest copy instead of saving the
-            // snapshot whole.
-            guard let current = app.meetings.first(where: { $0.id == snapshot.id }) else {
-                return
-            }
-            let merged = Meeting.mergingEditorEdits(
-                snapshot, baseline: snapshotBaseline, into: current)
-            if merged != current {
-                app.update(merged)
-            }
+            saveTask = nil
+            commitEdits(snapshot: snapshot, snapshotBaseline: snapshotBaseline)
         }
     }
 }

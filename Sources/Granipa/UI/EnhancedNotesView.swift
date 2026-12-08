@@ -1,9 +1,5 @@
 import SwiftUI
 
-/// One meeting's enhanced-notes markdown as renderable blocks: a bounded
-/// prefix parses synchronously so tab entry paints immediately, the full
-/// document parses off the main actor, and the result is cached for the
-/// source it came from (a re-enhance invalidates it).
 @MainActor
 @Observable
 final class EnhancedNotesDocument {
@@ -11,9 +7,6 @@ final class EnhancedNotesDocument {
 
     private(set) var blocks: [MarkdownBlock] = []
     private(set) var isComplete = false
-    /// The source `blocks` currently render. Until `.task` runs `update`,
-    /// this differs from the meeting's notes and the view shows preparation
-    /// instead of flashing the previous source's blocks.
     private(set) var source = ""
     private var inFlight = false
     private var generation = 0
@@ -26,8 +19,6 @@ final class EnhancedNotesDocument {
         isComplete = false
         let prefix = MarkdownParser.parse(newSource, maxBlocks: Self.previewBlockLimit).blocks
         blocks = prefix
-        // Fewer blocks than the limit means the prefix reached the end of
-        // the document; there is nothing left to parse in the background.
         guard prefix.count >= Self.previewBlockLimit else {
             isComplete = true
             inFlight = false
@@ -48,9 +39,11 @@ final class EnhancedNotesDocument {
 
 struct EnhancedNotesView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.openAISettings) private var openAISettings
     let meetingID: String
     let document: EnhancedNotesDocument
     let isProcessing: Bool
+    var onBeforeEnhance: (() -> Void)? = nil
 
     @State private var emailExpanded = false
 
@@ -65,63 +58,63 @@ struct EnhancedNotesView: View {
     var body: some View {
         Group {
             if isEnhancing {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     ProgressView()
                     Text("Writing notes with \(providerName())…")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
-                    Text("Your rough notes and the transcript are being turned into the final report.")
-                        .font(.system(size: 12))
+                    Text("Turning rough notes and transcript into structured notes.")
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.textTertiary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let meeting, let notes = meeting.enhancedNotesMarkdown {
+            } else if let meeting,
+                let notes = meeting.enhancedNotesMarkdown,
+                notes.contains(where: { !$0.isWhitespace })
+            {
                 content(for: meeting, notes: notes)
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 28))
-                        .foregroundStyle(Theme.textTertiary)
-                    Text("No enhanced notes yet")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                    if let error = app.enhancementError(for: meetingID) {
-                        Text(error)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.statusFailed)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 420)
-                    } else {
-                        Text("Enhancement runs automatically when a recording ends.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.textTertiary)
+                let error = app.enhancementError(for: meetingID)
+                VStack(spacing: 14) {
+                    EmptyStateView(
+                        icon: error != nil ? "exclamationmark.triangle" : "doc.text",
+                        title: error != nil ? "Couldn't generate AI notes" : "No AI notes yet",
+                        message: error ?? "Notes are generated automatically when a recording stops.")
+                    HStack(spacing: 8) {
+                        enhanceButton(title: error != nil ? "Retry" : "Enhance now", primary: true)
+                        if error != nil, let openAISettings {
+                            Button("Open AI Settings") { openAISettings() }
+                                .font(.system(size: 13, weight: .medium))
+                                .granipaSecondaryControl()
+                        }
                     }
-                    enhanceButton(title: "Enhance now")
-                        .padding(.top, 6)
+                    .padding(.top, 2)
                 }
+                .padding(.horizontal, 28)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .background(Theme.canvasBg)
     }
 
     // MARK: - Document
 
     private func content(for meeting: Meeting, notes: String) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 20) {
                 if let summary = meeting.summary, !summary.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Label("Summary", systemImage: "sparkles")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Summary")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
                         MarkdownText(markdown: summary)
                             .font(.system(size: 14))
-                            .lineSpacing(6)
-                            .foregroundStyle(Theme.textSecondary)
+                            .lineSpacing(5.5)
+                            .foregroundStyle(Theme.textPrimary.opacity(0.9))
                     }
-                    .padding(20)
+                    .padding(18)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .card(cornerRadius: Theme.radiusL)
+                    .card(cornerRadius: Theme.radiusM)
                 }
 
                 if document.source == notes {
@@ -141,7 +134,7 @@ struct EnhancedNotesView: View {
                 let items = ActionItem.decodeList(from: meeting.actionItemsJSON)
                 if !items.isEmpty {
                     sectionHeader("Action items")
-                    VStack(alignment: .leading, spacing: 7) {
+                    VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                             ActionItemRow(item: item) {
                                 app.toggleActionItem(meetingID: meeting.id, index: index)
@@ -153,11 +146,11 @@ struct EnhancedNotesView: View {
                 if let draft = meeting.emailDraft, !draft.isEmpty {
                     sectionHeader("Follow-up email")
                     DisclosureGroup(isExpanded: $emailExpanded) {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 12) {
                             MarkdownText(markdown: draft)
                                 .font(.system(size: 13.5))
-                                .lineSpacing(3)
-                                .foregroundStyle(Theme.textPrimary)
+                                .lineSpacing(4.5)
+                                .foregroundStyle(Theme.textPrimary.opacity(0.9))
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(draft, forType: .string)
@@ -166,53 +159,77 @@ struct EnhancedNotesView: View {
                                 Label("Copy email", systemImage: "doc.on.doc")
                                     .font(.system(size: 12, weight: .medium))
                             }
-                            .buttonStyle(.bordered)
-                            .tint(.white)
+                            .granipaSecondaryControl()
                         }
                         .padding(.top, 10)
                     } label: {
                         Text(emailExpanded ? "Hide draft" : "Show draft")
-                            .font(.system(size: 13))
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .tint(Theme.textTertiary)
+                    .padding(14)
+                    .card(cornerRadius: Theme.radiusM)
                 }
 
-                HStack {
-                    enhanceButton(title: "Re-enhance")
+                HStack(spacing: 10) {
+                    enhanceButton(title: "Re-enhance", primary: false)
+                    if let error = app.enhancementError(for: meetingID) {
+                        Text(error)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.statusFailed)
+                            .lineLimit(2)
+                        if let openAISettings {
+                            Button("AI Settings") { openAISettings() }
+                                .font(.system(size: 12, weight: .medium))
+                                .granipaSecondaryControl()
+                        }
+                    }
                     Spacer()
                 }
-                .padding(.top, 10)
+                .padding(.top, 8)
             }
             .padding(.horizontal, 28)
-            .padding(.vertical, 22)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 24)
+            .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .task(id: notes) { document.update(source: notes) }
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(Theme.sectionFont)
-            .foregroundStyle(Theme.textPrimary)
-            .padding(.top, 6)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(Theme.sectionFont)
+                .foregroundStyle(Theme.textPrimary)
+            Rectangle()
+                .fill(Theme.borderSubtle)
+                .frame(height: 1)
+        }
+        .padding(.top, 8)
     }
 
-    private func enhanceButton(title: String) -> some View {
+    @ViewBuilder
+    private func enhanceButton(title: String, primary: Bool) -> some View {
         let blocked = OverviewPresentation.enhanceDisabledReason(
             isEnhancing: isEnhancing,
             isProcessing: isProcessing,
             isRecordingThisMeeting: app.recorder.meetingID == meetingID)
-        return Button {
+        let button = Button {
+            onBeforeEnhance?()
             Task { await app.enhanceNow(meetingID: meetingID) }
         } label: {
-            Label(title, systemImage: "wand.and.stars")
-                .font(.system(size: 13, weight: .medium))
+            Text(title)
+                .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Theme.accent)
         .disabled(blocked != nil)
         .help(blocked ?? "Write the summary and notes from the transcript and your notes")
+
+        if primary {
+            button.granipaPrimaryControl()
+        } else {
+            button.granipaSecondaryControl()
+        }
     }
 
     private func providerName() -> String {
@@ -231,17 +248,17 @@ struct ActionItemRow: View {
         Button(action: toggle) {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(systemName: isDone ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14))
+                    .font(.system(size: 13.5))
                     .foregroundStyle(isDone ? Theme.accent : Theme.textTertiary)
                 Text(item.text)
-                    .font(.system(size: 14))
+                    .font(.system(size: 13.5))
                     .strikethrough(isDone)
                     .foregroundStyle(isDone ? Theme.textTertiary : Theme.textPrimary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 if let owner = item.owner, !owner.isEmpty {
                     Text(owner)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12))
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }
@@ -258,13 +275,7 @@ struct MarkdownText: View {
     let markdown: String
 
     var body: some View {
-        if let attributed = try? AttributedString(
-            markdown: markdown,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        {
-            Text(attributed).textSelection(.enabled)
-        } else {
-            Text(markdown).textSelection(.enabled)
-        }
+        InlineMarkdownCache.text(for: markdown)
+            .textSelection(.enabled)
     }
 }

@@ -24,17 +24,22 @@ struct LevelMeter: View {
     let level: Float
 
     var body: some View {
-        HStack(spacing: 4) {
+        let clamped: CGFloat = level.isFinite ? CGFloat(max(0, min(level * 300, 60))) : 0
+        HStack(spacing: 6) {
             Text(label)
-                .font(.caption2)
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.fillSubtle)
                 Capsule()
-                    .fill(Theme.statusDone)
-                    .frame(width: CGFloat(min(level * 300, 60)))
+                    .fill(
+                        LinearGradient(
+                            colors: [Theme.statusDone, Theme.statusDone.opacity(0.85)],
+                            startPoint: .leading,
+                            endPoint: .trailing))
+                    .frame(width: clamped)
             }
-            .frame(width: 60, height: 6)
+            .frame(width: 60, height: 5.5)
         }
     }
 }

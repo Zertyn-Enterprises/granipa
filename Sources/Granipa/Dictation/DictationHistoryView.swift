@@ -151,12 +151,13 @@ struct DictationHistoryListState: Equatable {
 
 struct DictationHistoryView: View {
     @Environment(AppState.self) private var app
-    var onClose: (() -> Void)?
+    var onClose: ((@escaping @MainActor @Sendable () -> Void) -> Void)?
 
     @State private var period: DictationPeriod = .all
     @State private var search = ""
     @State private var appFilter: String?
     @State private var model = DictationLibraryModel()
+    @State private var cachedGroups: [(day: Date, entries: [DictationEntry])] = []
     @State private var loadMoreFailed = false
     @State private var loadingMore = false
     @State private var loadTask: Task<Void, Never>?
@@ -170,10 +171,6 @@ struct DictationHistoryView: View {
 
     private var trimmedSearch: String {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var groups: [(day: Date, entries: [DictationEntry])] {
-        DictationLibraryFormat.dayGroups(from: model.entries)
     }
 
     var body: some View {
@@ -194,34 +191,45 @@ struct DictationHistoryView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         DictationDestinationHeader(dictation: app.dictation)
-                        filterRow
                         statsSection
+                        filterRow
                         listContent
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.top, 24)
-                    .padding(.bottom, 32)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 32)
+                    .padding(.top, 28)
+                    .padding(.bottom, 44)
+                    .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .background(Theme.canvasBg)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(onClose == nil ? AnyShapeStyle(Theme.bg) : AnyShapeStyle(.ultraThinMaterial))
+        .background {
+            if isPanel {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Theme.canvasBg.opacity(0.80)
+                }
+            } else {
+                Theme.canvasBg
+            }
+        }
         .clipShape(
             RoundedRectangle(
-                cornerRadius: onClose == nil ? 0 : Theme.radiusOverlay, style: .continuous)
+                cornerRadius: isPanel ? Theme.radiusOverlay : 0, style: .continuous)
         )
         .overlay {
-            if onClose != nil {
+            if isPanel {
                 RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
-                    .stroke(Theme.strokeStrong, lineWidth: 1)
+                    .stroke(Theme.overlayStroke, lineWidth: 1)
             }
         }
         .preferredColorScheme(.dark)
         .background(primaryKeyShortcut)
         .onAppear {
-            reload()
-            searchFocused = onClose != nil
+            reload(preserveExpandedPage: false)
+            searchFocused = isPanel
             let front = NSWorkspace.shared.frontmostApplication
             targetApp =
                 front?.bundleIdentifier == Bundle.main.bundleIdentifier
@@ -233,20 +241,20 @@ struct DictationHistoryView: View {
             loadTask?.cancel()
             searchDebounce?.cancel()
         }
-        .onExitCommand { onClose?() }
-        .onChange(of: period) { reload() }
-        .onChange(of: appFilter) { reload() }
+        .onExitCommand { onClose?({}) }
+        .onChange(of: period) { reload(preserveExpandedPage: false) }
+        .onChange(of: appFilter) { reload(preserveExpandedPage: false) }
         // A commit persists (recordDictation writes before the observation
         // ticks), so a mounted list picks the new row up without a manual reload.
         .onChange(of: app.dictation.phase) { _, phase in
-            if phase == .done { reload() }
+            if phase == .done { reload(preserveExpandedPage: true) }
         }
         .onChange(of: search) {
             searchDebounce?.cancel()
             searchDebounce = Task {
                 try? await Task.sleep(for: .milliseconds(140))
                 guard !Task.isCancelled else { return }
-                reload()
+                reload(preserveExpandedPage: false)
             }
         }
     }
@@ -289,7 +297,8 @@ struct DictationHistoryView: View {
 
     @ViewBuilder
     private var listContent: some View {
-        switch listState.content {
+        let state = listState
+        switch state.content {
         case .fullScreenError:
             errorState
                 .frame(maxWidth: .infinity)
@@ -300,30 +309,45 @@ struct DictationHistoryView: View {
                 .padding(.top, 50)
         case .empty(let search, let sourceApp):
             VStack(spacing: 16) {
-                refreshBanner
+                refreshBanner(state.banner)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 emptyState(search: search, sourceApp: sourceApp)
             }
             .padding(.top, 44)
         case .rows:
-            LazyVStack(alignment: .leading, spacing: 12) {
-                refreshBanner
-                ForEach(groups, id: \.day) { group in
-                    Text(Theme.dayHeader(group.day))
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.top, 4)
-                    ForEach(group.entries) { entry in
-                        DictationEntryCard(
-                            entry: entry,
-                            tapCopies: onClose == nil,
-                            onCopy: { copy(entry) },
-                            onPaste: { paste(entry) },
-                            onDelete: { delete(entry) })
+            LazyVStack(alignment: .leading, spacing: 0) {
+                refreshBanner(state.banner)
+                    .padding(.bottom, state.banner == .none ? 0 : 10)
+                ForEach(cachedGroups, id: \.day) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        DaySectionHeader(
+                            title: Theme.dayHeader(group.day),
+                            count: group.entries.count)
+                        VStack(spacing: 0) {
+                            ForEach(Array(group.entries.enumerated()), id: \.element.id) {
+                                index, entry in
+                                DictationEntryCard(
+                                    entry: entry,
+                                    tapCopies: !isPanel,
+                                    onCopy: { copy(entry) },
+                                    onPaste: { paste(entry) },
+                                    onDelete: { delete(entry) })
+                                if index < group.entries.count - 1 {
+                                    Rectangle()
+                                        .fill(Theme.borderSubtle)
+                                        .frame(height: 1)
+                                        .padding(.horizontal, 16)
+                                }
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+                        .card(cornerRadius: Theme.radiusM)
                     }
+                    .padding(.top, group.day == cachedGroups.first?.day ? 0 : 22)
                 }
                 if model.total > model.entries.count {
                     loadMoreFooter
+                        .padding(.top, 18)
                 }
             }
         }
@@ -332,8 +356,8 @@ struct DictationHistoryView: View {
     /// Truthful in-flight states for a list that already shows rows: the
     /// rows on screen are the last applied query's, never a mix.
     @ViewBuilder
-    private var refreshBanner: some View {
-        switch listState.banner {
+    private func refreshBanner(_ banner: DictationHistoryListState.Banner) -> some View {
+        switch banner {
         case .none:
             EmptyView()
         case .updating:
@@ -378,17 +402,33 @@ struct DictationHistoryView: View {
         .accessibilityLabel("Loading history")
     }
 
-    /// Period, search and source filters sit above the metrics, matching the
-    /// reference layout. The controls and their bindings are unchanged.
     private var filterRow: some View {
         HStack(spacing: 8) {
-            Picker("Period", selection: $period) {
+            Menu {
                 ForEach(DictationPeriod.allCases) { item in
-                    Text(item.title).tag(item)
+                    Button {
+                        period = item
+                    } label: {
+                        if period == item {
+                            Label(item.title, systemImage: "checkmark")
+                        } else {
+                            Text(item.title)
+                        }
+                    }
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(period.title)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .opacity(0.6)
+                }
+                .toolbarControl(active: period != .all)
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(Theme.textPrimary)
             .fixedSize()
             .accessibilityLabel("Period")
 
@@ -397,33 +437,23 @@ struct DictationHistoryView: View {
             appFilterMenu
 
             if isPanel {
-                Button("Done") { onClose?() }
+                Button("Done") { onClose?({}) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.textSecondary)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .accessibilityLabel("Close history")
-            } else {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 10.5))
-                    Text("Saved on device")
-                        .font(.system(size: 11))
-                }
-                .foregroundStyle(Theme.textTertiary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("History is saved on device")
             }
         }
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.textTertiary)
             TextField("Search dictations", text: $search)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
+                .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textPrimary)
                 .focused($searchFocused)
                 .accessibilityLabel("Search dictations")
@@ -432,22 +462,25 @@ struct DictationHistoryView: View {
                     search = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
                 .accessibilityLabel("Clear search")
+            } else if !searchFocused {
+                KeycapBadge(label: "⌘F")
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .frame(minHeight: Theme.controlHeight)
         .background(
-            Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+            Theme.surfaceInput,
+            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+                .stroke(searchFocused ? Theme.borderFocus : Theme.border, lineWidth: 1))
     }
 
     private var appFilterMenu: some View {
@@ -461,25 +494,18 @@ struct DictationHistoryView: View {
             .pickerStyle(.inline)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 11.5))
                 Text(appFilter ?? "All apps")
                     .lineLimit(1)
                     .frame(maxWidth: 140, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.6)
             }
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(appFilter == nil ? Theme.textSecondary : Theme.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                    .stroke(Theme.border, lineWidth: 1))
+            .toolbarControl(active: appFilter != nil)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .tint(Theme.textPrimary)
         .fixedSize()
         .disabled(model.sourceApps.isEmpty)
         .help("Filter by app")
@@ -487,25 +513,23 @@ struct DictationHistoryView: View {
     }
 
     private var loadMoreFooter: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             if loadMoreFailed {
                 Text("Couldn't load more")
-                    .font(Theme.fontSmall)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(Theme.textTertiary)
                 Button("Retry") {
                     loadMore()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
-                .controlSize(.regular)
+                .font(.system(size: 12, weight: .medium))
+                .granipaSecondaryControl()
                 .accessibilityLabel("Retry loading more history")
             } else {
                 Text(
                     "Showing \(model.entries.count.formatted()) of \(model.total.formatted())"
                 )
-                .font(Theme.fontSmall)
+                .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
-                .monospacedDigit()
                 .accessibilityHidden(true)
                 Button {
                     loadMore()
@@ -513,23 +537,19 @@ struct DictationHistoryView: View {
                     HStack(spacing: 6) {
                         if loadingMore {
                             ProgressView()
-                                .controlSize(.small)
+                                .controlSize(.mini)
                         }
                         Text(loadingMore ? "Loading…" : "Load more")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 20)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
-                .controlSize(.regular)
+                .granipaSecondaryControl()
                 .disabled(loadingMore)
                 .accessibilityLabel(
                     "Load more, showing \(model.entries.count) of \(model.total)")
             }
         }
-        .padding(.top, 6)
+        .frame(maxWidth: .infinity)
     }
 
     /// Copy for an applied-empty verdict, keyed to the query that produced
@@ -600,11 +620,12 @@ struct DictationHistoryView: View {
         }.value
     }
 
-    private func reload() {
+    private func reload(preserveExpandedPage: Bool = true) {
         loadTask?.cancel()
+        loadingMore = false
         let query = DictationLibraryQuery(
             search: trimmedSearch, period: period, sourceApp: appFilter)
-        let keeping = max(Self.pageSize, model.entries.count)
+        let keeping = preserveExpandedPage ? max(Self.pageSize, model.entries.count) : Self.pageSize
         model.begin(query)
         guard let database = app.database else {
             model.fail(query: query)
@@ -636,21 +657,26 @@ struct DictationHistoryView: View {
         loadTask?.cancel()
         model.abandonInFlight()
         loadingMore = true
-        loadTask = Task {
-            defer { loadingMore = false }
+        let pageTask = Task {
             let snapshot = await Self.fetch(
                 search: query.search, since: query.since, sourceApp: query.sourceApp,
                 limit: Self.pageSize,
                 before: (createdAt: oldest.createdAt, id: oldest.id),
                 database: app.database)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                loadingMore = false
+                return
+            }
+            loadingMore = false
             if let snapshot {
                 loadMoreFailed = false
                 model.appendPage(snapshot)
+                cachedGroups = DictationLibraryFormat.dayGroups(from: model.entries)
             } else if app.database != nil {
                 loadMoreFailed = true
             }
         }
+        loadTask = pageTask
     }
 
     private func apply(_ snapshot: DictationLibrarySnapshot?, query: DictationLibraryQuery) {
@@ -659,6 +685,7 @@ struct DictationHistoryView: View {
             return
         }
         model.succeed(snapshot, query: query)
+        cachedGroups = DictationLibraryFormat.dayGroups(from: model.entries)
         loadMoreFailed = false
         if let filter = appFilter, !model.sourceApps.contains(filter) {
             appFilter = nil
@@ -674,14 +701,12 @@ struct DictationHistoryView: View {
     private func paste(_ entry: DictationEntry) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(entry.text, forType: .string)
-        guard onClose != nil else {
+        guard let onClose else {
             ToastController.shared.show("Copied")
             return
         }
-        onClose?()
         let appName = targetApp
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(140))
+        onClose {
             if PasteService.pasteToFrontmostApp() {
                 ToastController.shared.show(appName.map { "Pasted to \($0)" } ?? "Pasted")
             } else {
@@ -695,6 +720,7 @@ struct DictationHistoryView: View {
             (try? database.deleteDictationEntry(id: entry.id)) != nil
         else { return }
         model.removeEntry(id: entry.id)
-        reload()
+        cachedGroups = DictationLibraryFormat.dayGroups(from: model.entries)
+        reload(preserveExpandedPage: true)
     }
 }

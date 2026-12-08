@@ -47,3 +47,51 @@ struct TranscriptPendingStart: Equatable {
     let seconds: Double
     let play: Bool
 }
+
+struct TranscriptDisplayRow: Identifiable, Equatable, Sendable {
+    let segment: TranscriptSegment
+    /// True when the immediately preceding visible segment shares the same
+    /// speaker and channel within the turn-grouping gap.
+    let isContinuation: Bool
+
+    var id: String { segment.id }
+}
+
+/// Visually merges consecutive lines from the same speaker so dialogue reads
+/// cleanly without repeating the speaker header on every short utterance.
+enum TranscriptGrouping {
+    static let defaultMaxGapSeconds: Double = 45
+
+    static func group(
+        _ segments: [TranscriptSegment],
+        maxGapSeconds: Double = defaultMaxGapSeconds
+    ) -> [TranscriptDisplayRow] {
+        var result: [TranscriptDisplayRow] = []
+        result.reserveCapacity(segments.count)
+        var previous: TranscriptSegment?
+        for segment in segments {
+            let continuation: Bool
+            if let prev = previous,
+                prev.speaker == segment.speaker,
+                prev.channel == segment.channel
+            {
+                let gap = segment.startSeconds - prev.endSeconds
+                continuation = gap.isFinite && gap <= maxGapSeconds && gap >= -5
+            } else {
+                continuation = false
+            }
+            result.append(TranscriptDisplayRow(segment: segment, isContinuation: continuation))
+            previous = segment
+        }
+        return result
+    }
+}
+
+/// Request from global search or Ask to jump straight to a specific transcript
+/// segment or timestamp inside `MeetingDetailView`.
+struct TranscriptJump: Equatable, Sendable {
+    let meetingID: String
+    let segmentID: String?
+    let seconds: Double?
+    let highlightQuery: String?
+}

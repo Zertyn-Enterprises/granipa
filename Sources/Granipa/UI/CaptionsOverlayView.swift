@@ -35,14 +35,17 @@ struct CaptionsOverlayView: View {
                 }
             }
         }
-        .padding(.horizontal, Theme.spaceL)
-        .padding(.vertical, Theme.spaceM)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
         .frame(width: 640, alignment: .leading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
+        .background(Theme.card.opacity(0.62), in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
                 .stroke(Theme.accent.opacity(0.35), lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+        .shadow(color: .black.opacity(0.34), radius: 18, y: 8)
+        .padding(.horizontal, 24)
+        .padding(.top, 8)
         // The panel is a fixed transparent bounding box; the card keeps its
         // content size, pinned to the top (the anchoring relayoutNow used to do).
         .frame(maxHeight: .infinity, alignment: .top)

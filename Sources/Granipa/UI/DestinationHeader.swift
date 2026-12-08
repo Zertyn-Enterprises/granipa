@@ -8,10 +8,11 @@ struct DestinationChrome<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 16) {
                 Text(title)
                     .font(Theme.titleFont)
+                    .tracking(-0.6)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -57,10 +58,10 @@ struct DestinationHeader: View {
         } label: {
             if labeled {
                 Label("Quick note", systemImage: "plus")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
             } else {
                 Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
             }
         }
         .granipaSecondaryControl()
@@ -77,10 +78,10 @@ struct DestinationHeader: View {
                     app.recorder.isBusy ? "Recording…" : "Record",
                     systemImage: "record.circle"
                 )
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
             } else {
                 Image(systemName: "record.circle")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
             }
         }
         .granipaPrimaryControl()

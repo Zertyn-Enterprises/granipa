@@ -20,132 +20,263 @@ struct DictationSettings: View {
     }
 
     var body: some View {
-        ScrollView {
-        Form {
-            Section("Shortcut") {
-                Picker("Hold to dictate", selection: $shortcut) {
-                    Text("Right Option (⌥)").tag("rightOption")
-                    Text("Right Command (⌘)").tag("rightCommand")
-                    Text("Option + Space").tag("optionSpace")
-                }
-                .onChange(of: shortcut) { applyShortcut(); app.registerDictationHotkey() }
-                Text("Hold to talk, release to paste. A quick tap toggles; press again to stop. Esc cancels the dictation in progress, held or toggled. Right Option and Right Command need Accessibility (same grant as auto-paste) so they work in other apps. Option+Space uses a Carbon hotkey and does not.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Every dictation is saved locally. Open history from the sidebar, the menu bar, or the shortcut in Settings → Shortcuts — stats (WPM, words, apps, time saved) live at the top.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Language") {
-                Picker("Dictation language", selection: $dictationLocale) {
-                    Text("Auto (last meeting / this Mac)").tag("auto")
-                    ForEach(probeIDs, id: \.self) { id in
-                        Text(LanguageDetection.displayName(id)).tag(id)
+        SettingsScrollBody {
+            SettingsGroup(
+                "Activation",
+                footer: "Hold to talk and release to paste, or quick-tap to toggle. Press Esc to cancel. Right ⌥ and Right ⌘ require Accessibility permission."
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Hold to dictate")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 155), spacing: 8)],
+                        spacing: 8
+                    ) {
+                        shortcutOption(id: "rightOption", title: "Right Option", key: "⌥")
+                        shortcutOption(id: "rightCommand", title: "Right Command", key: "⌘")
+                        shortcutOption(id: "optionSpace", title: "Option + Space", key: "⌥ Space")
                     }
                 }
-                Text("Meetings still probe languages. Dictation uses one model so it stays fast.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Engine") {
-                Picker("Transcription engine", selection: $engine) {
-                    Text("On-device (Apple)").tag("local")
-                    Text("Muse Voice Transcribe").tag("muse")
-                }
-                Text(
-                    engine == "local"
-                        ? "Your voice stays on this Mac. This is the default for dictation."
-                        : "Sends YOUR microphone to Meta. For meetings, prefer Settings → General → Them (computer audio only)."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            if engine == "muse" || meetingSystemEngine == "muse" {
-                Section("Muse") {
-                    SecureField("Meta API key", text: $drafts.museKey)
-                    Button("Save key") {
-                        drafts.keySaved = KeychainStore.set(
-                            drafts.museKey, account: KeychainStore.museAPIKeyAccount)
-                    }
-                    if drafts.keySaved == false {
-                        Text("Could not save the key in Keychain.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    } else if drafts.keySaved == true {
-                        Text("Saved in Keychain.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("Audio is sent with zero-data-retention requested. $0.18/hour.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Vocabulary hints (comma-separated)", text: $keywords)
-                    Text("Names, products, jargon Muse should prefer. Used by dictation and meetings.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                .padding(16)
+                .onChange(of: shortcut) {
+                    applyShortcut()
+                    app.registerDictationHotkey()
                 }
             }
-            Toggle("Paste into the front app", isOn: $autoPaste)
+
+            SettingsGroup("Recognition") {
+                SettingsRow(
+                    title: "Language",
+                    subtitle: "Uses a single model so dictation starts immediately."
+                ) {
+                    Menu {
+                        Button("Auto (last meeting / Mac)") { dictationLocale = "auto" }
+                        if !probeIDs.isEmpty {
+                            Divider()
+                            ForEach(probeIDs, id: \.self) { id in
+                                Button(LanguageDetection.displayName(id)) {
+                                    dictationLocale = id
+                                }
+                            }
+                        }
+                    } label: {
+                        SettingsMenuLabel(
+                            title: dictationLocale == "auto"
+                                ? "Auto" : LanguageDetection.displayName(dictationLocale))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .tint(Theme.textPrimary)
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "Engine",
+                    subtitle: engine == "local"
+                        ? "Voice stays on this Mac."
+                        : "Sends your microphone audio to Meta."
+                ) {
+                    Menu {
+                        Button("On-device (Apple)") { engine = "local" }
+                        Button("Muse Voice Transcribe") { engine = "muse" }
+                    } label: {
+                        SettingsMenuLabel(
+                            title: engine == "muse" ? "Muse cloud" : "On-device (Apple)")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .tint(Theme.textPrimary)
+                }
+
+                if engine == "muse" || meetingSystemEngine == "muse" {
+                    SettingsDivider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        keyFieldRow(
+                            title: "Meta API key",
+                            placeholder: "Paste key",
+                            text: $drafts.museKey,
+                            saved: drafts.keySaved
+                        ) {
+                            drafts.keySaved = KeychainStore.set(
+                                drafts.museKey, account: KeychainStore.museAPIKeyAccount)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Vocabulary hints")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textSecondary)
+                            SettingsInputContainer {
+                                TextField("Names, products, jargon (comma-separated)", text: $keywords)
+                            }
+                        }
+                        Text("Zero-data-retention requested · $0.18/hour.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(16)
+                }
+            }
+
+            SettingsGroup("Output") {
+                SettingsToggleRow(
+                    title: "Paste into front app",
+                    subtitle: "Requires Accessibility. When off, text is copied to your clipboard.",
+                    isOn: $autoPaste)
                 .onChange(of: autoPaste) {
                     if autoPaste, !PasteService.isTrusted {
                         PasteService.requestTrust()
                     }
                 }
-            Text("Needs Accessibility permission. If it's off, dictation still copies the text.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Section("Instant rewrite") {
-                Picker("After dictation", selection: $rewrite) {
-                    Text("Off — paste what I said").tag("off")
-                    Text("SpaceXAI (Grok)").tag("spacexai")
-                    Text("Custom (Mac Mini / VPS)").tag("custom")
+            }
+
+            SettingsGroup(
+                "Instant rewrite",
+                footer: "Only the transcribed text is sent to the rewrite endpoint — never your microphone audio."
+            ) {
+                SettingsRow(
+                    title: "After dictation",
+                    subtitle: "Cleans punctuation and obvious speech errors before pasting."
+                ) {
+                    Menu {
+                        Button("Off") { rewrite = "off" }
+                        Button("SpaceXAI (Grok)") { rewrite = "spacexai" }
+                        Button("Custom (OpenAI-compatible)") { rewrite = "custom" }
+                    } label: {
+                        SettingsMenuLabel(title: rewriteLabel)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .tint(Theme.textPrimary)
                 }
-                Text("Cleans punctuation and obvious ASR mistakes, then pastes. Your mic audio never goes to the rewrite API — only the text.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
                 if rewrite == "spacexai" {
-                    SecureField("SpaceXAI API key", text: $drafts.spaceXAIKey)
-                    Button("Save SpaceXAI key") {
-                        drafts.spaceXAIKeySaved = KeychainStore.set(
-                            drafts.spaceXAIKey, account: KeychainStore.spaceXAIKeyAccount)
+                    SettingsDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        keyFieldRow(
+                            title: "SpaceXAI API key",
+                            placeholder: "xai-…",
+                            text: $drafts.spaceXAIKey,
+                            saved: drafts.spaceXAIKeySaved
+                        ) {
+                            drafts.spaceXAIKeySaved = KeychainStore.set(
+                                drafts.spaceXAIKey, account: KeychainStore.spaceXAIKeyAccount)
+                        }
+                        Text("Uses grok-4.6 at api.x.ai (console.x.ai).")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
                     }
-                    if drafts.spaceXAIKeySaved == false {
-                        Text("Could not save the key in Keychain.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                    Text("Uses grok-4.6 at api.x.ai. Get a key at console.x.ai.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .padding(16)
                 }
+
                 if rewrite == "custom" {
-                    TextField("Base URL", text: $rewriteURL)
-                    TextField("Model", text: $rewriteModel)
-                    SecureField("API key (optional)", text: $drafts.customKey)
-                    Button("Save endpoint key") {
-                        drafts.customKeySaved = KeychainStore.set(
-                            drafts.customKey, account: KeychainStore.rewriteCustomKeyAccount)
+                    SettingsDivider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Base URL")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textSecondary)
+                            SettingsInputContainer {
+                                TextField("http://192.168.x.x:11434/v1", text: $rewriteURL)
+                                    .monospaced()
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Model")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textSecondary)
+                            SettingsInputContainer {
+                                TextField("Model identifier", text: $rewriteModel)
+                                    .monospaced()
+                            }
+                        }
+                        keyFieldRow(
+                            title: "API key (optional)",
+                            placeholder: "Bearer token",
+                            text: $drafts.customKey,
+                            saved: drafts.customKeySaved
+                        ) {
+                            drafts.customKeySaved = KeychainStore.set(
+                                drafts.customKey, account: KeychainStore.rewriteCustomKeyAccount)
+                        }
                     }
-                    if drafts.customKeySaved == false {
-                        Text("Could not save the key in Keychain.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    } else if drafts.customKeySaved == true {
-                        Text("Saved in Keychain.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("OpenAI-compatible /v1/chat/completions. Example: Ollama or llama.cpp on your Mac Mini (http://192.168.x.x:11434/v1), or a VPS.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .padding(16)
                 }
             }
         }
-        .formStyle(.grouped)
-        }
         .onAppear {
             drafts.loadOnce { KeychainStore.get(account: $0) }
-            applyShortcut()
+        }
+    }
+
+    private var rewriteLabel: String {
+        switch rewrite {
+        case "spacexai": "SpaceXAI (Grok)"
+        case "custom": "Custom endpoint"
+        default: "Off"
+        }
+    }
+
+    private func shortcutOption(id: String, title: String, key: String) -> some View {
+        let active = shortcut == id
+        return Button {
+            shortcut = id
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: active ? .medium : .regular))
+                    .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(key)
+                    .font(.system(size: 11, weight: .medium).monospaced())
+                    .foregroundStyle(active ? Theme.textPrimary : Theme.textTertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                active ? Color.white.opacity(0.09) : Theme.surfaceInput,
+                in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .stroke(active ? Theme.borderFocus : Theme.borderSubtle, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func keyFieldRow(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        saved: Bool?,
+        onSave: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                if saved == true {
+                    Text("Saved in Keychain")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.statusDone)
+                } else if saved == false {
+                    Text("Couldn't save in Keychain")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.statusFailed)
+                }
+            }
+            HStack(spacing: 8) {
+                SettingsInputContainer {
+                    SecureField(placeholder, text: text)
+                }
+                Button("Save", action: onSave)
+                    .font(.system(size: 12, weight: .medium))
+                    .granipaSecondaryControl()
+            }
         }
     }
 
