@@ -583,4 +583,242 @@ import Testing
             MeetingLibrary.shown(in: [withTasks, withoutTasks], filter: .tasks, folderID: nil)
                 .map(\.id) == [withTasks.id])
     }
+
+    // MARK: - Streaming Ask, Voiceprints (v11), Pre-Meeting Brief, Exports, Audio Storage
+
+    @Test func incrementalUTF8DecoderPreservesSplitMultiByteCharacters() {
+        let sample = "Reunión Grañipa — café 🚀 listo"
+        let bytes = Array(sample.utf8)
+        var decoder = IncrementalUTF8Decoder()
+        var reconstructed = ""
+        for byte in bytes {
+            reconstructed += decoder.append(Data([byte]))
+        }
+        reconstructed += decoder.finish()
+        #expect(reconstructed == sample)
+    }
+
+    @Test func llmRunnerStreamsChunksAndDecoderParsesClaudeAndGeminiNDJSON() async throws {
+        let chunks = Mutex<[String]>([])
+        let output = try await LLMRunner.run(
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "printf 'hola '; printf 'Grañipa'"],
+            stdin: nil,
+            timeout: 10
+        ) { chunk in
+            chunks.withLock { $0.append(chunk) }
+        }
+        #expect(output.stdout == "hola Grañipa")
+        #expect(chunks.withLock { $0.joined() } == "hola Grañipa")
+
+        var claude = LLMStreamDecoder(format: .ndjson)
+        let d1 = claude.push("{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"Hi \"}}}\n")
+        let d2 = claude.push("{\"type\":\"stream_event\",\"event\":{\"delta\":{\"text\":\"there\"}}}")
+        let d3 = claude.finish()
+        #expect(d1 == "Hi ")
+        #expect(d2 == "")
+        #expect(d3 == "there")
+        #expect(claude.finalText(rawStdout: "") == "Hi there")
+
+        var gemini = LLMStreamDecoder(format: .ndjson)
+        let g1 = gemini.push("{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"Done\",\"delta\":true}\n")
+        #expect(g1 == "Done")
+        #expect(gemini.finalText(rawStdout: "") == "Done")
+
+        let claudeSpec = try #require(LLMProviders.spec(id: "claude"))
+        let fastStream = claudeSpec.resolvedArguments(streaming: true, fast: true)
+        #expect(fastStream.format == .ndjson)
+        #expect(fastStream.args.contains("--no-session-persistence"))
+        #expect(fastStream.args.contains("--strict-mcp-config"))
+        #expect(fastStream.args.contains("--effort"))
+        #expect(LLMService.looksLikeUnsupportedFlag("error: unknown option '--strict-mcp-config'"))
+    }
+
+    @Test func askServiceSelectsRelevantWindowsAndLinkifiesCitations() {
+        var segs: [TranscriptSegment] = []
+        for i in 0..<80 {
+            let text = i == 52
+                ? "We finalized the Kubernetes pricing tier for Spain."
+                : "General filler conversation turn number \(i) with routine status updates."
+            segs.append(
+                TranscriptSegment(
+                    id: "s\(i)", meetingID: "m", channel: .system, speaker: "Brian",
+                    text: text, startSeconds: Double(i * 10), endSeconds: Double(i * 10 + 8),
+                    isFinal: true))
+        }
+        let excerpt = MeetingAskService.selectRelevantTranscript(
+            segments: segs, question: "What was decided about Kubernetes pricing?", limit: 900)
+        #expect(excerpt.contains("Kubernetes pricing"))
+        #expect(excerpt.count <= 900)
+
+        let linked = CitationParser.linkifyTimestamps(in: "See [2:15] for details.", maxDuration: 500)
+        #expect(linked == "See [2:15](granipa-cite://t/135) for details.")
+        let libLinked = CitationParser.linkifyLibraryCitations(
+            in: "Compare [#1 1:05] and [#2].", meetingCount: 2)
+        #expect(libLinked == "Compare [#1 1:05](granipa-cite://m/1/65) and [#2](granipa-cite://m/2/0).")
+    }
+
+    @Test func voiceprintMathAndV11DatabaseRoundTrip() throws {
+        let vA: [Float] = [1, 0, 0, 0]
+        let vB: [Float] = [0, 1, 0, 0]
+        let vANear: [Float] = [0.95, 0.31, 0, 0]
+
+        #expect(VoiceprintMath.decode(VoiceprintMath.encode(vA)) == vA)
+        #expect(VoiceprintMath.cosineSimilarity(vA, vANear) > 0.9)
+        #expect(VoiceprintMath.cosineSimilarity(vA, vB) < 0.01)
+        #expect(!VoiceprintMath.isEnrollableName("Speaker 1"))
+        #expect(!VoiceprintMath.isEnrollableName("Me"))
+        #expect(VoiceprintMath.isEnrollableName("María"))
+
+        let db = try AppDatabase(writer: try DatabaseQueue())
+        let m = Meeting.new(title: "Sync", language: "es-ES")
+        try db.save(m)
+        try db.saveSegments([
+            TranscriptSegment(
+                id: "s1", meetingID: m.id, channel: .system, speaker: "Speaker 1",
+                text: "Hola", startSeconds: 1, endSeconds: 3, isFinal: true)
+        ])
+        try db.saveMeetingSpeakerEmbeddings(meetingID: m.id, embeddings: ["Speaker 1": vA])
+
+        let remembered = try db.renameSpeakerAndEnrollVoiceprint(
+            meetingID: m.id, from: "Speaker 1", to: "María")
+        #expect(remembered)
+
+        let prints = try db.fetchVoiceprints()
+        #expect(prints.count == 1)
+        #expect(prints[0].name == "María")
+        #expect(prints[0].sampleCount == 1)
+
+        // Greedy 1-to-1 match assigns only the closer speaker to María.
+        let matched = VoiceprintMath.match(
+            meetingEmbeddings: ["Speaker 1": vANear, "Speaker 2": vB],
+            known: prints)
+        #expect(matched == ["Speaker 1": "María"])
+
+        // Re-enrolling case-insensitively merges embedding and bumps sampleCount.
+        try db.enrollVoiceprint(name: "maría", vector: vANear)
+        let updated = try db.fetchVoiceprints()
+        #expect(updated.count == 1)
+        #expect(updated[0].sampleCount == 2)
+
+        try db.deleteVoiceprint(id: updated[0].id)
+        #expect(try db.fetchVoiceprints().isEmpty)
+    }
+
+    @Test func preMeetingBriefMatchesRecurringTitleAndSkipsEmptyOrFuture() {
+        let now = Date.now
+        let upcoming = CalendarMeeting(
+            id: "ev1", title: "Weekly: Paveto Distribution Sync #12",
+            start: now.addingTimeInterval(900), end: now.addingTimeInterval(2700), joinURL: nil)
+
+        var older = Meeting.new(title: "Paveto Distribution", language: "en-US")
+        older.createdAt = now.addingTimeInterval(-14 * 86_400)
+        older.summary = "Old summary"
+
+        var recent = Meeting.new(title: "Paveto Distribution Sync (Nov 25)", language: "en-US")
+        recent.createdAt = now.addingTimeInterval(-7 * 86_400)
+        recent.summary = "Shipped Spain pilot."
+        recent.actionItemsJSON = ActionItem.encodeList([
+            ActionItem(text: "Verify Mac setup", owner: "Brian", done: false),
+            ActionItem(text: "Already done", owner: nil, done: true),
+        ])
+
+        var emptyFuture = Meeting.new(title: "Paveto Distribution Sync", language: "en-US")
+        emptyFuture.createdAt = now.addingTimeInterval(3600)
+
+        let brief = PreMeetingBrief.match(for: upcoming, in: [older, recent, emptyFuture])
+        #expect(brief?.meeting.id == recent.id)
+        #expect(brief?.preview == "Shipped Spain pilot.")
+        #expect(brief?.openTasks.map(\.item.text) == ["Verify Mac setup"])
+    }
+
+    @Test func meetingExporterFormatsSRTVTTSlackNotionAndMixesAudio() async throws {
+        var meeting = Meeting.new(title: "Pilot Review", language: "en-US")
+        meeting.summary = "Approved phase one."
+        meeting.actionItemsJSON = ActionItem.encodeList([
+            ActionItem(text: "Send contract", owner: "Ana", done: false)
+        ])
+        let segs = [
+            TranscriptSegment(
+                id: "1", meetingID: meeting.id, channel: .mic, speaker: "Me",
+                text: "Hello team", startSeconds: 1.25, endSeconds: 3.5, isFinal: true)
+        ]
+
+        let srt = MeetingExporter.srt(segments: segs)
+        #expect(srt.contains("00:00:01,250 --> 00:00:03,500"))
+        #expect(srt.contains("Me: Hello team"))
+
+        let vtt = MeetingExporter.vtt(segments: segs)
+        #expect(vtt.hasPrefix("WEBVTT\n"))
+        #expect(vtt.contains("00:00:01.250 --> 00:00:03.500"))
+        #expect(vtt.contains("<v Me>Hello team"))
+
+        let slack = MeetingExporter.slack(meeting: meeting, folder: nil)
+        #expect(slack.contains("*Pilot Review*"))
+        #expect(slack.contains("☐ Send contract — _Ana_"))
+
+        let notion = MeetingExporter.notion(meeting: meeting, segments: segs, folder: nil)
+        #expect(notion.contains("> **Speakers:** Me"))
+        #expect(notion.contains("- [ ] Send contract (`Ana`)"))
+
+        // Verify two-channel AVFoundation mix produces a non-empty .m4a file.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("granipa-mix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let micURL = dir.appendingPathComponent("mic.m4a")
+        let sysURL = dir.appendingPathComponent("system.m4a")
+        let outURL = dir.appendingPathComponent("mixed.m4a")
+        let fmt = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 4_800)!
+        buf.frameLength = 4_800
+        for url in [micURL, sysURL] {
+            let w = ChannelFileWriter(url: url, bitRate: 64_000, maxChannels: 1)
+            w.write(buf, startSeconds: 0)
+            w.close()
+        }
+        try await MeetingExporter.exportMixedAudio(
+            micPath: micURL.path, systemPath: sysURL.path, to: outURL)
+        let attrs = try FileManager.default.attributesOfItem(atPath: outURL.path)
+        #expect((attrs[.size] as? Int64 ?? 0) > 0)
+    }
+
+    @Test func audioStorageInspectsAndPurgesOnlyOldReadyRecordings() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("granipa-storage-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date.now
+        var oldReady = Meeting.new(title: "Old", language: "en-US")
+        oldReady.createdAt = now.addingTimeInterval(-60 * 86_400)
+        oldReady.audioMicPath = root.appendingPathComponent("\(oldReady.id)/mic.m4a").path
+
+        var freshReady = Meeting.new(title: "Fresh", language: "en-US")
+        freshReady.createdAt = now.addingTimeInterval(-5 * 86_400)
+        freshReady.audioMicPath = root.appendingPathComponent("\(freshReady.id)/mic.m4a").path
+
+        for m in [oldReady, freshReady] {
+            let dir = root.appendingPathComponent(m.id, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data(repeating: 7, count: 4096).write(to: dir.appendingPathComponent("mic.m4a"))
+        }
+
+        let before = AudioStorage.inspect(rootDirectory: root)
+        #expect(before.meetingCount == 2)
+        #expect(before.fileCount == 2)
+        #expect(before.totalBytes >= 8192)
+
+        let outcome = AudioStorage.purge(
+            olderThanDays: 30,
+            meetings: [oldReady, freshReady],
+            activeMeetingID: nil,
+            now: now,
+            audioDirectoryForMeeting: { root.appendingPathComponent($0, isDirectory: true) })
+        #expect(outcome.purgedIDs == [oldReady.id])
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(oldReady.id).path))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(freshReady.id).path))
+    }
 }

@@ -30,36 +30,51 @@ Xcode project. Product state: `CONTEXT.md`.
   custom OpenAI-compatible URL. Muse on dictation is opt-in.
 - Meetings: mic channel always Apple; system channel can be Apple or Muse
   (computer audio only). Muse diarization skips FluidAudio for that meeting.
-- `Diarization/` — `SpeakerMapping` + `DiarizationService` via FluidAudio 0.15.2
-  (`.maskSimilarity(threshold: 0.95)`, speaker ID normalization `"S1"` → `"1"`).
+- `Diarization/` — `SpeakerMapping`, `VoiceprintStore` (`vDSP` cosine-similarity
+  voiceprint matching, conservative `0.72` threshold, greedy 1-to-1 assignment,
+  running-mean re-enrollment on manual rename or LLM naming), and
+  `DiarizationService` via FluidAudio 0.15.2 (`.maskSimilarity(threshold: 0.95)`,
+  reusing `DiarizationResult.speakerDatabase`, speaker ID normalization `"S1"` → `"1"`).
   Offline, post-meeting, system channel only.
 - `LLM/` — subprocess adapters for claude/codex/gemini/grok CLIs (subscription
-  auth, `--prompt-file` for grok, stdin for others, cached `checkHealth` probe).
+  auth, `--prompt-file` for grok, stdin for others, cached `checkHealth` probe,
+  verified low-latency fast/streaming flags with automatic fallback to base args,
+  incremental UTF-8 chunk streaming via `LLMRunner` + `LLMStreamDecoder`).
   `Glossary` stores personal vocabulary terms shared by ASR and prompts.
   `EnhancementService` builds one strict-JSON prompt
   (title/summary/enhanced_notes/action_items/email_draft). `MeetingAskService`
-  powers single-meeting and cross-meeting Q&A with clickable `[MM:SS]` / `[#1 MM:SS]`
-  citations (`CitationParser`).
+  powers single-meeting and cross-meeting streaming Q&A (`Fast`/`Full` modes,
+  keyword/FTS5 relevance selection, inline clickable `granipa-cite://` links and
+  `[MM:SS]` / `[#1 MM:SS]` chips via `CitationParser`).
+- `Export/` — `MeetingExporter` (Markdown, `.srt`, `.vtt`, Slack `mrkdwn`,
+  Notion callout Markdown, single-channel APFS copy or two-channel
+  `AVMutableComposition` `.m4a` mix, and shared `copyToPasteboard(_:toast:)`).
 - `API/` — hand-rolled HTTP server on NWListener (localhost + bearer token),
   `APIRouter` is pure and unit-tested; HMAC-signed webhooks with a persisted
   retry queue.
-- `Calendar/`, `Detection/` — EventKit upcoming meetings; CoreAudio process list
-  polling to detect meeting apps using the mic.
-- `Storage/AppDatabase.swift` — GRDB `DatabasePool` (WAL), append-only
-  migrations (`v1..v10`: `v9-perf-indexes`, `v10-fts5-search` with `meeting_fts`,
-  `segment_fts`, triggers, and `searchMeetingHits` for jump-to-line search).
+- `Calendar/`, `Detection/` — EventKit upcoming meetings + `PreMeetingBrief`
+  recurring-series matching for `HeroEventCard`; CoreAudio process list polling
+  to detect meeting apps using the mic.
+- `Storage/` — `AppDatabase.swift` (GRDB `DatabasePool` WAL, append-only
+  migrations `v1..v11`: `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints`
+  for `speakerVoiceprint` and `meetingSpeakerEmbedding`) and `AudioStorage.swift`
+  (disk usage inspection + selective `.m4a` purge preserving transcripts/notes).
 - `AppState.swift` — MainActor orchestrator: recording, meeting list, search/Ask
   transcript jumps (`TranscriptJump`), AI CLI auth status, sequential batch
   enhancement, and thin entry points forwarding to `MeetingProcessor.swift`,
   which runs one job at a time: transcript (with live `%` progress) -> diarize
   -> enhance -> ready + webhooks.
-- `UI/` — minimal matte monochrome shell (`Theme`): `MainWindow`, `HomeView`
-  (`All` / `Notes` / `Recordings` / `Tasks` filters + cross-meeting `Ask` sheet +
+- `UI/` — minimal matte monochrome shell (`Theme` + shared `Components.swift`:
+  `ThinProgressBar`, `InlineNoticeBanner`, `IconActionButton`, `DropdownMenuChip`,
+  `SearchFieldBar`, `StatefulCopyButton`, `ThinkingShimmer`, `UnderlinedTabStrip`,
+  `HoverTimestampSwap`, `PulsingDot`, `FloatingPanelController`, `StatusOverlayHost`,
+  `TaskSupport`): `MainWindow`, `HomeView` (`All` / `Notes` / `Recordings` / `Tasks`
+  filters + expandable pre-meeting briefs + streaming cross-meeting `Ask` sheet +
   pending-enhance bar), Dictation library, `MeetingDetailView` (`Overview`,
-  `AI Notes`, `Transcript` with grouped speaker turns & 1-click rename,
-  `Action Items`, `Ask`, `Notes`, plus language picker & mismatch recovery),
-  responsive custom in-app `SettingsView`. Sidebar destinations remain `Home`
-  and `Dictation` only.
+  `AI Notes`, `Transcript` with grouped speaker turns & 1-click rename + voiceprint
+  enrollment, `Action Items`, streaming `Ask`, `Notes`, export menus, language picker
+  & mismatch recovery), responsive custom in-app `SettingsView`. Sidebar destinations
+  remain `Home` and `Dictation` only.
 - `System/` — hotkeys/macro key, Sparkle, permission health, window manager.
   (The legacy `Battery` / `GranipaBatteryHelper` module has been removed;
   macOS 26 includes native charge limiting.)
@@ -73,5 +88,5 @@ Xcode project. Product state: `CONTEXT.md`.
 - Migrations are append-only; never reorder.
 - TCC pitfalls: ad-hoc signing resets audio grants per rebuild; `UNUserNotificationCenter`
   crashes outside a real .app bundle (guarded in `NotificationManager.isAvailable`).
-- macOS 26 menu `.tint` bleed: apply `.toolbarControl()` / explicit `.tint(Theme.textPrimary)`
+- macOS 26 menu `.tint` bleed: apply `.neutralBorderlessMenu()` / `.toolbarControl()`
   on borderless menus so controls remain neutral.
