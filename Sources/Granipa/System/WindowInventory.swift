@@ -11,6 +11,8 @@ enum WindowInventory {
         for info in list {
             let layer = info[kCGWindowLayer as String] as? Int ?? 0
             guard layer == 0 else { continue }
+            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1
+            guard alpha > 0.01 else { continue }
             guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat] else {
                 continue
             }

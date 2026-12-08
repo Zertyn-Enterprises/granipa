@@ -29,24 +29,31 @@ enum EnhancementService {
         segments
             .sorted { $0.startSeconds < $1.startSeconds }
             .map { segment in
-                let total = Int(segment.startSeconds)
+                let raw = segment.startSeconds
+                let total = raw.isFinite ? max(0, Int(raw)) : 0
                 let stamp = String(format: "%d:%02d", total / 60, total % 60)
                 return "[\(stamp)] \(segment.speaker): \(segment.text)"
             }
             .joined(separator: "\n")
     }
 
-    static func buildPrompt(template: MeetingTemplate?, notes: String, transcript: String) -> String {
+    static func buildPrompt(
+        template: MeetingTemplate?,
+        notes: String,
+        transcript: String,
+        vocabulary: [String] = []
+    ) -> String {
         let templateSection = template.map {
             "\n## Report structure for this meeting type (follow it exactly)\n\($0.prompt)\n"
         } ?? ""
+        let vocabularySection = Glossary.promptSection(terms: vocabulary)
         let notesSection = notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "(none)" : notes
         return """
             You are an elite chief-of-staff who writes meeting reports that people forward \
             to their boss unedited. Below is a meeting transcript with speaker labels and \
             timestamps, plus the rough notes the user typed live during the meeting.
-            \(templateSection)
+            \(templateSection)\(vocabularySection)
             Non-negotiable quality rules:
             - Be specific. Keep every number, amount, date, deadline, name and metric exactly \
             as said. Never replace specifics with vague summaries.
@@ -99,24 +106,67 @@ enum EnhancementService {
     }
 
     static func parse(_ raw: String) throws -> EnhancementResult {
-        guard
-            let start = raw.firstIndex(of: "{"),
+        let decoder = JSONDecoder()
+        var lastError: Error = EnhancementError.noJSONObject
+        for candidate in candidateJSONObjects(in: raw) {
+            if let result = try? decoder.decode(EnhancementResult.self, from: Data(candidate.utf8)) {
+                return result
+            }
+            // Models routinely emit raw newlines/tabs inside the multi-line markdown of
+            // `enhanced_notes`; strict JSON forbids unescaped control characters, so escape
+            // them and retry before giving up.
+            do {
+                return try decoder.decode(
+                    EnhancementResult.self,
+                    from: Data(escapingRawControlCharacters(in: candidate).utf8))
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func candidateJSONObjects(in raw: String) -> [String] {
+        var candidates: [String] = []
+        if let start = raw.firstIndex(of: "{"),
             let end = raw.lastIndex(of: "}"),
             start < end
-        else {
-            throw EnhancementError.noJSONObject
+        {
+            candidates.append(String(raw[start...end]))
         }
-        let json = String(raw[start...end])
-        let decoder = JSONDecoder()
-        if let result = try? decoder.decode(EnhancementResult.self, from: Data(json.utf8)) {
-            return result
+        // Scan balanced top-level `{ ... }` spans in case surrounding model
+        // commentary contains stray braces outside the JSON payload.
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var objectStart: String.Index?
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            let ch = raw[index]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" && inString {
+                escaped = true
+            } else if ch == "\"" {
+                inString.toggle()
+            } else if !inString {
+                if ch == "{" {
+                    if depth == 0 { objectStart = index }
+                    depth += 1
+                } else if ch == "}", depth > 0 {
+                    depth -= 1
+                    if depth == 0, let start = objectStart {
+                        let span = String(raw[start...index])
+                        if candidates.first != span {
+                            candidates.append(span)
+                        }
+                        objectStart = nil
+                    }
+                }
+            }
+            index = raw.index(after: index)
         }
-        // Models routinely emit raw newlines/tabs inside the multi-line markdown of
-        // `enhanced_notes`; strict JSON forbids unescaped control characters, so escape
-        // them and retry before giving up.
-        return try decoder.decode(
-            EnhancementResult.self,
-            from: Data(escapingRawControlCharacters(in: json).utf8))
+        return candidates
     }
 
     /// Best-effort readable text when `parse` fails: the raw model reply, with a

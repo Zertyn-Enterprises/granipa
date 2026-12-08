@@ -19,6 +19,20 @@ enum AppPaths {
         return dir
     }
 
+    /// Returns the audio directory path without creating it on disk.
+    static func audioDirectoryURL(meetingID: String) throws -> URL {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: false
+        )
+        return support
+            .appendingPathComponent("Granipa", isDirectory: true)
+            .appendingPathComponent("audio", isDirectory: true)
+            .appendingPathComponent(meetingID, isDirectory: true)
+    }
+
     static func audioDirectory(meetingID: String) throws -> URL {
         let dir = try supportDirectory()
             .appendingPathComponent("audio", isDirectory: true)

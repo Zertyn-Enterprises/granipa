@@ -33,7 +33,11 @@ final class WindowManager {
         }
 
         guard let screen = visibleFrameAX(forWindowFrame: current) else { return }
-        let occupied = WindowInventory.occupiedFrames(on: screen, ignoring: current)
+        // Only left/right half tiling consults neighboring windows.
+        let occupied =
+            (action == .leftHalf || action == .rightHalf)
+            ? WindowInventory.occupiedFrames(on: screen, ignoring: current)
+            : []
         guard let target = WindowLayout.frame(
             for: action, screen: screen, current: current, occupied: occupied)
         else { return }
@@ -66,12 +70,16 @@ final class WindowManager {
                 window, kAXPositionAttribute as CFString, &positionRef) == .success,
             AXUIElementCopyAttributeValue(
                 window, kAXSizeAttribute as CFString, &sizeRef) == .success,
-            let positionRef, let sizeRef
+            let positionRef, let sizeRef,
+            CFGetTypeID(positionRef) == AXValueGetTypeID(),
+            CFGetTypeID(sizeRef) == AXValueGetTypeID()
         else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        AXValueGetValue(positionRef as! AXValue, .cgPoint, &point)
-        AXValueGetValue(sizeRef as! AXValue, .cgSize, &size)
+        guard
+            AXValueGetValue(positionRef as! AXValue, .cgPoint, &point),
+            AXValueGetValue(sizeRef as! AXValue, .cgSize, &size)
+        else { return nil }
         return CGRect(origin: point, size: size)
     }
 

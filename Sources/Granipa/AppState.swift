@@ -11,11 +11,13 @@ final class AppState {
     let recorder = RecordingEngine()
     let calendar = CalendarService()
     let detector = MeetingDetector()
-    private let apiServer = APIServer()
-    private var webhookLoop: Task<Void, Never>?
-    private var clipboardMonitor: ClipboardMonitor?
-    private var autoStopTask: Task<Void, Never>?
+    @ObservationIgnored private let apiServer = APIServer()
+    @ObservationIgnored private var apiRestartTask: Task<Void, Never>?
+    @ObservationIgnored private var webhookLoop: Task<Void, Never>?
+    @ObservationIgnored private var clipboardMonitor: ClipboardMonitor?
+    @ObservationIgnored private var autoStopTask: Task<Void, Never>?
     @ObservationIgnored private var recordingStartTask: Task<Void, Never>?
+    @ObservationIgnored private var newlyCreatedRecordingID: String?
     private(set) var transcription: TranscriptionCoordinator?
     private(set) var processor: MeetingProcessor?
     let dictation = DictationController.shared
@@ -29,14 +31,117 @@ final class AppState {
     var sidebarDestination: SidebarDestination = .home
     var homeLibraryFilter: HomeLibraryFilter = .all
     var loadError: String?
+    /// One-shot target consumed by `MeetingDetailView` when opening a search hit or Ask citation.
+    var pendingTranscriptJump: TranscriptJump?
+    /// Non-nil when the selected AI CLI is missing or reported as signed out.
+    private(set) var aiProviderIssue: String?
+    /// True once the user explicitly dismissed the current provider notice this session.
+    var dismissedProviderIssue = false
+    /// Active sequential batch enhancement progress (`(completed, total)`), nil when idle.
+    private(set) var batchEnhanceProgress: (current: Int, total: Int)?
+    @ObservationIgnored private var batchEnhanceTask: Task<Void, Never>?
+    @ObservationIgnored private var healthCheckTask: Task<Void, Never>?
+    /// Bumped whenever a meeting's speaker is renamed so observers (like the
+    /// right-hand inspector) reload fresh speaker totals.
+    private(set) var speakerRenameRevision = 0
     /// Why the local REST API is not listening, or nil when it is (or is disabled).
     private(set) var apiServerError: String?
+
+    func noteSpeakerRenamed() {
+        speakerRenameRevision &+= 1
+    }
+
+    func openMeeting(_ id: String, jumpingTo jump: TranscriptJump? = nil) {
+        pendingTranscriptJump = jump
+        sidebarDestination = .home
+        selectedMeetingID = id
+    }
+
+    func consumeTranscriptJump(for meetingID: String) -> TranscriptJump? {
+        guard let jump = pendingTranscriptJump, jump.meetingID == meetingID else { return nil }
+        pendingTranscriptJump = nil
+        return jump
+    }
 
     var processingMeetingID: String? { processor?.processingMeetingID }
     var enhancingMeetingIDs: Set<String> { processor?.enhancingMeetingIDs ?? [] }
 
     func processingStage(for meetingID: String) -> MeetingProcessor.Stage? {
         processingMeetingID == meetingID ? processor?.stage : nil
+    }
+
+    func processingProgress(for meetingID: String) -> Double? {
+        processingMeetingID == meetingID ? processor?.stageProgress : nil
+    }
+
+    func setAIProviderIssue(_ issue: String?) {
+        if aiProviderIssue != issue {
+            aiProviderIssue = issue
+            if issue != nil {
+                dismissedProviderIssue = false
+            }
+        }
+    }
+
+    func refreshAIProviderHealth(force: Bool = false) {
+        healthCheckTask?.cancel()
+        let providerID = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+        healthCheckTask = Task { [weak self] in
+            let status = await Task.detached(priority: .utility) {
+                await LLMProviders.checkHealth(providerID: providerID, useCache: !force)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            let current = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+            guard current == providerID else { return }
+            switch status {
+            case .healthy:
+                self.setAIProviderIssue(nil)
+            case .missing, .signedOut:
+                self.setAIProviderIssue(status.issueMessage)
+            case .unknown:
+                if force { self.setAIProviderIssue(nil) }
+            }
+        }
+    }
+
+    func enhancePendingMeetings(_ meetingIDs: [String]) {
+        guard batchEnhanceTask == nil, !meetingIDs.isEmpty else { return }
+        let ids = meetingIDs
+        batchEnhanceProgress = (current: 0, total: ids.count)
+        batchEnhanceTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.batchEnhanceProgress = nil
+                self.batchEnhanceTask = nil
+            }
+            var succeeded = 0
+            for (index, id) in ids.enumerated() {
+                guard !Task.isCancelled else { break }
+                self.batchEnhanceProgress = (current: index + 1, total: ids.count)
+                let outcome = await self.enhance(meetingID: id)
+                switch outcome {
+                case .ran:
+                    succeeded += 1
+                case .failed(let message):
+                    if MeetingProcessor.looksLikeAuthFailure(message) {
+                        // Stop early instead of failing every remaining meeting with the same auth error.
+                        return
+                    }
+                case .nothingToEnhance, .alreadyRunning, nil:
+                    break
+                }
+            }
+            if succeeded > 0 {
+                let label = succeeded == 1 ? "Enhanced 1 meeting" : "Enhanced \(succeeded) meetings"
+                ToastController.shared.show(label)
+            }
+        }
+    }
+
+    func cancelBatchEnhance() {
+        batchEnhanceTask?.cancel()
+        batchEnhanceTask = nil
+        batchEnhanceProgress = nil
     }
 
     func enhancementError(for meetingID: String) -> String? {
@@ -89,9 +194,10 @@ final class AppState {
         var interrupted: [String] = []
         for index in meetings.indices {
             let meeting = meetings[index]
+            let hasAudio = meeting.status == .processing ? recordedAudio(of: meeting) != nil : false
             switch MeetingReprocessing.launchAction(
                 status: meeting.status,
-                hasAudio: recordedAudio(of: meeting) != nil,
+                hasAudio: hasAudio,
                 attemptUnfinished: unfinished.contains(meeting.id))
             {
             case .keep:
@@ -104,10 +210,10 @@ final class AppState {
             }
         }
         guard !interrupted.isEmpty else { return }
-        Task { [weak self] in
+        Task.detached(priority: .utility) { [weak self] in
             for id in interrupted {
                 MeetingReprocessing.recordAttempt(meetingID: id, unfinished: true)
-                await self?.reprocessFromAudio(meetingID: id)
+                await self?.reprocessFromAudioAndWait(meetingID: id)
                 MeetingReprocessing.recordAttempt(meetingID: id, unfinished: false)
             }
         }
@@ -143,7 +249,9 @@ final class AppState {
             host: .init(
                 update: { [weak self] in self?.update($0) },
                 folder: { [weak self] in self?.folder(for: $0) },
-                reportError: { [weak self] in self?.loadError = $0 }))
+                reportError: { [weak self] in self?.loadError = $0 },
+                onWebhookEnqueued: { [weak self] in self?.scheduleWebhookLoop() },
+                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) }))
     }
 
     private func setupProductivity() {
@@ -160,8 +268,8 @@ final class AppState {
             self?.recordDictation(text: text, duration: duration, sourceApp: appName)
         }
         registerDictationHotkey()
-        BatteryService.shared.start()
         ShortcutHub.shared.rebind()
+        refreshAIProviderHealth()
     }
 
     func setClipboardCaptureEnabled(_ enabled: Bool) {
@@ -173,11 +281,10 @@ final class AppState {
     }
 
     func registerDictationHotkey() {
-        let keyCode = UInt32(
-            UserDefaults.standard.object(forKey: "dictationKeyCode") as? Int
-                ?? Int(kVK_RightOption))
-        let modifiers = UInt32(
-            UserDefaults.standard.object(forKey: "dictationModifiers") as? Int ?? 0)
+        let rawKeyCode = UserDefaults.standard.object(forKey: "dictationKeyCode") as? Int
+        let keyCode = rawKeyCode.flatMap(UInt32.init(exactly:)) ?? UInt32(kVK_RightOption)
+        let rawModifiers = UserDefaults.standard.object(forKey: "dictationModifiers") as? Int
+        let modifiers = rawModifiers.flatMap(UInt32.init(exactly:)) ?? 0
         HotkeyManager.shared.register(
             id: 3,
             keyCode: keyCode,
@@ -198,37 +305,63 @@ final class AppState {
         else { return }
         let entry = DictationEntry.new(
             text: text, durationSeconds: duration, sourceApp: sourceApp)
-        try? db.insertDictationEntry(entry)
-        try? db.pruneDictationEntries()
+        try? db.insertAndPruneDictationEntry(entry)
     }
 
     private func purgeOldAudio() {
         let days = UserDefaults.standard.integer(forKey: "audioRetentionDays")
         guard days > 0, let db = database else { return }
         let cutoff = Date.now.addingTimeInterval(-Double(days) * 86_400)
-        for index in meetings.indices {
-            var meeting = meetings[index]
-            guard meeting.status == .ready,
-                (meeting.endedAt ?? meeting.createdAt) < cutoff,
-                meeting.audioMicPath != nil || meeting.audioSystemPath != nil,
-                recorder.meetingID != meeting.id
-            else { continue }
-            if let dir = try? AppPaths.audioDirectory(meetingID: meeting.id) {
-                try? FileManager.default.removeItem(at: dir)
+        let activeID = recorder.meetingID
+        let candidates = meetings.filter { meeting in
+            meeting.status == .ready
+                && (meeting.endedAt ?? meeting.createdAt) < cutoff
+                && (meeting.audioMicPath != nil || meeting.audioSystemPath != nil)
+                && activeID != meeting.id
+        }
+        guard !candidates.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            var purgedIDs: [String] = []
+            for meeting in candidates {
+                guard let dir = try? AppPaths.audioDirectoryURL(meetingID: meeting.id) else {
+                    continue
+                }
+                if FileManager.default.fileExists(atPath: dir.path) {
+                    do {
+                        try FileManager.default.removeItem(at: dir)
+                    } catch {
+                        // Keep DB pointers when removal fails so files are never orphaned.
+                        continue
+                    }
+                }
+                purgedIDs.append(meeting.id)
             }
-            meeting.audioMicPath = nil
-            meeting.audioSystemPath = nil
-            meetings[index] = meeting
-            try? db.save(meeting)
+            guard !purgedIDs.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                for id in purgedIDs {
+                    guard self.recorder.meetingID != id,
+                        var fresh = try? db.fetchMeeting(id: id)
+                    else { continue }
+                    fresh.audioMicPath = nil
+                    fresh.audioSystemPath = nil
+                    self.update(fresh)
+                }
+            }
         }
     }
 
     // Watches for the meeting app hanging up while we are still recording.
     private func startMeetingEndWatch() {
         autoStopTask?.cancel()
+        let mode = UserDefaults.standard.string(forKey: "autoStopMode") ?? "ask"
+        guard mode == "auto" || mode == "ask" else {
+            autoStopTask = nil
+            return
+        }
         autoStopTask = Task { [weak self] in
             var sawMeetingApp = false
-            var inactiveSince: Date?
+            var inactiveSince: ContinuousClock.Instant?
             while !Task.isCancelled {
                 guard let self, self.recorder.isRecording else { return }
                 if self.detector.meetingAppActive {
@@ -236,7 +369,7 @@ final class AppState {
                     inactiveSince = nil
                 } else if sawMeetingApp {
                     if let since = inactiveSince {
-                        if Date.now.timeIntervalSince(since) > 45 {
+                        if ContinuousClock.now - since > .seconds(45) {
                             await self.handleMeetingEnded()
                             return
                         }
@@ -244,7 +377,7 @@ final class AppState {
                         inactiveSince = .now
                     }
                 }
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
             }
         }
     }
@@ -302,40 +435,63 @@ final class AppState {
     }
 
     func startServices(database db: AppDatabase) {
+        startAPIServerIfEnabled(database: db)
+        scheduleWebhookLoop()
+    }
+
+    private func startAPIServerIfEnabled(database db: AppDatabase) {
         let defaults = UserDefaults.standard
         let apiEnabled = defaults.object(forKey: "apiEnabled") as? Bool ?? false
         apiServerError = nil
-        if apiEnabled {
-            let port = APIServer.port(stored: defaults.integer(forKey: "apiPort"))
-            let token = Self.apiToken()
-            Task {
-                do {
-                    try await apiServer.start(
-                        port: port,
-                        token: token,
-                        database: db,
-                        enhanceTrigger: { meetingID in
-                            Task { @MainActor [weak self] in
-                                await self?.enhance(meetingID: meetingID)
-                            }
-                        },
-                        onFailure: { error in
-                            Task { @MainActor [weak self] in
-                                self?.reportAPIServerFailure(port: port, error: error)
-                            }
-                        })
-                } catch {
-                    reportAPIServerFailure(port: port, error: error)
-                }
+        guard apiEnabled else { return }
+        let port = APIServer.port(stored: defaults.integer(forKey: "apiPort"))
+        let token = Self.apiToken()
+        Task {
+            do {
+                try await apiServer.start(
+                    port: port,
+                    token: token,
+                    database: db,
+                    enhanceTrigger: { meetingID in
+                        Task { @MainActor [weak self] in
+                            await self?.enhance(meetingID: meetingID)
+                        }
+                    },
+                    onFailure: { error in
+                        Task { @MainActor [weak self] in
+                            self?.reportAPIServerFailure(port: port, error: error)
+                        }
+                    })
+            } catch {
+                reportAPIServerFailure(port: port, error: error)
             }
         }
+    }
+
+    /// Demand-driven retry loop: zero idle wakeups when no enabled webhooks
+    /// have pending deliveries.
+    func scheduleWebhookLoop() {
         webhookLoop?.cancel()
-        webhookLoop = Task { [weak self] in
+        guard let db = database, webhooks.contains(where: \.enabled) else {
+            webhookLoop = nil
+            return
+        }
+        webhookLoop = Task.detached(priority: .utility) { [weak self] in
             while !Task.isCancelled {
-                if self?.webhooks.isEmpty == false {
-                    await WebhookService.deliverDue(database: db)
+                guard self != nil else { return }
+                guard let nextDate = try? db.nextPendingDeliveryDate() else {
+                    try? db.pruneCompletedDeliveries()
+                    return
                 }
-                try? await Task.sleep(for: .seconds(30))
+                let delay = nextDate.timeIntervalSinceNow
+                if delay > 0.25 {
+                    let waitSeconds = min(delay, 3_600)
+                    try? await Task.sleep(
+                        for: .seconds(waitSeconds),
+                        tolerance: .seconds(min(5, max(0.5, waitSeconds * 0.1))))
+                    guard !Task.isCancelled, self != nil else { return }
+                }
+                await WebhookService.deliverDue(database: db)
             }
         }
     }
@@ -348,9 +504,12 @@ final class AppState {
 
     func restartAPIServer() {
         guard let db = database else { return }
-        Task {
-            await apiServer.stop()
-            startServices(database: db)
+        let previous = apiRestartTask
+        apiRestartTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await self.apiServer.stop()
+            self.startAPIServerIfEnabled(database: db)
         }
     }
 
@@ -379,6 +538,9 @@ final class AppState {
         do {
             try db.save(meeting)
             meetings.insert(meeting, at: 0)
+            if sidebarDestination == .dictation || sidebarDestination == .settings {
+                sidebarDestination = .home
+            }
             selectedMeetingID = meeting.id
         } catch {
             loadError = error.localizedDescription
@@ -410,6 +572,7 @@ final class AppState {
         guard database != nil else { return }
         guard recordingStartTask == nil, !recorder.isBusy else { return }
         let targetID: String
+        let createdHere: Bool
         if let meetingID {
             // Its audio folder is fixed per meeting, so a second take would
             // overwrite the first recording.
@@ -417,6 +580,7 @@ final class AppState {
                 existing.audioMicPath == nil, existing.audioSystemPath == nil
             else { return }
             targetID = meetingID
+            createdHere = false
         } else {
             let event = calendar.currentEvent()
             createMeeting(
@@ -424,18 +588,49 @@ final class AppState {
                 calendarEventID: event?.id)
             guard let id = selectedMeetingID else { return }
             targetID = id
+            createdHere = true
         }
+        newlyCreatedRecordingID = createdHere ? targetID : nil
         recordingStartTask = Task { [weak self] in
-            await self?.activateRecording(targetID: targetID)
+            await self?.activateRecording(targetID: targetID, createdHere: createdHere)
             self?.recordingStartTask = nil
+            if self?.newlyCreatedRecordingID == targetID {
+                self?.newlyCreatedRecordingID = nil
+            }
         }
     }
 
-    private func activateRecording(targetID: String) async {
-        guard var meeting = meetings.first(where: { $0.id == targetID }) else { return }
+    private func removeOrphanDraftMeeting(id: String) {
+        guard let db = database,
+            let current = meetings.first(where: { $0.id == id }),
+            current.status == .ready,
+            current.audioMicPath == nil,
+            current.audioSystemPath == nil,
+            current.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        try? db.deleteMeeting(id: id)
+        meetings.removeAll { $0.id == id }
+        if selectedMeetingID == id {
+            selectedMeetingID = nil
+        }
+    }
+
+    private func activateRecording(targetID: String, createdHere: Bool) async {
+        guard meetings.contains(where: { $0.id == targetID }) else { return }
+        // Snapshot the live-ASR toggle once so toggling Settings mid-start can
+        // never attach a coordinator to a session with fanOutChunks == false.
+        let usesLiveASR = MeetingASRPolicy.usesLiveASR()
         do {
-            let session = try await recorder.start(meetingID: targetID)
-            if MeetingASRPolicy.usesLiveASR(), let db = database {
+            let session = try await recorder.start(meetingID: targetID, fanOutChunks: usesLiveASR)
+            // Re-fetch freshest meeting after async hardware startup so user
+            // edits made while opening the mic/tap are never overwritten.
+            guard var meeting = (try? database?.fetchMeeting(id: targetID))
+                ?? meetings.first(where: { $0.id == targetID })
+            else {
+                _ = await recorder.stop()
+                return
+            }
+            if usesLiveASR, let db = database {
                 let coordinator = TranscriptionCoordinator(
                     meetingID: targetID,
                     language: meeting.language,
@@ -450,23 +645,33 @@ final class AppState {
             meeting.audioMicPath = session.micURL.path
             meeting.audioSystemPath = session.systemURL.path
             update(meeting)
+            if sidebarDestination == .dictation || sidebarDestination == .settings {
+                sidebarDestination = .home
+            }
             selectedMeetingID = targetID
             startMeetingEndWatch()
             dictation.meetingIsRecording = true
             CaptionsOverlayController.shared.resetDismissed()
-            if MeetingASRPolicy.usesLiveASR(), !dictation.phase.isActive {
+            if usesLiveASR, !dictation.phase.isActive {
                 CaptionsOverlayController.shared.setVisible(true)
             }
-            if let db = database {
-                WebhookService.enqueue(
-                    event: .meetingStarted,
-                    payload: MeetingStartedPayload(
-                        timestamp: .now,
-                        meeting: MeetingSummaryDTO(meeting, folder: folder(for: meeting))),
-                    database: db)
+            if let db = database, webhooks.contains(where: { $0.enabled && $0.subscribes(to: .meetingStarted) }) {
+                let folder = folder(for: meeting)
+                Task.detached(priority: .utility) { [weak self] in
+                    WebhookService.enqueue(
+                        event: .meetingStarted,
+                        payload: MeetingStartedPayload(
+                            timestamp: .now,
+                            meeting: MeetingSummaryDTO(meeting, folder: folder)),
+                        database: db)
+                    await WebhookService.deliverDue(database: db)
+                    await self?.scheduleWebhookLoop()
+                }
             }
         } catch is CancellationError {
+            if createdHere { removeOrphanDraftMeeting(id: targetID) }
         } catch {
+            if createdHere { removeOrphanDraftMeeting(id: targetID) }
             loadError = error.localizedDescription
         }
     }
@@ -475,7 +680,9 @@ final class AppState {
         guard let capture = await stopCapture() else { return }
         let id = capture.id
         let urls = capture.urls
-        let live = transcription
+        // Only attach the coordinator when it actually belongs to this meeting
+        // (an earlier meeting's coordinator may still be draining).
+        let live = transcription?.meetingID == id ? transcription : nil
         guard let processor, let meeting = capture.meeting else {
             if let live {
                 await live.finishAndWait()
@@ -485,7 +692,7 @@ final class AppState {
         }
 
         if let live {
-            await processor.process(
+            processor.submit(
                 meetingID: id,
                 source: .live { [weak self] in
                     await live.finishAndWait()
@@ -493,9 +700,15 @@ final class AppState {
                     var failure: String?
                     if case .failed(let message) = live.phase { failure = message }
                     return .init(usedMuseForSystem: live.systemUsedMuse, failure: failure)
+                },
+                onCancelQueued: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        await live.finishAndWait()
+                        self?.releaseTranscription(live)
+                    }
                 })
         } else {
-            await processor.process(
+            processor.submit(
                 meetingID: id,
                 source: .files(
                     micURL: urls.micURL, systemURL: urls.systemURL, language: meeting.language))
@@ -522,7 +735,14 @@ final class AppState {
         CaptionsOverlayController.shared.setVisible(false)
         guard let id = recorder.meetingID, let urls = await recorder.stop() else { return nil }
         if wasStarting {
-            try? FileManager.default.removeItem(at: urls.micURL.deletingLastPathComponent())
+            let dir = urls.micURL.deletingLastPathComponent()
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: dir)
+            }
+            if newlyCreatedRecordingID == id {
+                newlyCreatedRecordingID = nil
+                removeOrphanDraftMeeting(id: id)
+            }
             return nil
         }
         // Re-fetch: the transcription coordinator may have written the detected
@@ -564,32 +784,71 @@ final class AppState {
     }
 
     /// The meeting's recorded files when at least one is still on disk.
-    func recordedAudio(of meeting: Meeting) -> (micURL: URL, systemURL: URL)? {
-        guard let micPath = meeting.audioMicPath, let systemPath = meeting.audioSystemPath,
-            FileManager.default.fileExists(atPath: micPath)
-                || FileManager.default.fileExists(atPath: systemPath)
-        else { return nil }
-        return (URL(fileURLWithPath: micPath), URL(fileURLWithPath: systemPath))
+    nonisolated static func recordedAudioURLs(
+        micPath: String?, systemPath: String?
+    ) -> (micURL: URL, systemURL: URL)? {
+        let fm = FileManager.default
+        let micExists = micPath.map { fm.fileExists(atPath: $0) } ?? false
+        let sysExists = systemPath.map { fm.fileExists(atPath: $0) } ?? false
+        guard micExists || sysExists else { return nil }
+        let micURL: URL
+        let systemURL: URL
+        if let micPath {
+            micURL = URL(fileURLWithPath: micPath)
+        } else if let systemPath {
+            micURL = URL(fileURLWithPath: systemPath).deletingLastPathComponent()
+                .appendingPathComponent("mic.m4a")
+        } else {
+            return nil
+        }
+        if let systemPath {
+            systemURL = URL(fileURLWithPath: systemPath)
+        } else {
+            systemURL = micURL.deletingLastPathComponent().appendingPathComponent("system.m4a")
+        }
+        return (micURL, systemURL)
     }
 
-    func canTranscribeAgain(_ meeting: Meeting) -> Bool {
-        MeetingReprocessing.canTranscribeAgain(
+    /// The meeting's recorded files when at least one is still on disk.
+    func recordedAudio(of meeting: Meeting) -> (micURL: URL, systemURL: URL)? {
+        Self.recordedAudioURLs(micPath: meeting.audioMicPath, systemPath: meeting.audioSystemPath)
+    }
+
+    func canTranscribeAgain(_ meeting: Meeting, hasAudio: Bool? = nil) -> Bool {
+        let audioPresent = hasAudio ?? (recordedAudio(of: meeting) != nil)
+        return MeetingReprocessing.canTranscribeAgain(
             status: meeting.status,
             isRecording: recorder.meetingID == meeting.id,
             isEnhancing: enhancingMeetingIDs.contains(meeting.id),
-            hasAudio: recordedAudio(of: meeting) != nil)
+            hasAudio: audioPresent)
     }
 
     /// Replaces the transcript with a fresh one from the saved audio, then
-    /// diarizes and enhances it like a just-stopped recording.
-    func transcribeAgain(meetingID: String) async {
+    /// diarizes and enhances it like a just-stopped recording. Pass `language`
+    /// (e.g. `"en-US"`, `"es-ES"`, or `"auto"`) to override a misdetected locale.
+    func transcribeAgain(meetingID: String, language: String? = nil) async {
         guard let meeting = meetings.first(where: { $0.id == meetingID }),
             canTranscribeAgain(meeting)
         else { return }
-        await reprocessFromAudio(meetingID: meetingID)
+        reprocessFromAudio(meetingID: meetingID, languageOverride: language)
     }
 
-    private func reprocessFromAudio(meetingID: String) async {
+    private func reprocessFromAudio(meetingID: String, languageOverride: String? = nil) {
+        guard let processor, var meeting = try? database?.fetchMeeting(id: meetingID),
+            let urls = recordedAudio(of: meeting)
+        else { return }
+        if let languageOverride, !languageOverride.isEmpty {
+            meeting.language = languageOverride
+        }
+        meeting.status = .processing
+        update(meeting)
+        processor.submit(
+            meetingID: meetingID,
+            source: .files(
+                micURL: urls.micURL, systemURL: urls.systemURL, language: meeting.language))
+    }
+
+    private func reprocessFromAudioAndWait(meetingID: String) async {
         guard let processor, var meeting = try? database?.fetchMeeting(id: meetingID),
             let urls = recordedAudio(of: meeting)
         else { return }
@@ -634,8 +893,11 @@ final class AppState {
     }
 
     func renameFolder(id: String, name: String) {
-        guard let db = database, var folder = folders.first(where: { $0.id == id }) else { return }
-        folder.name = name
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let db = database,
+            var folder = folders.first(where: { $0.id == id })
+        else { return }
+        folder.name = trimmed
         do {
             try db.save(folder)
             folders = try db.fetchFolders()
@@ -678,6 +940,7 @@ final class AppState {
         do {
             try db.save(webhook)
             webhooks = try db.fetchWebhooks()
+            scheduleWebhookLoop()
         } catch {
             loadError = error.localizedDescription
         }
@@ -688,6 +951,7 @@ final class AppState {
         do {
             try db.deleteWebhook(id: id)
             webhooks = try db.fetchWebhooks()
+            scheduleWebhookLoop()
         } catch {
             loadError = error.localizedDescription
         }
@@ -715,14 +979,22 @@ final class AppState {
 
     func deleteMeeting(id: String) {
         guard let db = database else { return }
-        guard recorder.meetingID != id, processor?.cancelQueued(meetingID: id) != false else {
+        guard recorder.meetingID != id,
+            processor?.isEnhancing(meetingID: id) != true,
+            processor?.cancelQueued(meetingID: id) != false
+        else {
             loadError = "This meeting is still recording or processing. Delete it once it's done."
             return
         }
         do {
             try db.deleteMeeting(id: id)
-            if let dir = try? AppPaths.audioDirectory(meetingID: id) {
-                try? FileManager.default.removeItem(at: dir)
+            processor?.forgetMeeting(id: id)
+            if let dir = try? AppPaths.audioDirectoryURL(meetingID: id) {
+                Task.detached(priority: .utility) {
+                    if FileManager.default.fileExists(atPath: dir.path) {
+                        try? FileManager.default.removeItem(at: dir)
+                    }
+                }
             }
             meetings.removeAll { $0.id == id }
             if selectedMeetingID == id {

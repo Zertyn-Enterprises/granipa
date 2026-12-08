@@ -1,10 +1,12 @@
 import Foundation
+import Synchronization
 
 enum LLMError: LocalizedError {
     case executableNotFound(String)
     case unknownProvider(String)
     case nonZeroExit(Int32, String)
     case terminated
+    case crashed(Int32, String)
     case emptyOutput
 
     var errorDescription: String? {
@@ -13,34 +15,96 @@ enum LLMError: LocalizedError {
             return "Could not find the \"\(name)\" CLI. Is it installed and on your PATH?"
         case .unknownProvider(let id):
             return "Unknown LLM provider \"\(id)\"."
-        case .nonZeroExit(let code, let stderr):
-            return "LLM CLI exited with code \(code): \(stderr)"
+        case .nonZeroExit(let code, let detail):
+            return detail.isEmpty
+                ? "LLM CLI exited with code \(code)."
+                : "LLM CLI exited with code \(code): \(detail)"
         case .terminated:
             return "LLM CLI timed out and was terminated."
+        case .crashed(let signal, let detail):
+            return detail.isEmpty
+                ? "LLM CLI exited unexpectedly (signal \(signal))."
+                : "LLM CLI exited unexpectedly (signal \(signal)): \(detail)"
         case .emptyOutput:
             return "LLM CLI returned no output."
         }
     }
 }
 
-private final class DataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
+private final class DataBox: Sendable {
+    private let storage = Mutex(Data())
 
     func set(_ new: Data) {
-        lock.lock()
-        data = new
-        lock.unlock()
+        storage.withLock { $0 = new }
     }
 
     func get() -> Data {
+        storage.withLock { $0 }
+    }
+}
+
+private final class ProcessHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+    private var timedOut = false
+    private var killWorkItem: DispatchWorkItem?
+
+    func attach(_ process: Process) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return data
+        if cancelled { return false }
+        self.process = process
+        return true
+    }
+
+    func markTimedOut() {
+        lock.lock()
+        timedOut = true
+        let proc = process
+        lock.unlock()
+        terminateWithEscalation(proc)
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let proc = process
+        lock.unlock()
+        terminateWithEscalation(proc)
+    }
+
+    func finish() -> (cancelled: Bool, timedOut: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        killWorkItem?.cancel()
+        killWorkItem = nil
+        process = nil
+        return (cancelled, timedOut)
+    }
+
+    private func terminateWithEscalation(_ process: Process?) {
+        guard let process, process.isRunning else { return }
+        let pid = process.processIdentifier
+        process.terminate()
+        let killItem = DispatchWorkItem {
+            if process.isRunning, pid > 0 {
+                _ = Darwin.kill(pid, SIGKILL)
+            }
+        }
+        lock.lock()
+        killWorkItem?.cancel()
+        killWorkItem = killItem
+        lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + .seconds(3), execute: killItem)
     }
 }
 
 enum LLMRunner {
+    /// Bound captured output (8 MiB) so a misbehaving CLI cannot exhaust RAM.
+    private static let maxOutputBytes = 8 * 1024 * 1024
+
     struct Output: Sendable {
         let stdout: String
     }
@@ -51,17 +115,23 @@ enum LLMRunner {
         stdin: String?,
         timeout: TimeInterval
     ) async throws -> Output {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    continuation.resume(
-                        returning: try runSync(
-                            executable: executable, arguments: arguments,
-                            stdin: stdin, timeout: timeout))
-                } catch {
-                    continuation.resume(throwing: error)
+        try Task.checkCancellation()
+        let handle = ProcessHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    do {
+                        continuation.resume(
+                            returning: try runSync(
+                                executable: executable, arguments: arguments,
+                                stdin: stdin, timeout: timeout, handle: handle))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
+        } onCancel: {
+            handle.cancel()
         }
     }
 
@@ -69,7 +139,8 @@ enum LLMRunner {
         executable: URL,
         arguments: [String],
         stdin: String?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        handle: ProcessHandle
     ) throws -> Output {
         let process = Process()
         process.executableURL = executable
@@ -84,9 +155,20 @@ enum LLMRunner {
         process.currentDirectoryURL = scratch
 
         var environment = ProcessInfo.processInfo.environment
-        let home = NSHomeDirectory()
-        let extraPaths = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-        environment["PATH"] = (extraPaths + [environment["PATH"] ?? "/usr/bin:/bin"])
+        // Strip nested Claude session markers so GUI launches inherited from a
+        // dev shell do not make `claude -p` refuse to run.
+        environment.removeValue(forKey: "CLAUDECODE")
+        let execDir = executable.deletingLastPathComponent().path
+        var pathParts = [execDir] + LLMProviders.extraSearchDirectories()
+        if let existing = environment["PATH"], !existing.isEmpty {
+            pathParts.append(existing)
+        } else {
+            pathParts.append("/usr/bin:/bin")
+        }
+        var seen = Set<String>()
+        environment["PATH"] = pathParts
+            .flatMap { $0.split(separator: ":").map(String.init) }
+            .filter { seen.insert($0).inserted }
             .joined(separator: ":")
         process.environment = environment
 
@@ -95,51 +177,103 @@ enum LLMRunner {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        let stdinPipe = Pipe()
+        let stdinPipe: Pipe?
         if stdin != nil {
-            process.standardInput = stdinPipe
+            let pipe = Pipe()
+            process.standardInput = pipe
+            stdinPipe = pipe
         } else {
             process.standardInput = FileHandle.nullDevice
+            stdinPipe = nil
         }
 
-        try process.run()
+        guard handle.attach(process) else {
+            throw CancellationError()
+        }
 
-        if let stdin {
+        do {
+            try process.run()
+        } catch {
+            _ = handle.finish()
+            throw error
+        }
+
+        // Close parent copies of write ends promptly; child owns its duplicates.
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForWriting.close()
+
+        if let stdin, let stdinPipe {
+            try? stdinPipe.fileHandleForReading.close()
             feed(stdin, to: stdinPipe.fileHandleForWriting)
         }
 
         let watchdog = DispatchWorkItem {
-            if process.isRunning {
-                process.terminate()
-            }
+            handle.markTimedOut()
+            // Unblock readers if a grandchild inherited the stdout/stderr pipe FDs.
+            try? stdoutPipe.fileHandleForReading.close()
+            try? stderrPipe.fileHandleForReading.close()
         }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + max(0.05, timeout), execute: watchdog)
 
         // Drain stderr on a second thread so a full pipe can't deadlock the child.
         let stderrBox = DataBox()
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .utility).async {
-            stderrBox.set((try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data())
+            stderrBox.set(readBounded(from: stderrPipe.fileHandleForReading, limit: maxOutputBytes))
             group.leave()
         }
-        let stdoutData = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
+        let stdoutData = readBounded(from: stdoutPipe.fileHandleForReading, limit: maxOutputBytes)
         process.waitUntilExit()
-        group.wait()
+        // If a detached grandchild still holds stderr open after the direct
+        // child exited, bound how long we wait before closing the read end.
+        if group.wait(timeout: .now() + .seconds(2)) == .timedOut {
+            try? stderrPipe.fileHandleForReading.close()
+            _ = group.wait(timeout: .now() + .seconds(1))
+        }
         watchdog.cancel()
+        let outcome = handle.finish()
+
+        if outcome.cancelled {
+            throw CancellationError()
+        }
 
         let stdout = String(decoding: stdoutData, as: UTF8.self)
         let stderr = String(decoding: stderrBox.get(), as: UTF8.self)
 
-        if process.terminationReason == .uncaughtSignal {
+        if outcome.timedOut {
             throw LLMError.terminated
         }
+
+        let diagnostic = Self.failureDetail(stderr: stderr, stdout: stdout)
+        if process.terminationReason == .uncaughtSignal {
+            throw LLMError.crashed(process.terminationStatus, diagnostic)
+        }
         guard process.terminationStatus == 0 else {
-            throw LLMError.nonZeroExit(
-                process.terminationStatus,
-                String(stderr.suffix(500)).trimmingCharacters(in: .whitespacesAndNewlines))
+            throw LLMError.nonZeroExit(process.terminationStatus, diagnostic)
         }
         return Output(stdout: stdout)
+    }
+
+    static func failureDetail(stderr: String, stdout: String) -> String {
+        let trimmedErr = String(stderr.suffix(500)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedErr.isEmpty { return trimmedErr }
+        return String(stdout.suffix(500)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func readBounded(from handle: FileHandle, limit: Int) -> Data {
+        var collected = Data()
+        while true {
+            guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
+                break
+            }
+            if collected.count < limit {
+                let remaining = limit - collected.count
+                collected.append(chunk.prefix(remaining))
+            }
+        }
+        return collected
     }
 
     private static func feed(_ text: String, to writer: FileHandle) {

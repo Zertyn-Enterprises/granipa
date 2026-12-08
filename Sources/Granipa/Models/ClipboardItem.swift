@@ -26,7 +26,8 @@ enum ClipboardClassifier {
         guard !trimmed.contains(where: \.isWhitespace),
             let url = URL(string: trimmed),
             let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https"
+            scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
         else {
             return .text
         }

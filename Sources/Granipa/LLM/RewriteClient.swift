@@ -34,8 +34,13 @@ enum RewriteClient {
         var base = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         guard !base.isEmpty else { return nil }
-        if base.hasSuffix("/chat/completions") { return URL(string: base) }
-        return URL(string: base + "/chat/completions")
+        let full = base.hasSuffix("/chat/completions") ? base : base + "/chat/completions"
+        guard let url = URL(string: full),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
     }
 
     /// @AppStorage never writes its default, so an untouched Settings field
@@ -115,7 +120,7 @@ enum RewriteClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw RewriteError.http(http.statusCode)
         }
         let json = String(data: data, encoding: .utf8) ?? ""

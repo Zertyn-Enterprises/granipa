@@ -10,13 +10,14 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     static let shared = ClipboardPanelController()
     private var panel: KeyablePanel?
     private weak var appState: AppState?
+    private var isHiding = false
 
     func configure(appState: AppState) {
         self.appState = appState
     }
 
     func toggle() {
-        if panel?.isVisible == true {
+        if panel?.isVisible == true, !isHiding {
             hide()
         } else {
             show()
@@ -25,6 +26,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
 
     func show() {
         guard let appState else { return }
+        isHiding = false
         let content = ClipboardHistoryView(onClose: { [weak self] completion in
             self?.hide(then: completion)
         })
@@ -37,7 +39,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             panel.contentView = host
         } else {
             panel = KeyablePanel(
-                contentRect: NSRect(x: 0, y: 0, width: 800, height: 460),
+                contentRect: NSRect(x: 0, y: 0, width: 820, height: 480),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false)
@@ -56,7 +58,7 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
             let frame = screen.visibleFrame
             PanelMotion.appear(
                 panel,
-                at: NSPoint(x: frame.midX - 400, y: frame.midY - 180),
+                at: NSPoint(x: frame.midX - 410, y: frame.midY - 190),
                 makeKey: true)
         } else {
             panel.makeKeyAndOrderFront(nil)
@@ -64,15 +66,22 @@ final class ClipboardPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide(then completion: (@MainActor @Sendable () -> Void)? = nil) {
-        guard let panel else {
+        guard let panel, panel.isVisible, !isHiding else {
+            if !isHiding { panel?.contentView = nil }
             completion?()
             return
         }
-        PanelMotion.disappear(panel, then: completion)
+        isHiding = true
+        PanelMotion.disappear(panel) { [weak self, weak panel] in
+            self?.isHiding = false
+            panel?.contentView = nil
+            completion?()
+        }
     }
 
     nonisolated func windowDidResignKey(_ notification: Notification) {
         Task { @MainActor in
+            guard !self.isHiding else { return }
             self.hide()
         }
     }

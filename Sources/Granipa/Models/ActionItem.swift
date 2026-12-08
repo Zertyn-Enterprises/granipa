@@ -6,7 +6,9 @@ struct ActionItem: Codable, Hashable, Sendable {
     var done: Bool? = nil
 
     static func decodeList(from json: String?) -> [ActionItem] {
-        guard let json, let data = json.data(using: .utf8) else { return [] }
+        guard let json, !json.isEmpty, json != "[]", let data = json.data(using: .utf8) else {
+            return []
+        }
         return (try? JSONDecoder().decode([ActionItem].self, from: data)) ?? []
     }
 

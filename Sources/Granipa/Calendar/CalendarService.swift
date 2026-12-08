@@ -38,27 +38,32 @@ final class CalendarService {
 
     private(set) var access: Access = .unknown
     private(set) var upcoming: [CalendarMeeting] = []
-    private let store = EKEventStore()
-    private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private let store = EKEventStore()
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var changeObserver: NSObjectProtocol?
 
     func start() {
         guard refreshTask == nil else { return }
+        changeObserver = NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged, object: store, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshAsync()
+            }
+        }
         refreshTask = Task {
             await requestAccess()
             while !Task.isCancelled {
+                let auth = EKEventStore.authorizationStatus(for: .event)
+                let nextAccess: Access = auth == .fullAccess ? .granted : .denied
+                if access != nextAccess { access = nextAccess }
                 if access != .granted {
-                    // Access can be granted in System Settings later; the
-                    // static status check is free, so wait cheaply instead of
-                    // running event fetches that would all no-op.
-                    if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
-                        access = .granted
-                    } else {
-                        try? await Task.sleep(for: .seconds(900))
-                        continue
-                    }
+                    if !upcoming.isEmpty { upcoming = [] }
+                    try? await Task.sleep(for: .seconds(900), tolerance: .seconds(60))
+                    continue
                 }
-                refresh()
-                try? await Task.sleep(for: .seconds(300))
+                await refreshAsync()
+                try? await Task.sleep(for: .seconds(300), tolerance: .seconds(30))
             }
         }
     }
@@ -66,34 +71,47 @@ final class CalendarService {
     private func requestAccess() async {
         do {
             let granted = try await store.requestFullAccessToEvents()
-            access = granted ? .granted : .denied
+            let next: Access = granted ? .granted : .denied
+            if access != next { access = next }
         } catch {
-            access = .denied
+            if access != .denied { access = .denied }
         }
     }
 
     func refresh() {
+        Task { await refreshAsync() }
+    }
+
+    private func refreshAsync() async {
         guard access == .granted else { return }
-        let now = Date.now
-        let predicate = store.predicateForEvents(
-            withStart: now.addingTimeInterval(-3600),
-            end: now.addingTimeInterval(48 * 3600),
-            calendars: nil)
-        let events = store.events(matching: predicate)
-        upcoming = events
-            .filter { !$0.isAllDay }
-            .sorted { $0.startDate < $1.startDate }
-            .prefix(8)
-            .map { event in
-                CalendarMeeting(
-                    id: event.eventIdentifier ?? UUID().uuidString,
-                    title: event.title ?? "Untitled event",
-                    start: event.startDate,
-                    end: event.endDate,
-                    joinURL: CalendarMeeting.extractJoinURL(from: [
-                        event.url?.absoluteString, event.location, event.notes,
-                    ]))
-            }
+        let fetched = await Task.detached(priority: .utility) {
+            let bgStore = EKEventStore()
+            let now = Date.now
+            let predicate = bgStore.predicateForEvents(
+                withStart: now.addingTimeInterval(-3600),
+                end: now.addingTimeInterval(48 * 3600),
+                calendars: nil)
+            return bgStore.events(matching: predicate)
+                .filter { !$0.isAllDay && $0.endDate > now }
+                .sorted { $0.startDate < $1.startDate }
+                .prefix(8)
+                .map { event in
+                    let baseID = event.eventIdentifier ?? UUID().uuidString
+                    // Recurring occurrences share eventIdentifier; suffix start timestamp for uniqueness.
+                    let uniqueID = "\(baseID)#\(Int(event.startDate.timeIntervalSince1970))"
+                    return CalendarMeeting(
+                        id: uniqueID,
+                        title: event.title ?? "Untitled event",
+                        start: event.startDate,
+                        end: event.endDate,
+                        joinURL: CalendarMeeting.extractJoinURL(from: [
+                            event.url?.absoluteString, event.location, event.notes,
+                        ]))
+                }
+        }.value
+        if upcoming != fetched {
+            upcoming = fetched
+        }
     }
 
     func currentEvent(at date: Date = .now) -> CalendarMeeting? {

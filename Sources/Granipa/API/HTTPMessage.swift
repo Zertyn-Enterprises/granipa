@@ -83,6 +83,7 @@ struct HTTPResponse: Sendable {
         switch status {
         case 200: return "OK"
         case 202: return "Accepted"
+        case 400: return "Bad Request"
         case 401: return "Unauthorized"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"

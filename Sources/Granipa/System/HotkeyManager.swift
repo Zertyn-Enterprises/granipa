@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import Synchronization
 import os
 
 enum HotkeyBinding {
@@ -104,6 +105,12 @@ final class HotkeyManager: @unchecked Sendable {
         var keyCode: UInt32
     }
 
+    private struct FastFilterState {
+        var watchedKeyCodes: Set<UInt32> = []
+        var heldKeyCodes: Set<UInt32> = []
+    }
+
+    private let fastFilter = Mutex(FastFilterState())
     private var handlers: [UInt32: Handler] = [:]
     private var hotkeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var modifierSpecs: [UInt32: ModifierSpec] = [:]
@@ -137,6 +144,7 @@ final class HotkeyManager: @unchecked Sendable {
         if HotkeyBinding.isModifierOnly(keyCode: keyCode, modifiers: modifiers) {
             modifierSpecs[id] = ModifierSpec(keyCode: keyCode)
             modifierGestures[id] = ModifierGesture()
+            syncFastFilter()
             refreshModifierMonitors()
             return
         }
@@ -167,8 +175,22 @@ final class HotkeyManager: @unchecked Sendable {
         modifierGestures.removeValue(forKey: id)
         keyDown.removeValue(forKey: id)
         handlers.removeValue(forKey: id)
-        if hadModifier && !testBound {
-            refreshModifierMonitors()
+        if hadModifier {
+            syncFastFilter()
+            if !testBound {
+                refreshModifierMonitors()
+            }
+        }
+    }
+
+    private func syncFastFilter() {
+        let codes = Set(modifierSpecs.values.map(\.keyCode))
+        let held = Set(modifierSpecs.compactMap { id, spec in
+            modifierGestures[id]?.held == true ? spec.keyCode : nil
+        })
+        fastFilter.withLock {
+            $0.watchedKeyCodes = codes
+            $0.heldKeyCodes = held
         }
     }
 
@@ -199,12 +221,32 @@ final class HotkeyManager: @unchecked Sendable {
 
     private func handleModifierEvent(_ event: NSEvent) {
         let code = UInt32(event.keyCode)
+        let isKeyDown = event.type == .keyDown
+        let modifierDown =
+            !isKeyDown
+            && HotkeyBinding.eventReportsModifierDown(keyCode: code, flags: event.modifierFlags)
+        // Skip >99% of system-wide keystrokes without allocating a Swift Task
+        // when no registered modifier key is held or touched. Update held state
+        // synchronously on flagsChanged so an immediate chord (e.g. Right ⌘+C)
+        // in the same run-loop turn is never dropped before the Task executes.
+        let isRelevant = fastFilter.withLock { state in
+            if isKeyDown {
+                return !state.heldKeyCodes.isEmpty
+            }
+            guard state.watchedKeyCodes.contains(code) else { return false }
+            if modifierDown {
+                state.heldKeyCodes.insert(code)
+            } else {
+                state.heldKeyCodes.remove(code)
+            }
+            return true
+        }
+        guard isRelevant else { return }
+
         let gestureEvent: ModifierGesture.Event =
-            if event.type == .keyDown {
+            if isKeyDown {
                 .otherKeyDown
-            } else if HotkeyBinding.eventReportsModifierDown(
-                keyCode: code, flags: event.modifierFlags)
-            {
+            } else if modifierDown {
                 .modifierDown
             } else {
                 .modifierUp
@@ -225,6 +267,7 @@ final class HotkeyManager: @unchecked Sendable {
             var gesture = modifierGestures[id] ?? ModifierGesture()
             let output = gesture.handle(event)
             modifierGestures[id] = gesture
+            syncFastFilter()
             guard let output, let handler = handlers[id] else { continue }
             switch output {
             case .press: handler.onPress(timestamp)
@@ -311,6 +354,7 @@ final class HotkeyManager: @unchecked Sendable {
             if HotkeyBinding.isModifierOnly(keyCode: keyCode, modifiers: modifiers) {
                 modifierSpecs[id] = ModifierSpec(keyCode: keyCode)
                 modifierGestures[id] = ModifierGesture()
+                syncFastFilter()
                 return
             }
             keyDown[id] = false

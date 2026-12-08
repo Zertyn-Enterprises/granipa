@@ -1,6 +1,14 @@
 import Foundation
 import GRDB
 
+struct MeetingSearchHit: Equatable, Sendable {
+    let meeting: Meeting
+    let matchedSegmentID: String?
+    let matchedSnippet: String?
+    let matchedStartSeconds: Double?
+    let matchedSpeaker: String?
+}
+
 struct AppDatabase: Sendable {
     let writer: any DatabaseWriter
 
@@ -18,8 +26,18 @@ struct AppDatabase: Sendable {
         )
         let dir = support.appendingPathComponent("Granipa", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let queue = try DatabaseQueue(path: dir.appendingPathComponent("granipa.sqlite").path)
-        return try AppDatabase(writer: queue)
+        var config = Configuration()
+        config.busyMode = .timeout(5.0)
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            try db.execute(sql: "PRAGMA temp_store = MEMORY")
+            try db.execute(sql: "PRAGMA cache_size = -16000")
+            try db.execute(sql: "PRAGMA mmap_size = 67108864")
+        }
+        let pool = try DatabasePool(
+            path: dir.appendingPathComponent("granipa.sqlite").path,
+            configuration: config)
+        return try AppDatabase(writer: pool)
     }
 
     static var migrator: DatabaseMigrator {
@@ -131,6 +149,82 @@ struct AppDatabase: Sendable {
                 t.column("sourceApp", .text)
             }
         }
+        migrator.registerMigration("v9-perf-indexes") { db in
+            try db.execute(sql: """
+                CREATE INDEX IF NOT EXISTS idx_meeting_createdAt
+                    ON meeting(createdAt DESC);
+                CREATE INDEX IF NOT EXISTS idx_meeting_folderID
+                    ON meeting(folderID);
+                CREATE INDEX IF NOT EXISTS idx_transcriptSegment_meeting_final_start
+                    ON transcriptSegment(meetingID, isFinal, startSeconds);
+                CREATE INDEX IF NOT EXISTS idx_transcriptSegment_meeting_channel
+                    ON transcriptSegment(meetingID, channel);
+                CREATE INDEX IF NOT EXISTS idx_webhookDelivery_status_nextAttempt
+                    ON webhookDelivery(status, nextAttemptAt);
+                CREATE INDEX IF NOT EXISTS idx_dictationEntry_createdAt_id
+                    ON dictationEntry(createdAt DESC, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_dictationEntry_sourceApp_createdAt
+                    ON dictationEntry(sourceApp, createdAt DESC);
+                CREATE INDEX IF NOT EXISTS idx_clipboardItem_type_createdAt
+                    ON clipboardItem(type, createdAt DESC);
+                """)
+        }
+        migrator.registerMigration("v10-fts5-search") { db in
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE IF NOT EXISTS meeting_fts USING fts5(
+                    meetingID UNINDEXED,
+                    title,
+                    summary,
+                    notesMarkdown,
+                    enhancedNotesMarkdown,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                );
+                CREATE VIRTUAL TABLE IF NOT EXISTS segment_fts USING fts5(
+                    segmentID UNINDEXED,
+                    meetingID UNINDEXED,
+                    text,
+                    startSeconds UNINDEXED,
+                    tokenize = 'unicode61 remove_diacritics 2'
+                );
+
+                CREATE TRIGGER IF NOT EXISTS meeting_fts_ai AFTER INSERT ON meeting BEGIN
+                    DELETE FROM meeting_fts WHERE meetingID = new.id;
+                    INSERT INTO meeting_fts(meetingID, title, summary, notesMarkdown, enhancedNotesMarkdown)
+                    VALUES (new.id, new.title, COALESCE(new.summary, ''), new.notesMarkdown, COALESCE(new.enhancedNotesMarkdown, ''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS meeting_fts_au AFTER UPDATE ON meeting BEGIN
+                    DELETE FROM meeting_fts WHERE meetingID = old.id;
+                    INSERT INTO meeting_fts(meetingID, title, summary, notesMarkdown, enhancedNotesMarkdown)
+                    VALUES (new.id, new.title, COALESCE(new.summary, ''), new.notesMarkdown, COALESCE(new.enhancedNotesMarkdown, ''));
+                END;
+                CREATE TRIGGER IF NOT EXISTS meeting_fts_ad AFTER DELETE ON meeting BEGIN
+                    DELETE FROM meeting_fts WHERE meetingID = old.id;
+                    DELETE FROM segment_fts WHERE meetingID = old.id;
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS segment_fts_ai AFTER INSERT ON transcriptSegment BEGIN
+                    DELETE FROM segment_fts WHERE segmentID = new.id;
+                    INSERT INTO segment_fts(segmentID, meetingID, text, startSeconds)
+                    VALUES (new.id, new.meetingID, new.text, new.startSeconds);
+                END;
+                CREATE TRIGGER IF NOT EXISTS segment_fts_au AFTER UPDATE ON transcriptSegment BEGIN
+                    DELETE FROM segment_fts WHERE segmentID = old.id;
+                    INSERT INTO segment_fts(segmentID, meetingID, text, startSeconds)
+                    VALUES (new.id, new.meetingID, new.text, new.startSeconds);
+                END;
+                CREATE TRIGGER IF NOT EXISTS segment_fts_ad AFTER DELETE ON transcriptSegment BEGIN
+                    DELETE FROM segment_fts WHERE segmentID = old.id;
+                END;
+
+                INSERT INTO meeting_fts(meetingID, title, summary, notesMarkdown, enhancedNotesMarkdown)
+                SELECT id, title, COALESCE(summary, ''), notesMarkdown, COALESCE(enhancedNotesMarkdown, '')
+                FROM meeting;
+
+                INSERT INTO segment_fts(segmentID, meetingID, text, startSeconds)
+                SELECT id, meetingID, text, startSeconds
+                FROM transcriptSegment;
+                """)
+        }
         return migrator
     }
 }
@@ -178,25 +272,40 @@ extension AppDatabase {
 
     func clearClipboardItems() throws -> [String] {
         try writer.write { db in
-            let paths = try ClipboardItem
-                .filter(Column("imagePath") != nil)
-                .fetchAll(db)
-                .compactMap(\.imagePath)
+            let paths = try String.fetchAll(
+                db,
+                sql: "SELECT imagePath FROM clipboardItem WHERE imagePath IS NOT NULL")
             try ClipboardItem.deleteAll(db)
             return paths
         }
     }
 
     func pruneClipboardItems(keep: Int = 500) throws -> [String] {
-        try writer.write { db in
-            let victims = try ClipboardItem
-                .order(Column("createdAt").desc)
-                .limit(10_000, offset: keep)
-                .fetchAll(db)
-            for victim in victims {
-                try victim.delete(db)
-            }
-            return victims.compactMap(\.imagePath)
+        let safeKeep = max(0, keep)
+        return try writer.write { db in
+            let paths = try String.fetchAll(
+                db,
+                sql: """
+                    SELECT imagePath FROM clipboardItem
+                    WHERE imagePath IS NOT NULL
+                      AND id IN (
+                          SELECT id FROM clipboardItem
+                          ORDER BY createdAt DESC, id DESC
+                          LIMIT -1 OFFSET ?
+                      )
+                    """,
+                arguments: [safeKeep])
+            try db.execute(
+                sql: """
+                    DELETE FROM clipboardItem
+                    WHERE id IN (
+                        SELECT id FROM clipboardItem
+                        ORDER BY createdAt DESC, id DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                arguments: [safeKeep])
+            return paths
         }
     }
 }
@@ -204,6 +313,23 @@ extension AppDatabase {
 extension AppDatabase {
     func insertDictationEntry(_ entry: DictationEntry) throws {
         try writer.write { db in try entry.insert(db) }
+    }
+
+    func insertAndPruneDictationEntry(_ entry: DictationEntry, keep: Int = 2000) throws {
+        let safeKeep = max(0, keep)
+        try writer.write { db in
+            try entry.insert(db)
+            try db.execute(
+                sql: """
+                    DELETE FROM dictationEntry
+                    WHERE id IN (
+                        SELECT id FROM dictationEntry
+                        ORDER BY createdAt DESC, id DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                arguments: [safeKeep])
+        }
     }
 
     private func filteredDictationRequest(
@@ -265,13 +391,14 @@ extension AppDatabase {
                     sql: "(createdAt, id) < (?, ?)",
                     arguments: [before.createdAt, before.id])
             }
+            let apps = try Self.dictationSourceApps(db, since: since)
             return DictationLibrarySnapshot(
                 entries: try pageRequest.limit(limit).fetchAll(db),
                 total: try filteredDictationRequest(
                     since: since, sourceApp: sourceApp, search: search
                 ).fetchCount(db),
-                stats: try Self.dictationStats(db, since: since),
-                sourceApps: try Self.dictationSourceApps(db, since: since))
+                stats: try Self.dictationStats(db, since: since, distinctAppCount: apps.count),
+                sourceApps: apps)
         }
     }
 
@@ -310,14 +437,23 @@ extension AppDatabase {
     }
 
     private static func dictationStats(
-        _ db: Database, since: Date?
+        _ db: Database, since: Date?, distinctAppCount: Int? = nil
     ) throws -> DictationStats {
-        var sql = """
-            SELECT COALESCE(SUM(wordCount), 0) AS words,
-                   COALESCE(SUM(durationSeconds), 0) AS duration,
-                   COUNT(DISTINCT sourceApp) AS apps
-            FROM dictationEntry
-            """
+        var sql: String
+        if distinctAppCount != nil {
+            sql = """
+                SELECT COALESCE(SUM(wordCount), 0) AS words,
+                       COALESCE(SUM(durationSeconds), 0) AS duration
+                FROM dictationEntry
+                """
+        } else {
+            sql = """
+                SELECT COALESCE(SUM(wordCount), 0) AS words,
+                       COALESCE(SUM(durationSeconds), 0) AS duration,
+                       COUNT(DISTINCT sourceApp) AS apps
+                FROM dictationEntry
+                """
+        }
         if since != nil {
             sql += " WHERE createdAt >= ?"
         }
@@ -327,10 +463,11 @@ extension AppDatabase {
         } else {
             row = try Row.fetchOne(db, sql: sql)
         }
+        let apps = distinctAppCount ?? Int(row?["apps"] as Int64? ?? 0)
         return DictationStats(
             words: Int(row?["words"] as Int64? ?? 0),
             durationSeconds: row?["duration"] ?? 0,
-            apps: Int(row?["apps"] as Int64? ?? 0))
+            apps: apps)
     }
 
     func deleteDictationEntry(id: String) throws {
@@ -338,12 +475,18 @@ extension AppDatabase {
     }
 
     func pruneDictationEntries(keep: Int = 2000) throws {
+        let safeKeep = max(0, keep)
         try writer.write { db in
-            let victims = try DictationEntry
-                .order(Column("createdAt").desc)
-                .limit(10_000, offset: keep)
-                .fetchAll(db)
-            for victim in victims { try victim.delete(db) }
+            try db.execute(
+                sql: """
+                    DELETE FROM dictationEntry
+                    WHERE id IN (
+                        SELECT id FROM dictationEntry
+                        ORDER BY createdAt DESC, id DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                arguments: [safeKeep])
         }
     }
 }
@@ -390,6 +533,13 @@ extension AppDatabase {
         _ = try writer.write { db in try Webhook.deleteOne(db, key: id) }
     }
 
+    func hasEnabledWebhook(for event: WebhookEvent) throws -> Bool {
+        try writer.read { db in
+            let webhooks = try Webhook.filter(Column("enabled") == true).fetchAll(db)
+            return webhooks.contains { $0.subscribes(to: event) }
+        }
+    }
+
     func enqueueDeliveries(event: WebhookEvent, payload: String) throws {
         try writer.write { db in
             let webhooks = try Webhook.filter(Column("enabled") == true).fetchAll(db)
@@ -402,18 +552,72 @@ extension AppDatabase {
 
     func dueDeliveries(now: Date = .now, limit: Int = 20) throws -> [(WebhookDelivery, Webhook)] {
         try writer.read { db in
-            let deliveries = try WebhookDelivery
-                .filter(Column("status") == "pending")
-                .filter(Column("nextAttemptAt") <= now)
-                .order(Column("nextAttemptAt"))
-                .limit(limit)
-                .fetchAll(db)
-            return try deliveries.compactMap { delivery in
-                guard let webhook = try Webhook.fetchOne(db, key: delivery.webhookID) else {
-                    return nil
-                }
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT
+                        d.id AS d_id, d.webhookID AS d_webhookID, d.event AS d_event,
+                        d.payload AS d_payload, d.attempts AS d_attempts,
+                        d.nextAttemptAt AS d_nextAttemptAt, d.status AS d_status,
+                        w.id AS w_id, w.url AS w_url, w.secret AS w_secret,
+                        w.events AS w_events, w.enabled AS w_enabled
+                    FROM webhookDelivery d
+                    INNER JOIN webhook w ON w.id = d.webhookID
+                    WHERE d.status = 'pending'
+                      AND d.nextAttemptAt <= ?
+                      AND w.enabled = 1
+                    ORDER BY d.nextAttemptAt ASC
+                    LIMIT ?
+                    """,
+                arguments: [now, limit])
+            return rows.map { row in
+                let delivery = WebhookDelivery(
+                    id: row["d_id"],
+                    webhookID: row["d_webhookID"],
+                    event: row["d_event"],
+                    payload: row["d_payload"],
+                    attempts: row["d_attempts"],
+                    nextAttemptAt: row["d_nextAttemptAt"],
+                    status: row["d_status"])
+                let webhook = Webhook(
+                    id: row["w_id"],
+                    url: row["w_url"],
+                    secret: row["w_secret"],
+                    events: row["w_events"],
+                    enabled: row["w_enabled"])
                 return (delivery, webhook)
             }
+        }
+    }
+
+    func nextPendingDeliveryDate() throws -> Date? {
+        try writer.read { db in
+            try Date.fetchOne(
+                db,
+                sql: """
+                    SELECT MIN(d.nextAttemptAt)
+                    FROM webhookDelivery d
+                    INNER JOIN webhook w ON w.id = d.webhookID
+                    WHERE d.status = 'pending' AND w.enabled = 1
+                    """)
+        }
+    }
+
+    func pruneCompletedDeliveries(keepRecent: Int = 200) throws {
+        let safeKeep = max(0, keepRecent)
+        try writer.write { db in
+            try db.execute(
+                sql: """
+                    DELETE FROM webhookDelivery
+                    WHERE status != 'pending'
+                      AND id NOT IN (
+                          SELECT id FROM webhookDelivery
+                          WHERE status != 'pending'
+                          ORDER BY nextAttemptAt DESC
+                          LIMIT ?
+                      )
+                    """,
+                arguments: [safeKeep])
         }
     }
 
@@ -451,26 +655,142 @@ extension AppDatabase {
         try writer.read { db in try Meeting.fetchOne(db, key: id) }
     }
 
+    /// Builds an FTS5 prefix-AND query (`"foo"* AND "bar"*`) for ordinary text
+    /// queries. Returns `nil` when the query contains literal symbols (such as
+    /// `%`, `+`, `/`, `.`) so callers fall back to exact `LIKE ESCAPE '\\'`.
+    static func ftsQuery(for raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for scalar in trimmed.unicodeScalars {
+            let ok =
+                CharacterSet.alphanumerics.contains(scalar)
+                || CharacterSet.whitespacesAndNewlines.contains(scalar)
+                || scalar == "-" || scalar == "'" || scalar == "\u{2019}"
+            if !ok { return nil }
+        }
+        let tokens = trimmed.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return nil }
+        return tokens
+            .map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }
+            .joined(separator: " AND ")
+    }
+
     func searchMeetings(query: String) throws -> [Meeting] {
-        let escaped = query
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "%", with: "\\%")
-            .replacingOccurrences(of: "_", with: "\\_")
-        let pattern = "%\(escaped)%"
+        try searchMeetingHits(query: query).map(\.meeting)
+    }
+
+    /// Searches meetings and transcripts using SQLite FTS5 (falling back to
+    /// `LIKE` for literal punctuation queries) and attaches the earliest
+    /// matching transcript segment so the UI can jump straight to that line.
+    func searchMeetingHits(query: String) throws -> [MeetingSearchHit] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
         return try writer.read { db in
-            try Meeting.fetchAll(
+            let meetings: [Meeting]
+            var segmentHitByMeeting: [String: (id: String, text: String, start: Double, speaker: String)] = [:]
+
+            if let fts = Self.ftsQuery(for: trimmed) {
+                meetings = try Meeting.fetchAll(
+                    db,
+                    sql: """
+                        SELECT meeting.* FROM meeting
+                        WHERE meeting.id IN (
+                            SELECT meetingID FROM meeting_fts WHERE meeting_fts MATCH :q
+                            UNION
+                            SELECT meetingID FROM segment_fts WHERE segment_fts MATCH :q
+                        )
+                        ORDER BY meeting.createdAt DESC
+                        """,
+                    arguments: ["q": fts])
+
+                if !meetings.isEmpty {
+                    let rows = try Row.fetchAll(
+                        db,
+                        sql: """
+                            SELECT ts.meetingID, ts.id, ts.text, ts.startSeconds, ts.speaker
+                            FROM segment_fts
+                            INNER JOIN transcriptSegment ts ON ts.id = segment_fts.segmentID
+                            WHERE segment_fts MATCH :q
+                            ORDER BY ts.meetingID, ts.startSeconds ASC
+                            """,
+                        arguments: ["q": fts])
+                    for row in rows {
+                        let mid: String = row["meetingID"]
+                        if segmentHitByMeeting[mid] == nil {
+                            segmentHitByMeeting[mid] = (
+                                id: row["id"],
+                                text: row["text"],
+                                start: row["startSeconds"],
+                                speaker: row["speaker"]
+                            )
+                        }
+                    }
+                }
+            } else {
+                let escaped = trimmed
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "%", with: "\\%")
+                    .replacingOccurrences(of: "_", with: "\\_")
+                let pattern = "%\(escaped)%"
+                meetings = try Meeting.fetchAll(
+                    db,
+                    sql: """
+                        SELECT meeting.* FROM meeting
+                        WHERE meeting.title LIKE :p ESCAPE '\\' COLLATE NOCASE
+                           OR meeting.notesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
+                           OR meeting.enhancedNotesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
+                           OR meeting.summary LIKE :p ESCAPE '\\' COLLATE NOCASE
+                           OR EXISTS (
+                               SELECT 1 FROM transcriptSegment
+                               WHERE transcriptSegment.meetingID = meeting.id
+                                 AND transcriptSegment.text LIKE :p ESCAPE '\\' COLLATE NOCASE
+                           )
+                        ORDER BY meeting.createdAt DESC
+                        """,
+                    arguments: ["p": pattern])
+                if !meetings.isEmpty {
+                    let rows = try Row.fetchAll(
+                        db,
+                        sql: """
+                            SELECT meetingID, id, text, startSeconds, speaker
+                            FROM transcriptSegment
+                            WHERE text LIKE :p ESCAPE '\\' COLLATE NOCASE
+                            ORDER BY meetingID, startSeconds ASC
+                            """,
+                        arguments: ["p": pattern])
+                    for row in rows {
+                        let mid: String = row["meetingID"]
+                        if segmentHitByMeeting[mid] == nil {
+                            segmentHitByMeeting[mid] = (
+                                id: row["id"],
+                                text: row["text"],
+                                start: row["startSeconds"],
+                                speaker: row["speaker"]
+                            )
+                        }
+                    }
+                }
+            }
+
+            return meetings.map { meeting in
+                let hit = segmentHitByMeeting[meeting.id]
+                return MeetingSearchHit(
+                    meeting: meeting,
+                    matchedSegmentID: hit?.id,
+                    matchedSnippet: hit?.text,
+                    matchedStartSeconds: hit?.start,
+                    matchedSpeaker: hit?.speaker)
+            }
+        }
+    }
+
+    func meetingIDsWithFinalSegments() throws -> Set<String> {
+        try writer.read { db in
+            let ids = try String.fetchAll(
                 db,
-                sql: """
-                    SELECT DISTINCT meeting.* FROM meeting
-                    LEFT JOIN transcriptSegment ON transcriptSegment.meetingID = meeting.id
-                    WHERE meeting.title LIKE :p ESCAPE '\\' COLLATE NOCASE
-                       OR meeting.notesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
-                       OR meeting.enhancedNotesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
-                       OR meeting.summary LIKE :p ESCAPE '\\' COLLATE NOCASE
-                       OR transcriptSegment.text LIKE :p ESCAPE '\\' COLLATE NOCASE
-                    ORDER BY meeting.createdAt DESC
-                    """,
-                arguments: ["p": pattern])
+                sql: "SELECT DISTINCT meetingID FROM transcriptSegment WHERE isFinal = 1")
+            return Set(ids)
         }
     }
 
@@ -498,6 +818,15 @@ extension AppDatabase {
         try writer.write { db in try segment.save(db) }
     }
 
+    func saveSegments(_ segments: [TranscriptSegment]) throws {
+        guard !segments.isEmpty else { return }
+        try writer.write { db in
+            for segment in segments {
+                try segment.save(db)
+            }
+        }
+    }
+
     func renameSpeaker(meetingID: String, from oldName: String, to newName: String) throws {
         try writer.write { db in
             try db.execute(
@@ -513,7 +842,7 @@ extension AppDatabase {
                 .filter(Column("channel") == channel.rawValue)
                 .deleteAll(db)
             for segment in segments {
-                try segment.save(db)
+                try segment.insert(db)
             }
         }
     }
