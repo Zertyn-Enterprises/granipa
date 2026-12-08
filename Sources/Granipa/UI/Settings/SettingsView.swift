@@ -371,49 +371,16 @@ struct SettingsPage<Content: View>: View {
 }
 
 private struct SettingsSubNav: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var navNamespace
     let pages: [SettingsSubPage]
     @Binding var selection: SettingsSubPage
 
     var body: some View {
-        HStack(spacing: 18) {
-            ForEach(pages) { page in
-                let active = selection == page
-                Button {
-                    if reduceMotion {
-                        selection = page
-                    } else {
-                        withAnimation(.easeOut(duration: Theme.motionFast)) {
-                            selection = page
-                        }
-                    }
-                } label: {
-                    VStack(spacing: 7) {
-                        Text(page.title)
-                            .font(.system(size: 13, weight: active ? .medium : .regular))
-                            .foregroundStyle(active ? Theme.textPrimary : Theme.textSecondary)
-                        ZStack {
-                            Color.clear.frame(height: 1.5)
-                            if active {
-                                Rectangle()
-                                    .fill(Theme.accent)
-                                    .frame(height: 1.5)
-                                    .matchedGeometryEffect(id: "settings-sub", in: navNamespace)
-                            }
-                        }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(active ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
-        }
+        UnderlinedTabStrip(
+            items: pages.map { UnderlinedTabItem(id: $0, title: $0.title) },
+            selection: selection,
+            underlineColor: Theme.accent,
+            underlineID: "settings-sub",
+            onSelect: { selection = $0 })
     }
 }
 
@@ -578,17 +545,7 @@ struct SettingsToggleRow: View {
 
 struct SettingsMenuLabel: View {
     let title: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8.5, weight: .semibold))
-                .opacity(0.6)
-        }
-        .toolbarControl()
-    }
+    var body: some View { DropdownMenuChip(title: title) }
 }
 
 struct SettingsNotice: View {
@@ -597,37 +554,17 @@ struct SettingsNotice: View {
     var icon: String = "exclamationmark.triangle"
     let text: String
 
-    private var tint: Color {
-        switch tone {
-        case .neutral: Theme.textSecondary
-        case .warning: Theme.statusFailed
-        case .success: Theme.statusDone
-        }
-    }
-
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(tint)
-                .padding(.top, 1.5)
-            Text(text)
-                .font(.system(size: 11.5))
-                .lineSpacing(2)
-                .foregroundStyle(tone == .neutral ? Theme.textSecondary : tint.opacity(0.95))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            tone == .neutral ? Color.white.opacity(0.03) : tint.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(
-                    tone == .neutral ? Theme.borderSubtle : tint.opacity(0.22),
-                    lineWidth: 1))
+        InlineNoticeBanner(
+            tone: {
+                switch tone {
+                case .neutral: .neutral
+                case .warning: .warning
+                case .success: .success
+                }
+            }(),
+            icon: icon,
+            text: text)
     }
 }
 

@@ -160,12 +160,7 @@ enum DictationLibraryFormat {
     static func dayGroups(
         from entries: [DictationEntry]
     ) -> [(day: Date, entries: [DictationEntry])] {
-        let grouped = Dictionary(grouping: entries) {
-            Calendar.current.startOfDay(for: $0.createdAt)
-        }
-        return grouped
-            .sorted { $0.key > $1.key }
-            .map { (day: $0.key, entries: $0.value.sorted { $0.createdAt > $1.createdAt }) }
+        entries.groupedByDayDescending(date: \.createdAt).map { (day: $0.day, entries: $0.items) }
     }
 }
 
@@ -332,44 +327,25 @@ struct DictationEntryCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                ZStack(alignment: .topTrailing) {
-                    Text(entry.createdAt, format: .dateTime.hour().minute())
-                        .font(.system(size: 11.5).monospacedDigit())
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.top, 3)
-                        .opacity(hovering ? 0 : 1)
+                HoverTimestampSwap(
+                    timestamp: entry.createdAt.formatted(.dateTime.hour().minute()),
+                    hovering: hovering,
+                    height: 24
+                ) {
                     HStack(spacing: 2) {
-                        Button(action: onCopy) {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textSecondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverHighlight(cornerRadius: 6)
-                        .help("Copy")
-                        .accessibilityLabel("Copy")
+                        StatefulCopyButton(help: "Copy", iconSize: 11, size: 24, action: onCopy)
                         if !tapCopies {
-                            Button(action: onPaste) {
-                                Image(systemName: "doc.on.clipboard")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .frame(width: 24, height: 24)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .hoverHighlight(cornerRadius: 6)
-                            .help("Paste to frontmost app")
-                            .accessibilityLabel("Paste")
+                            IconActionButton(
+                                systemImage: "doc.on.clipboard",
+                                help: "Paste to frontmost app",
+                                size: 24,
+                                iconSize: 11,
+                                action: onPaste)
                         }
                         overflowMenu
                     }
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(hovering)
                     .accessibilityHidden(!hovering)
                 }
-                .animation(.easeOut(duration: Theme.motionFast), value: hovering)
             }
 
             Text(metaLine)
@@ -383,25 +359,22 @@ struct DictationEntryCard: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { tapCopies ? onCopy() : onPaste() }
-        .contextMenu {
-            Button("Copy") { onCopy() }
-            if !tapCopies {
-                Button("Paste") { onPaste() }
-            }
-            Button("Delete", role: .destructive) { onDelete() }
-        }
+        .contextMenu { entryMenuItems }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(a11yTitle), \(entry.wordCount) words")
     }
 
+    @ViewBuilder
+    private var entryMenuItems: some View {
+        Button("Copy") { onCopy() }
+        if !tapCopies { Button("Paste") { onPaste() } }
+        Divider()
+        Button("Delete", role: .destructive) { onDelete() }
+    }
+
     private var overflowMenu: some View {
         Menu {
-            Button("Copy") { onCopy() }
-            if !tapCopies {
-                Button("Paste") { onPaste() }
-            }
-            Divider()
-            Button("Delete", role: .destructive) { onDelete() }
+            entryMenuItems
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11.5))
@@ -409,9 +382,7 @@ struct DictationEntryCard: View {
                 .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textPrimary)
+        .neutralBorderlessMenu()
         .fixedSize()
         .help("More actions")
         .accessibilityLabel("More actions")

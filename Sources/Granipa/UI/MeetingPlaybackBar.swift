@@ -45,13 +45,8 @@ struct MeetingPlaybackBar: View {
         .task(id: playback.loadedURL?.path) {
             peaks = nil
             guard let url = playback.loadedURL else { return }
-            let decodeTask = Task.detached(priority: .utility) {
+            let decoded = await TaskSupport.runDetached(priority: .utility) {
                 MeetingWaveform.decode(url: url)
-            }
-            let decoded = await withTaskCancellationHandler {
-                await decodeTask.value
-            } onCancel: {
-                decodeTask.cancel()
             }
             guard !Task.isCancelled else { return }
             peaks = decoded
@@ -149,9 +144,7 @@ struct MeetingPlaybackBar: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(Theme.borderSubtle, lineWidth: 1))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textPrimary)
+        .neutralBorderlessMenu()
         .fixedSize()
         .disabled(!canControl)
         .accessibilityLabel("Playback speed")

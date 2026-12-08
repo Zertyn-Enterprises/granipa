@@ -55,25 +55,13 @@ struct RecordingHUD: View {
                         }
                     }
                     if let progress {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.08))
-                                Capsule()
-                                    .fill(Theme.accent)
-                                    .frame(width: max(4, geo.size.width * CGFloat(progress)))
-                            }
-                        }
-                        .frame(height: 2.5)
+                        ThinProgressBar(progress: progress, trackColor: Color.white.opacity(0.08), height: 2.5)
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
                 .frame(minWidth: 260)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-                .background(Theme.canvasBg.opacity(0.74), in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
-                        .stroke(Theme.overlayStroke, lineWidth: 1))
+                .glassOverlay(cornerRadius: Theme.radiusOverlay, opacity: 0.74)
             } else {
                 VStack(spacing: 8) {
                     Text("Not recording")
@@ -83,11 +71,7 @@ struct RecordingHUD: View {
                         .controlSize(.small)
                 }
                 .padding(Theme.spaceL)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-                .background(Theme.canvasBg.opacity(0.74), in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
-                        .stroke(Theme.overlayStroke, lineWidth: 1))
+                .glassOverlay(cornerRadius: Theme.radiusOverlay, opacity: 0.74)
             }
         }
         .preferredColorScheme(.dark)

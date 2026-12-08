@@ -92,23 +92,6 @@ private struct InspectorStatusDot: View {
     }
 }
 
-private struct PulsingDot: View {
-    let color: Color
-    @State private var dimmed = false
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .opacity(dimmed ? 0.35 : 1)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    dimmed = true
-                }
-            }
-    }
-}
-
 private struct InspectorHairline: View {
     var body: some View {
         Rectangle().fill(Theme.borderSubtle).frame(height: 1)
@@ -464,15 +447,12 @@ private struct MeetingInspectorView: View {
                                         .foregroundStyle(Theme.textSecondary)
                                         .frame(minWidth: 28, alignment: .trailing)
                                 }
-                                GeometryReader { geo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(Color.white.opacity(0.055))
-                                        Capsule()
-                                            .fill(barColor.opacity(0.85))
-                                            .frame(width: max(3, geo.size.width * CGFloat(safeShare)))
-                                    }
-                                }
-                                .frame(height: 3)
+                                ThinProgressBar(
+                                    progress: safeShare,
+                                    tint: barColor.opacity(0.85),
+                                    trackColor: Color.white.opacity(0.055),
+                                    height: 3,
+                                    minWidth: 3)
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(row.speaker) \(percent(row.share))")
@@ -503,12 +483,20 @@ private struct MeetingInspectorView: View {
                         MeetingExporter.copyTranscript(meeting: meeting, database: db)
                     }
                 }
+                InspectorHairline()
+                actionRow("Copy for Slack", systemImage: "number") {
+                    MeetingExporter.copyForSlack(meeting: meeting, folder: folder)
+                }
+                if meeting.hasAudio {
+                    InspectorHairline()
+                    actionRow("Export audio (.m4a)", systemImage: "waveform") {
+                        MeetingExporter.exportAudioViaSavePanel(meeting: meeting)
+                    }
+                }
                 if let draft = meeting.emailDraft, !draft.isEmpty {
                     InspectorHairline()
                     actionRow("Copy email", systemImage: "envelope") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(draft, forType: .string)
-                        ToastController.shared.show("Email copied")
+                        MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
                     }
                 }
                 InspectorHairline()

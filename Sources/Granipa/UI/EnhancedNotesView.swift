@@ -152,9 +152,7 @@ struct EnhancedNotesView: View {
                                 .lineSpacing(4.5)
                                 .foregroundStyle(Theme.textPrimary.opacity(0.9))
                             Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(draft, forType: .string)
-                                ToastController.shared.show("Email copied")
+                                MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
                             } label: {
                                 Label("Copy email", systemImage: "doc.on.doc")
                                     .font(.system(size: 12, weight: .medium))
@@ -232,10 +230,7 @@ struct EnhancedNotesView: View {
         }
     }
 
-    private func providerName() -> String {
-        let id = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
-        return LLMProviders.spec(id: id)?.displayName ?? id
-    }
+    private func providerName() -> String { LLMProviders.currentDisplayName }
 }
 
 struct ActionItemRow: View {

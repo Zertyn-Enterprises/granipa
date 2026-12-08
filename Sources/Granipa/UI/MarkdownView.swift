@@ -109,10 +109,19 @@ enum InlineMarkdownCache {
         if let cached = cache.object(forKey: key) {
             return Text(cached.attributed)
         }
-        if let attributed = try? AttributedString(
+        if var attributed = try? AttributedString(
             markdown: markdown,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         {
+            if markdown.contains(CitationParser.urlScheme) {
+                for run in attributed.runs {
+                    guard let link = run.link, link.scheme == CitationParser.urlScheme else { continue }
+                    let range = run.range
+                    attributed[range].foregroundColor = Theme.accentLight
+                    attributed[range].font = .system(size: 12, weight: .medium).monospacedDigit()
+                    attributed[range].backgroundColor = Theme.accent.opacity(0.12)
+                }
+            }
             cache.setObject(Box(attributed), forKey: key)
             return Text(attributed)
         }

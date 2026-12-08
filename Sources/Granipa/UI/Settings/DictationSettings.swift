@@ -65,9 +65,7 @@ struct DictationSettings: View {
                             title: dictationLocale == "auto"
                                 ? "Auto" : LanguageDetection.displayName(dictationLocale))
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                 }
 
                 SettingsDivider()
@@ -85,9 +83,7 @@ struct DictationSettings: View {
                         SettingsMenuLabel(
                             title: engine == "muse" ? "Muse cloud" : "On-device (Apple)")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                 }
 
                 if engine == "muse" || meetingSystemEngine == "muse" {
@@ -145,9 +141,7 @@ struct DictationSettings: View {
                     } label: {
                         SettingsMenuLabel(title: rewriteLabel)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                 }
 
                 if rewrite == "spacexai" {

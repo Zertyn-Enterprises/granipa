@@ -343,34 +343,6 @@ struct LiveTranscriptPanel: View {
     }
 }
 
-private struct PulsingDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let color: Color
-    @State private var dim = false
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 9, height: 9)
-            .opacity(reduceMotion ? 1 : (dim ? 0.32 : 1))
-            .onAppear { syncPulse() }
-            .onChange(of: reduceMotion) { syncPulse() }
-            .accessibilityHidden(true)
-    }
-
-    private func syncPulse() {
-        if reduceMotion {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { dim = false }
-        } else {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                dim = true
-            }
-        }
-    }
-}
-
 /// Isolated gated-RMS observer so `LiveRecordingView` never rebuilds on meter ticks.
 private struct LiveWaveformSparkline: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

@@ -31,9 +31,7 @@ struct ShortcutsSettings: View {
                     } label: {
                         SettingsMenuLabel(title: hyper.title)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                     .onChange(of: hyperRaw) {
                         WindowHyperKey.setCurrent(hyper)
                         ShortcutHub.shared.rebind()

@@ -171,39 +171,10 @@ struct MeetingOverviewView: View {
     }
 
     private func fullProgress(_ busy: OverviewPresentation.Busy) -> some View {
-        let fraction = busy == .processing ? app.processingProgress(for: meeting.id) : nil
-        return VStack(spacing: 10) {
-            if let fraction {
-                VStack(spacing: 8) {
-                    Text(
-                        fraction > 0
-                            ? "\(title(busy)) \(Int((fraction * 100).rounded()))%"
-                            : title(busy)
-                    )
-                    .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Theme.textPrimary)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
-                            Capsule()
-                                .fill(Theme.accent)
-                                .frame(width: max(4, geo.size.width * CGFloat(fraction)))
-                        }
-                    }
-                    .frame(width: 220, height: 3)
-                }
-            } else {
-                ProgressView()
-                    .controlSize(.regular)
-                Text(title(busy))
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-            }
-            Text(busy.detail)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textTertiary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        CenteredProcessingProgress(
+            title: title(busy),
+            detail: busy.detail,
+            progress: busy == .processing ? app.processingProgress(for: meeting.id) : nil)
     }
 
     private func populated(
@@ -242,29 +213,12 @@ struct MeetingOverviewView: View {
     }
 
     private func enhancementErrorBanner(_ message: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.statusFailed)
-            Text(message)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.textPrimary.opacity(0.88))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if let openAISettings {
-                Button("Open AI Settings") { openAISettings() }
-                    .font(.system(size: 12, weight: .medium))
-                    .granipaSecondaryControl()
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            Theme.statusFailed.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(Theme.statusFailed.opacity(0.24), lineWidth: 1))
+        InlineNoticeBanner(
+            tone: .warning,
+            icon: "exclamationmark.triangle",
+            text: message,
+            actionTitle: openAISettings == nil ? nil : "Open AI Settings",
+            onAction: openAISettings)
     }
 
     private func compactProgress(_ busy: OverviewPresentation.Busy) -> some View {
@@ -284,15 +238,7 @@ struct MeetingOverviewView: View {
                 }
             }
             if let fraction {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.07))
-                        Capsule()
-                            .fill(Theme.accent)
-                            .frame(width: max(4, geo.size.width * CGFloat(fraction)))
-                    }
-                }
-                .frame(height: 2.5)
+                ThinProgressBar(progress: fraction, trackColor: Color.white.opacity(0.07), height: 2.5)
             }
         }
         .padding(.horizontal, 12)
@@ -362,21 +308,9 @@ struct MeetingOverviewView: View {
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
                 if !summary.isEmpty {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(summary, forType: .string)
-                        ToastController.shared.show("Summary copied")
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 26, height: 26)
-                            .contentShape(Rectangle())
+                    StatefulCopyButton(help: "Copy summary", iconSize: 11.5, size: 26) {
+                        MeetingExporter.copyToPasteboard(summary, toast: "Summary copied")
                     }
-                    .buttonStyle(.plain)
-                    .hoverHighlight(cornerRadius: 6)
-                    .help("Copy summary")
-                    .accessibilityLabel("Copy summary")
                 }
                 enhanceButton(
                     title: summary.isEmpty ? "Enhance now" : "Re-enhance",
@@ -417,15 +351,10 @@ struct MeetingOverviewView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("View all action items")
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.06))
-                    Capsule()
-                        .fill(doneCount == items.count ? Theme.statusDone : Theme.accent)
-                        .frame(width: doneCount > 0 ? max(4, geo.size.width * ratio) : 0)
-                }
-            }
-            .frame(height: 2.5)
+            ThinProgressBar(
+                progress: Double(ratio),
+                tint: doneCount == items.count ? Theme.statusDone : Theme.accent,
+                height: 2.5)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(items.indices, id: \.self) { index in
                     ActionItemRow(item: items[index]) {
@@ -513,15 +442,12 @@ struct MeetingActionItemsView: View {
                         Text("\(doneCount) of \(items.count) completed")
                             .font(.system(size: 12).monospacedDigit())
                             .foregroundStyle(Theme.textSecondary)
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.06))
-                                Capsule()
-                                    .fill(doneCount == items.count ? Theme.statusDone : Theme.accent)
-                                    .frame(width: doneCount > 0 ? max(4, geo.size.width * ratio) : 0)
-                            }
-                        }
-                        .frame(maxWidth: 120, maxHeight: 3)
+                        ThinProgressBar(
+                            progress: Double(ratio),
+                            tint: doneCount == items.count ? Theme.statusDone : Theme.accent,
+                            height: 3
+                        )
+                        .frame(maxWidth: 120)
                         Spacer()
                     }
 
@@ -612,36 +538,10 @@ struct MeetingTranscriptView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if shown.isEmpty, live == nil, isProcessing {
-                let stageLabel = processingStage?.title ?? "Processing this recording…"
-                VStack(spacing: 10) {
-                    if let progress = processingProgress {
-                        Text(
-                            progress > 0
-                                ? "\(stageLabel) \(Int((progress * 100).rounded()))%"
-                                : stageLabel
-                        )
-                        .font(.system(size: 14, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.textPrimary)
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.08))
-                                Capsule()
-                                    .fill(Theme.accent)
-                                    .frame(width: max(4, geo.size.width * CGFloat(progress)))
-                            }
-                        }
-                        .frame(width: 220, height: 3)
-                    } else {
-                        ProgressView()
-                        Text(stageLabel)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                    Text("The transcript and AI notes appear when processing finishes.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                CenteredProcessingProgress(
+                    title: processingStage?.title ?? "Processing this recording…",
+                    detail: "The transcript and AI notes appear when processing finishes.",
+                    progress: processingProgress)
             } else if shown.isEmpty && live == nil {
                 VStack(spacing: 14) {
                     EmptyStateView(
@@ -812,17 +712,14 @@ struct MeetingTranscriptView: View {
             }
             .font(.system(size: 12, weight: .semibold))
             .granipaPrimaryControl()
-            Button {
+            IconActionButton(
+                systemImage: "xmark",
+                help: "Dismiss language notice",
+                size: 22,
+                iconSize: 10
+            ) {
                 dismissedMismatchLocale = suggested
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss language notice")
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
@@ -846,37 +743,10 @@ struct MeetingTranscriptView: View {
 
     private func toolbar(speakers: [String]) -> some View {
         HStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.textTertiary)
-                TextField("Search transcript", text: $search)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.textPrimary)
-                    .focused($searchFocused)
-                    .accessibilityLabel("Search transcript")
-                if !search.isEmpty {
-                    Button {
-                        search = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: Theme.controlHeight)
-            .background(
-                Theme.surfaceInput,
-                in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                    .stroke(searchFocused ? Theme.borderFocus : Theme.border, lineWidth: 1))
-
+            SearchFieldBar(
+                placeholder: "Search transcript",
+                text: $search,
+                focus: $searchFocused)
             speakerMenu(speakers: speakers)
         }
         .padding(.horizontal, 28)
@@ -895,20 +765,12 @@ struct MeetingTranscriptView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "person.2")
-                    .font(.system(size: 11))
-                Text(speakerFilter ?? "All speakers")
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .opacity(0.6)
-            }
-            .toolbarControl(active: speakerFilter != nil)
+            DropdownMenuChip(
+                title: speakerFilter ?? "All speakers",
+                icon: "person.2",
+                active: speakerFilter != nil)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textPrimary)
+        .neutralBorderlessMenu()
         .fixedSize()
         .disabled(speakers.isEmpty)
         .accessibilityLabel("Filter speakers")
@@ -963,41 +825,50 @@ struct MeetingTranscriptView: View {
     }
 
     private func failed(message: String, retry: @escaping () -> Void) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "xmark.circle")
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(Theme.statusFailed)
-            Text("Transcription failed")
-                .font(.system(size: 14.5, weight: .medium))
-                .foregroundStyle(Theme.textPrimary)
-            Text(message)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-            Button("Retry", action: retry)
+        errorState(icon: "xmark.circle", title: "Transcription failed", message: message, button: "Retry", action: retry)
+    }
+
+    private func loadFailed(message: String) -> some View {
+        errorState(icon: "exclamationmark.triangle", title: "Couldn't load the transcript", message: message, button: "Try Again", action: onRetry)
+    }
+
+    private func errorState(
+        icon: String, title: String, message: String, button: String, action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 12) {
+            EmptyStateView(icon: icon, title: title, message: message)
+            Button(button, action: action)
                 .font(.system(size: 12.5, weight: .medium))
                 .granipaSecondaryControl()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private func loadFailed(message: String) -> some View {
+private struct CenteredProcessingProgress: View {
+    let title: String
+    let detail: String
+    let progress: Double?
+
+    var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(Theme.statusFailed)
-            Text("Couldn't load the transcript")
-                .font(.system(size: 14.5, weight: .medium))
-                .foregroundStyle(Theme.textPrimary)
-            Text(message)
+            if let progress {
+                VStack(spacing: 8) {
+                    Text(progress > 0 ? "\(title) \(Int((progress * 100).rounded()))%" : title)
+                        .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                    ThinProgressBar(progress: progress, trackColor: Color.white.opacity(0.08), height: 3)
+                        .frame(width: 220)
+                }
+            } else {
+                ProgressView()
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+            }
+            Text(detail)
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.textTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-            Button("Try Again", action: onRetry)
-                .font(.system(size: 12.5, weight: .medium))
-                .granipaSecondaryControl()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

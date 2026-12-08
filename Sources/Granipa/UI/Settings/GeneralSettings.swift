@@ -15,6 +15,10 @@ struct GeneralSettings: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var supportedLocales: [Locale] = []
     @State private var notificationsDenied = false
+    @State private var storageSummary: AudioStorageSummary?
+    @State private var pendingPurgeDays: Int?
+    @State private var showPurgeConfirm = false
+    @State private var isPurgingAudio = false
 
     private var probeSelection: [String] {
         probeLocalesRaw.split(separator: ",")
@@ -50,9 +54,7 @@ struct GeneralSettings: View {
                             title: defaultLocale == "auto"
                                 ? "Auto-detect" : LanguageDetection.displayName(defaultLocale))
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                 }
 
                 if defaultLocale == "auto" {
@@ -169,9 +171,7 @@ struct GeneralSettings: View {
                             title: meetingSystemEngine == "muse"
                                 ? "Muse (cloud)" : "On-device (Apple)")
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                     .disabled(!liveMeetingASR)
                 }
 
@@ -218,9 +218,7 @@ struct GeneralSettings: View {
                     } label: {
                         SettingsMenuLabel(title: autoStopLabel)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
                     .disabled(!meetingDetection)
                 }
             }
@@ -238,9 +236,34 @@ struct GeneralSettings: View {
                     } label: {
                         SettingsMenuLabel(title: retentionLabel)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .tint(Theme.textPrimary)
+                    .neutralBorderlessMenu()
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "Saved audio on disk",
+                    subtitle: storageSummary?.descriptionText ?? "Calculating…"
+                ) {
+                    Menu {
+                        Button("Older than 30 days") {
+                            pendingPurgeDays = 30
+                            showPurgeConfirm = true
+                        }
+                        Button("Older than 90 days") {
+                            pendingPurgeDays = 90
+                            showPurgeConfirm = true
+                        }
+                        Divider()
+                        Button("All saved audio", role: .destructive) {
+                            pendingPurgeDays = nil
+                            showPurgeConfirm = true
+                        }
+                    } label: {
+                        SettingsMenuLabel(title: isPurgingAudio ? "Cleaning…" : "Free space")
+                    }
+                    .neutralBorderlessMenu()
+                    .disabled(isPurgingAudio || (storageSummary?.fileCount ?? 0) == 0)
                 }
 
                 SettingsDivider()
@@ -264,11 +287,38 @@ struct GeneralSettings: View {
         }
         .task {
             notificationsDenied = await NotificationManager.authorizationDenied()
+            async let storageTask = inspectAudioStorage()
             let locales = await SpeechTranscriber.supportedLocales
             supportedLocales = dedupeByLanguage(locales).sorted {
                 LanguageDetection.displayName($0.identifier(.bcp47))
                     < LanguageDetection.displayName($1.identifier(.bcp47))
             }
+            storageSummary = await storageTask
+        }
+        .confirmationDialog(
+            purgeDialogTitle,
+            isPresented: $showPurgeConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete audio files", role: .destructive) {
+                let days = pendingPurgeDays
+                isPurgingAudio = true
+                Task {
+                    let result = await app.purgeSavedAudio(olderThanDays: days)
+                    storageSummary = await inspectAudioStorage()
+                    isPurgingAudio = false
+                    if result.count == 0 {
+                        ToastController.shared.show("No matching audio files to remove")
+                    } else {
+                        let freed = AudioStorage.formatBytes(result.freedBytes)
+                        let label = result.count == 1 ? "1 recording" : "\(result.count) recordings"
+                        ToastController.shared.show("Freed \(freed) from \(label)")
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Transcripts, AI notes, and action items stay untouched. Only .m4a audio files are deleted.")
         }
     }
 
@@ -287,6 +337,20 @@ struct GeneralSettings: View {
         case 90: "90 days"
         default: "Forever"
         }
+    }
+
+    private var purgeDialogTitle: String {
+        if let days = pendingPurgeDays {
+            return "Delete audio older than \(days) days?"
+        }
+        return "Delete all saved audio?"
+    }
+
+    private func inspectAudioStorage() async -> AudioStorageSummary {
+        await Task.detached(priority: .utility) {
+            guard let root = try? AppPaths.audioRootURL() else { return .empty }
+            return AudioStorage.inspect(rootDirectory: root)
+        }.value
     }
 
     private var computerAudioHelp: String {

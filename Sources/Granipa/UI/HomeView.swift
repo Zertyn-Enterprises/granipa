@@ -156,7 +156,6 @@ struct LibraryMetaRow: View {
     var hasAudio = false
     var openActionItems = 0
     var duration: String? = nil
-    let date: Date
 
     var body: some View {
         HStack(spacing: 6) {
@@ -393,13 +392,8 @@ struct HomeView: View {
             searchInFlight = true
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
-            let searchTask = Task.detached(priority: .userInitiated) {
+            let hits = await TaskSupport.runDetached(priority: .userInitiated) {
                 (try? db.searchMeetingHits(query: query)) ?? []
-            }
-            let hits = await withTaskCancellationHandler {
-                await searchTask.value
-            } onCancel: {
-                searchTask.cancel()
             }
             guard MeetingLibrary.acceptSearch(
                 finishedQuery: query,
@@ -415,13 +409,8 @@ struct HomeView: View {
                 fileStatuses = [:]
                 return
             }
-            let statusTask = Task.detached(priority: .utility) {
+            let resolved = await TaskSupport.runDetached(priority: .utility) {
                 MeetingLibrary.fileStatuses(for: paths)
-            }
-            let resolved = await withTaskCancellationHandler {
-                await statusTask.value
-            } onCancel: {
-                statusTask.cancel()
             }
             guard !Task.isCancelled else { return }
             fileStatuses = resolved
@@ -438,40 +427,13 @@ struct HomeView: View {
     }
 
     private func aiAuthNoticeBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.statusFailed)
-            Text(message)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary.opacity(0.9))
-                .lineLimit(2)
-            Spacer(minLength: 8)
-            if let openAISettings {
-                Button("AI Settings") { openAISettings() }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .granipaSecondaryControl()
-            }
-            Button {
-                app.dismissedProviderIssue = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss notice")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            Theme.statusFailed.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(Theme.statusFailed.opacity(0.22), lineWidth: 1))
+        InlineNoticeBanner(
+            tone: .warning,
+            icon: "exclamationmark.triangle",
+            text: message,
+            actionTitle: openAISettings == nil ? nil : "AI Settings",
+            onAction: openAISettings,
+            onDismiss: { app.dismissedProviderIssue = true })
     }
 
     private func pendingEnhanceBanner(ids: [String]) -> some View {
@@ -510,15 +472,7 @@ struct HomeView: View {
                     .foregroundStyle(Theme.textTertiary)
                     .buttonStyle(.plain)
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.06))
-                    Capsule()
-                        .fill(Theme.accent)
-                        .frame(width: max(4, geo.size.width * ratio))
-                }
-            }
-            .frame(height: 2.5)
+            ThinProgressBar(progress: Double(ratio), height: 2.5)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -600,8 +554,6 @@ private struct HomeFilterCounts {
 }
 
 private struct HomeLibraryFilterStrip: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var filterNamespace
     let selection: HomeLibraryFilter
     let counts: HomeFilterCounts
     var canAsk = false
@@ -609,48 +561,15 @@ private struct HomeLibraryFilterStrip: View {
     let onSelect: (HomeLibraryFilter) -> Void
 
     var body: some View {
-        HStack(spacing: 18) {
-            ForEach(HomeLibraryFilter.allCases) { item in
-                let isSelected = selection == item
-                let count = counts.value(for: item)
-                Button {
-                    if reduceMotion {
-                        onSelect(item)
-                    } else {
-                        withAnimation(.easeOut(duration: Theme.motionFast)) {
-                            onSelect(item)
-                        }
-                    }
-                } label: {
-                    VStack(spacing: 7) {
-                        HStack(spacing: 5) {
-                            Text(item.title)
-                                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
-                            if count > 0 {
-                                Text("\(count)")
-                                    .font(.system(size: 11.5).monospacedDigit())
-                                    .foregroundStyle(Theme.textTertiary)
-                            }
-                        }
-                        ZStack {
-                            Color.clear.frame(height: 1.5)
-                            if isSelected {
-                                Rectangle()
-                                    .fill(Theme.textPrimary)
-                                    .frame(height: 1.5)
-                                    .matchedGeometryEffect(id: "filter-underline", in: filterNamespace)
-                            }
-                        }
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-            Spacer(minLength: 8)
+        UnderlinedTabStrip(
+            items: HomeLibraryFilter.allCases.map {
+                UnderlinedTabItem(id: $0, title: $0.title, count: counts.value(for: $0))
+            },
+            selection: selection,
+            underlineColor: Theme.textPrimary,
+            underlineID: "filter-underline",
+            onSelect: onSelect
+        ) {
             if canAsk {
                 Button(action: onAsk) {
                     Label("Ask", systemImage: "text.bubble")
@@ -660,14 +579,11 @@ private struct HomeLibraryFilterStrip: View {
                         .padding(.vertical, 4)
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressFadeButtonStyle())
                 .hoverHighlight(cornerRadius: 6)
                 .padding(.bottom, 5)
                 .help("Ask a question across these meetings")
             }
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Library filter")
@@ -778,8 +694,10 @@ private struct HomeTasksView: View {
 
 private struct HeroEventCard: View {
     @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let event: CalendarMeeting
     var remainingTodayCount = 0
+    @State private var showBrief = false
 
     private var isHappeningNow: Bool {
         let now = Date.now
@@ -794,74 +712,151 @@ private struct HeroEventCard: View {
     }
 
     var body: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .center, spacing: 0) {
-                Text(event.start, format: .dateTime.month(.abbreviated))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textTertiary)
-                    .textCase(.uppercase)
-                Text(event.start, format: .dateTime.day())
-                    .font(.system(size: 18, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Theme.textPrimary)
-            }
-            .frame(width: 44, height: 44)
-            .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.border, lineWidth: 1))
+        let brief = PreMeetingBrief.match(for: event, in: app.meetings)
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                VStack(alignment: .center, spacing: 0) {
+                    Text(event.start, format: .dateTime.month(.abbreviated))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textTertiary)
+                        .textCase(.uppercase)
+                    Text(event.start, format: .dateTime.day())
+                        .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.border, lineWidth: 1))
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(isHappeningNow ? Theme.statusDone : Theme.accent)
-                        .frame(width: 6, height: 6)
-                    Text(timingLabel)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textSecondary)
-                    Text("·")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textTertiary)
-                    Text(
-                        "\(event.start, format: .dateTime.hour().minute()) – \(event.end, format: .dateTime.hour().minute())"
-                    )
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(Theme.textTertiary)
-                    if remainingTodayCount > 0 {
-                        Text("· +\(remainingTodayCount) later")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isHappeningNow ? Theme.statusDone : Theme.accent)
+                            .frame(width: 6, height: 6)
+                        Text(timingLabel)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textSecondary)
+                        Text("·")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.textTertiary)
+                        Text(
+                            "\(event.start, format: .dateTime.hour().minute()) – \(event.end, format: .dateTime.hour().minute())"
+                        )
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(Theme.textTertiary)
+                        if remainingTodayCount > 0 {
+                            Text("· +\(remainingTodayCount) later")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
                     }
+                    Text(event.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
                 }
-                Text(event.title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 8) {
+                    if let url = event.joinURL {
+                        Link(destination: url) {
+                            Text("Join")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .granipaSecondaryControl()
+                    }
+                    Button {
+                        app.startRecording(fromEvent: event)
+                    } label: {
+                        Label("Record", systemImage: "record.circle")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .granipaPrimaryControl()
+                    .disabled(app.recorder.isBusy)
+                    .accessibilityLabel("Record")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            if let brief {
+                Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+                preMeetingBriefStrip(brief)
+            }
+        }
+        .card(cornerRadius: Theme.radiusM)
+    }
+
+    private func preMeetingBriefStrip(_ brief: PreMeetingBrief) -> some View {
+        let taskCount = brief.openTasks.count
+        let dateStr = brief.meeting.createdAt.formatted(.dateTime.month(.abbreviated).day())
+        let meta = taskCount == 0
+            ? "Last: \(dateStr)"
+            : "Last: \(dateStr) · \(taskCount == 1 ? "1 open task" : "\(taskCount) open tasks")"
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    if reduceMotion {
+                        showBrief.toggle()
+                    } else {
+                        withAnimation(Theme.easeOutCurve) { showBrief.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .rotationEffect(.degrees(showBrief ? 90 : 0))
+                        Text(meta)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.textSecondary)
+                        if !showBrief, let preview = brief.preview {
+                            Text("— \(preview)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button("Open") {
+                    app.selectedMeetingID = brief.meeting.id
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+                .hoverHighlight(cornerRadius: 5)
             }
 
-            Spacer(minLength: 12)
-
-            HStack(spacing: 8) {
-                if let url = event.joinURL {
-                    Link(destination: url) {
-                        Text("Join")
-                            .font(.system(size: 12.5, weight: .medium))
+            if showBrief {
+                if let preview = brief.preview {
+                    Text(preview)
+                        .font(.system(size: 12.5))
+                        .lineSpacing(2.5)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(3)
+                }
+                if !brief.openTasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(brief.openTasks.prefix(4)) { entry in
+                            ActionItemRow(item: entry.item) {
+                                app.toggleActionItem(meetingID: brief.meeting.id, index: entry.index)
+                            }
+                        }
                     }
-                    .granipaSecondaryControl()
+                    .padding(.top, 2)
                 }
-                Button {
-                    app.startRecording(fromEvent: event)
-                } label: {
-                    Label("Record", systemImage: "record.circle")
-                        .font(.system(size: 12.5, weight: .semibold))
-                }
-                .granipaPrimaryControl()
-                .disabled(app.recorder.isBusy)
-                .accessibilityLabel("Record")
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .card(cornerRadius: Theme.radiusM)
+        .padding(.vertical, 9.5)
+        .background(Color.white.opacity(0.018))
     }
 }
 
@@ -873,112 +868,48 @@ private struct HomeRowQuickActions: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            quickButton("doc.on.doc", help: "Copy transcript") {
+            IconActionButton(systemImage: "doc.on.doc", help: "Copy transcript", size: 24) {
                 if let db = app.database {
                     MeetingExporter.copyTranscript(meeting: meeting, database: db)
                 }
             }
-            quickButton("square.and.arrow.up", help: "Export Markdown") {
+            IconActionButton(systemImage: "square.and.arrow.up", help: "Export Markdown", size: 24) {
                 if let db = app.database {
                     MeetingExporter.exportViaSavePanel(
                         meeting: meeting, database: db, folder: folder)
                 }
             }
             if let requestDeletion {
-                quickButton("trash", help: "Delete", destructive: true) {
+                IconActionButton(systemImage: "trash", help: "Delete", size: 24, destructive: true) {
                     requestDeletion(meeting.id)
                 }
             }
         }
     }
-
-    private func quickButton(
-        _ icon: String,
-        help: String,
-        destructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        QuickActionIconButton(
-            icon: icon,
-            help: help,
-            destructive: destructive,
-            action: action)
-    }
 }
 
-private struct QuickActionIconButton: View {
-    let icon: String
-    let help: String
-    var destructive = false
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .regular))
-                .foregroundStyle(
-                    hovering
-                        ? (destructive ? Theme.statusListening : Theme.textPrimary)
-                        : Theme.textSecondary
-                )
-                .frame(width: 24, height: 24)
-                .background(
-                    hovering ? Color.white.opacity(0.08) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
-
-private struct HomeMeetingRow: View {
+/// Unified row container shared by `HomeMeetingRow`, `NotesLibraryRow`, and `FilesLibraryRow`.
+struct MeetingRowShell<Middle: View>: View {
     @Environment(AppState.self) private var app
-    @State private var hovering = false
     let meeting: Meeting
-    var searchHit: MeetingSearchHit? = nil
-    var searchQuery: String = ""
+    let fallbackIcon: String
+    var liveIndicatorColor: Color? = nil
+    var showQuickActions = false
+    let onOpen: () -> Void
+    @ViewBuilder var middle: () -> Middle
+    let meta: LibraryMetaRow
+    @State private var hovering = false
 
     var body: some View {
         let folder = app.folder(for: meeting)
-        let phase = app.pipelinePhase(for: meeting)
-        let hasAudio = meeting.audioMicPath != nil || meeting.audioSystemPath != nil
-        let hasAI = meeting.enhancedNotesMarkdown?.contains(where: { !$0.isWhitespace }) == true
-        let openTasks =
-            meeting.actionItemsJSON.map { json in
-                json.count > 2 ? ActionItem.decodeList(from: json).count { $0.done != true } : 0
-            } ?? 0
-        let excerpt = LibraryCopy.excerpt(
-            summary: meeting.summary,
-            enhancedNotesMarkdown: meeting.enhancedNotesMarkdown,
-            notesMarkdown: meeting.notesMarkdown)
-        let duration = MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)
-
-        Button {
-            if let segID = searchHit?.matchedSegmentID {
-                app.openMeeting(
-                    meeting.id,
-                    jumpingTo: TranscriptJump(
-                        meetingID: meeting.id,
-                        segmentID: segID,
-                        seconds: searchHit?.matchedStartSeconds,
-                        highlightQuery: searchQuery))
-            } else {
-                app.selectedMeetingID = meeting.id
-            }
-        } label: {
+        let timeLabel = meeting.createdAt.formatted(.dateTime.hour().minute())
+        Button(action: onOpen) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    AvatarView(
-                        letterSource: meeting.title,
-                        fallbackIcon: hasAudio ? "waveform" : "square.and.pencil",
-                        size: 34)
-                    if phase.isLive {
+                    AvatarView(letterSource: meeting.title, fallbackIcon: fallbackIcon, size: 34)
+                    if let liveIndicatorColor {
                         Circle()
-                            .fill(phase.color)
+                            .fill(liveIndicatorColor)
                             .frame(width: 9, height: 9)
                             .overlay(Circle().stroke(Theme.surfaceCard, lineWidth: 1.5))
                             .offset(x: 2, y: 2)
@@ -993,53 +924,22 @@ private struct HomeMeetingRow: View {
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         Spacer(minLength: 8)
-                        ZStack(alignment: .trailing) {
-                            Text(meeting.createdAt, format: .dateTime.hour().minute())
+                        if showQuickActions {
+                            HoverTimestampSwap(timestamp: timeLabel, hovering: hovering, height: 20) {
+                                HomeRowQuickActions(meeting: meeting, folder: folder)
+                                    .accessibilityHidden(!hovering)
+                            }
+                        } else {
+                            Text(timeLabel)
                                 .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(Theme.textTertiary)
-                                .opacity(hovering ? 0 : 1)
-                            HomeRowQuickActions(meeting: meeting, folder: folder)
-                                .opacity(hovering ? 1 : 0)
-                                .allowsHitTesting(hovering)
-                                .accessibilityHidden(!hovering)
                         }
-                        .frame(height: 20)
-                        .animation(.easeOut(duration: Theme.motionFast), value: hovering)
                     }
-                    if let snippet = searchHit?.matchedSnippet,
-                        let start = searchHit?.matchedStartSeconds
-                    {
-                        let stamp = LiveStageFormat.elapsed(
-                            start.isFinite && start > 0 ? Int(start.rounded(.down)) : 0)
-                        let speaker = searchHit?.matchedSpeaker ?? ""
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(speaker.isEmpty ? stamp : "\(stamp) · \(speaker)")
-                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(Theme.accent.opacity(0.9))
-                            Text("“\(snippet)”")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(Theme.textSecondary)
-                                .lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else if let excerpt {
-                        Text(excerpt)
-                            .font(.system(size: 13))
-                            .lineSpacing(2)
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    LibraryMetaRow(
-                        status: phase.isLive ? phase.label : nil,
-                        statusColor: phase.color,
-                        folder: folder?.name,
-                        hasAINotes: hasAI,
-                        hasAudio: hasAudio,
-                        openActionItems: openTasks,
-                        duration: duration,
-                        date: meeting.createdAt)
-                    .padding(.top, 2)
+                    .frame(height: 20)
+
+                    middle()
+
+                    meta.padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1056,12 +956,137 @@ private struct HomeMeetingRow: View {
     }
 }
 
+private struct HomeMeetingRow: View {
+    @Environment(AppState.self) private var app
+    let meeting: Meeting
+    var searchHit: MeetingSearchHit? = nil
+    var searchQuery: String = ""
+
+    var body: some View {
+        let folder = app.folder(for: meeting)
+        let phase = app.pipelinePhase(for: meeting)
+        let openTasks = meeting.actionItemsJSON.map { json in
+            json.count > 2 ? ActionItem.decodeList(from: json).count { $0.done != true } : 0
+        } ?? 0
+        let excerpt = LibraryCopy.excerpt(
+            summary: meeting.summary,
+            enhancedNotesMarkdown: meeting.enhancedNotesMarkdown,
+            notesMarkdown: meeting.notesMarkdown)
+
+        MeetingRowShell(
+            meeting: meeting,
+            fallbackIcon: meeting.hasAudio ? "waveform" : "square.and.pencil",
+            liveIndicatorColor: phase.isLive ? phase.color : nil,
+            showQuickActions: true,
+            onOpen: {
+                if let segID = searchHit?.matchedSegmentID {
+                    app.openMeeting(
+                        meeting.id,
+                        jumpingTo: TranscriptJump(
+                            meetingID: meeting.id,
+                            segmentID: segID,
+                            seconds: searchHit?.matchedStartSeconds,
+                            highlightQuery: searchQuery))
+                } else {
+                    app.selectedMeetingID = meeting.id
+                }
+            },
+            middle: {
+                if let snippet = searchHit?.matchedSnippet,
+                    let start = searchHit?.matchedStartSeconds
+                {
+                    let stamp = LiveStageFormat.elapsed(
+                        start.isFinite && start > 0 ? Int(start.rounded(.down)) : 0)
+                    let speaker = searchHit?.matchedSpeaker ?? ""
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(speaker.isEmpty ? stamp : "\(stamp) · \(speaker)")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.accent.opacity(0.9))
+                        Text("“\(snippet)”")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let excerpt {
+                    Text(excerpt)
+                        .font(.system(size: 13))
+                        .lineSpacing(2)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            },
+            meta: LibraryMetaRow(
+                status: phase.isLive ? phase.label : nil,
+                statusColor: phase.color,
+                folder: folder?.name,
+                hasAINotes: meeting.hasEnhancedNotes,
+                hasAudio: meeting.hasAudio,
+                openActionItems: openTasks,
+                duration: MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)))
+    }
+}
+
+/// Shared export & formatted-copy menu items reused in context menus and detail overflow.
+struct MeetingExportMenuItems: View {
+    let meeting: Meeting
+    let database: AppDatabase?
+    let folder: Folder?
+    var beforeExport: () -> Void = {}
+
+    var body: some View {
+        Button("Export as Markdown…") {
+            beforeExport()
+            if let database {
+                MeetingExporter.exportViaSavePanel(meeting: meeting, database: database, folder: folder)
+            }
+        }
+        .accessibilityLabel("Export as Markdown")
+        Menu("Export more…") {
+            Button("Subtitles (.srt)…") {
+                if let database {
+                    MeetingExporter.exportSubtitlesViaSavePanel(
+                        meeting: meeting, database: database, format: "srt")
+                }
+            }
+            Button("Subtitles (.vtt)…") {
+                if let database {
+                    MeetingExporter.exportSubtitlesViaSavePanel(
+                        meeting: meeting, database: database, format: "vtt")
+                }
+            }
+            if meeting.hasAudio {
+                Divider()
+                Button("Mixed audio (.m4a)…") {
+                    MeetingExporter.exportAudioViaSavePanel(meeting: meeting)
+                }
+            }
+        }
+        Button("Copy transcript") {
+            if let database {
+                MeetingExporter.copyTranscript(meeting: meeting, database: database)
+            }
+        }
+        Menu("Copy for…") {
+            Button("Slack") {
+                beforeExport()
+                MeetingExporter.copyForSlack(meeting: meeting, folder: folder)
+            }
+            Button("Notion") {
+                beforeExport()
+                if let database {
+                    MeetingExporter.copyForNotion(meeting: meeting, database: database, folder: folder)
+                }
+            }
+        }
+    }
+}
+
 struct MeetingRowContextMenu: View {
     @Environment(AppState.self) private var app
     @Environment(\.requestMeetingDeletion) private var requestDeletion
     let meeting: Meeting
-
-    private var folder: Folder? { app.folder(for: meeting) }
 
     var body: some View {
         Menu("Move to folder") {
@@ -1074,17 +1099,7 @@ struct MeetingRowContextMenu: View {
                 }
             }
         }
-        Button("Export as Markdown…") {
-            if let db = app.database {
-                MeetingExporter.exportViaSavePanel(
-                    meeting: meeting, database: db, folder: folder)
-            }
-        }
-        Button("Copy transcript") {
-            if let db = app.database {
-                MeetingExporter.copyTranscript(meeting: meeting, database: db)
-            }
-        }
+        MeetingExportMenuItems(meeting: meeting, database: app.database, folder: app.folder(for: meeting))
         if let requestDeletion {
             Button("Delete", role: .destructive) {
                 requestDeletion(meeting.id)

@@ -20,8 +20,6 @@ enum Theme {
     static let titleSize: CGFloat = 32
     static let sectionSize: CGFloat = 16
 
-    static let bg = Color(hex: bgHex)
-    static let bgSidebar = Color(hex: bgSidebarHex)
     static let card = Color(hex: cardHex)
 
     // Restrained matte charcoal surface hierarchy (no gradients or aurora washes).
@@ -49,7 +47,6 @@ enum Theme {
     static let accentLight = Color(hex: 0xF47044)
     static let accentSoft = accent.opacity(0.12)
     static let accentBorder = accent.opacity(0.34)
-    static let accentGlow = accent.opacity(accentGlowOpacity)
 
     static let textPrimary = Color.white.opacity(0.92)
     static let textSecondary = Color.white.opacity(0.58)
@@ -87,6 +84,12 @@ enum Theme {
 
     static let motionFast: TimeInterval = 0.08
     static let motionNormal: TimeInterval = 0.15
+
+    // Tactile easing & spring physics mirrored from zertyn-ui (gated on reduceMotion).
+    static let easeOutCurve = Animation.timingCurve(0.16, 1, 0.3, 1, duration: 0.22)
+    static let springPress = Animation.interpolatingSpring(mass: 0.6, stiffness: 500, damping: 30)
+    static let springSwap = Animation.interpolatingSpring(mass: 0.55, stiffness: 460, damping: 30)
+    static let springLayout = Animation.interpolatingSpring(mass: 0.6, stiffness: 360, damping: 32)
 
     // Desaturated tones for speaker differentiation and folder dots.
     private static let avatarPalette: [Color] = [
@@ -203,7 +206,7 @@ struct PressFadeButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.80 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.992 : 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
+                reduceMotion ? nil : Theme.springPress,
                 value: configuration.isPressed)
     }
 }
@@ -234,7 +237,7 @@ struct GranipaPrimaryButtonStyle: ButtonStyle {
             }
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
+                reduceMotion ? nil : Theme.springPress,
                 value: configuration.isPressed)
             .animation(
                 reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
@@ -271,7 +274,7 @@ struct GranipaSecondaryButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.82 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
             .animation(
-                reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
+                reduceMotion ? nil : Theme.springPress,
                 value: configuration.isPressed)
             .animation(
                 reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
@@ -331,37 +334,6 @@ struct KeycapBadge: View {
                 Color.white.opacity(0.045),
                 in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             .accessibilityHidden(true)
-    }
-}
-
-/// Quiet metadata pill for source apps, folders, or semantic status.
-struct MetadataBadge: View {
-    let text: String
-    var icon: String? = nil
-    var tint: Color? = nil
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(tint ?? Theme.textTertiary)
-            } else if let tint {
-                Circle()
-                    .fill(tint)
-                    .frame(width: 5, height: 5)
-            }
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-        }
-        .foregroundStyle(Theme.textSecondary)
-        .padding(.horizontal, 7.5)
-        .padding(.vertical, 2.5)
-        .background(Color.white.opacity(0.045), in: Capsule(style: .continuous))
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(Theme.borderSubtle, lineWidth: 1))
     }
 }
 

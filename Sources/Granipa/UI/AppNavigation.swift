@@ -294,12 +294,7 @@ enum MeetingLibrary {
     }
 
     static func dayGroups(from meetings: [Meeting]) -> [(day: Date, meetings: [Meeting])] {
-        let grouped = Dictionary(grouping: meetings) {
-            Calendar.current.startOfDay(for: $0.createdAt)
-        }
-        return grouped
-            .sorted { $0.key > $1.key }
-            .map { (day: $0.key, meetings: $0.value.sorted { $0.createdAt > $1.createdAt }) }
+        meetings.groupedByDayDescending(date: \.createdAt).map { (day: $0.day, meetings: $0.items) }
     }
 
     static func durationLabel(from start: Date?, to end: Date?) -> String? {

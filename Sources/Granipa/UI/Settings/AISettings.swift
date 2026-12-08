@@ -7,6 +7,7 @@ struct AISettings: View {
     @AppStorage("inferSpeakerNames") private var inferSpeakerNames = true
     @AppStorage(Glossary.defaultsKey) private var glossaryRaw = ""
     @State private var resolvedPaths: [String: String] = [:]
+    @State private var voiceprints: [SpeakerVoiceprint] = []
     @State private var refreshTick = 0
 
     var body: some View {
@@ -59,6 +60,28 @@ struct AISettings: View {
                     subtitle: "Replaces generic labels when names come up in conversation.",
                     isOn: $inferSpeakerNames,
                     disabled: !diarizationEnabled)
+                if !voiceprints.isEmpty {
+                    SettingsDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Remembered voices")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Text("\(voiceprints.count)")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        ForEach(voiceprints) { vp in
+                            VoiceprintRow(voiceprint: vp) {
+                                try? app.database?.deleteVoiceprint(id: vp.id)
+                                voiceprints.removeAll { $0.id == vp.id }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
             }
 
             SettingsGroup(
@@ -74,17 +97,7 @@ struct AISettings: View {
             ) {
                 TextEditor(text: $glossaryRaw)
                     .font(.system(size: 12.5))
-                    .lineSpacing(4)
-                    .foregroundStyle(Theme.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .padding(10)
-                    .frame(minHeight: 76, maxHeight: 130)
-                    .background(
-                        Theme.surfaceInput,
-                        in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                            .stroke(Theme.border, lineWidth: 1))
+                    .recessedEditor(minHeight: 76, maxHeight: 130)
                     .overlay(alignment: .topLeading) {
                         if glossaryRaw.isEmpty {
                             Text("e.g. Zertyn, Grañipa, Paveto, Brian")
@@ -110,6 +123,10 @@ struct AISettings: View {
             }.value
             guard !Task.isCancelled else { return }
             resolvedPaths = found
+            voiceprints = (try? app.database?.fetchVoiceprints()) ?? []
+        }
+        .onChange(of: app.speakerRenameRevision) {
+            voiceprints = (try? app.database?.fetchVoiceprints()) ?? []
         }
     }
 }
@@ -153,11 +170,9 @@ private struct ProviderRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Copy sign-in command & open Terminal") {
                         let cmd = spec.id == "grok" ? "grok login" : spec.executableName
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(cmd, forType: .string)
+                        MeetingExporter.copyToPasteboard(cmd, toast: "Copied \"\(cmd)\" — paste in Terminal")
                         NSWorkspace.shared.open(
                             URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
-                        ToastController.shared.show("Copied \"\(cmd)\" — paste in Terminal")
                     }
                     .font(.system(size: 11.5, weight: .medium))
                     .granipaSecondaryControl()
@@ -254,9 +269,7 @@ private struct ProviderRow: View {
             }
         } else if let install = spec.installCommand {
             Button("Copy install") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(install, forType: .string)
-                ToastController.shared.show("Install command copied")
+                MeetingExporter.copyToPasteboard(install, toast: "Install command copied")
             }
             .font(.system(size: 11.5, weight: .medium))
             .granipaSecondaryControl()
@@ -277,14 +290,8 @@ private struct ProviderRow: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 let raw = error.localizedDescription
-                let lower = raw.lowercased()
-                let authHint =
-                    lower.contains("login") || lower.contains("logged in")
-                    || lower.contains("not logged") || lower.contains("sign in")
-                    || lower.contains("auth") || lower.contains("credential")
-                    || lower.contains("api key") || lower.contains("token expired")
-                    || lower.contains("401")
-                let prefix = authHint ? "Not signed in. \(spec.loginHint) " : ""
+                let prefix = MeetingProcessor.looksLikeAuthFailure(raw)
+                    ? "Not signed in. \(spec.loginHint) " : ""
                 testState = .failed(prefix + String(raw.prefix(180)))
             }
         }
@@ -405,17 +412,7 @@ private struct TemplateEditor: View {
 
             TextEditor(text: $template.prompt)
                 .font(.system(size: 13))
-                .lineSpacing(4)
-                .foregroundStyle(Theme.textPrimary)
-                .scrollContentBackground(.hidden)
-                .padding(10)
-                .frame(minHeight: 170)
-                .background(
-                    Theme.surfaceInput,
-                    in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                        .stroke(Theme.border, lineWidth: 1))
+                .recessedEditor(minHeight: 170)
         }
         .padding(16)
     }
@@ -431,5 +428,37 @@ private struct TemplateEditor: View {
                     .granipaSecondaryControl()
             }
         }
+    }
+}
+
+private struct VoiceprintRow: View {
+    let voiceprint: SpeakerVoiceprint
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            AvatarView(letterSource: voiceprint.name, size: 22)
+            Text(voiceprint.name)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+            Spacer()
+            Text(voiceprint.sampleCount == 1 ? "1 meeting" : "\(voiceprint.sampleCount) meetings")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+            IconActionButton(
+                systemImage: "xmark",
+                help: "Forget voice for \(voiceprint.name)",
+                size: 20,
+                iconSize: 9.5,
+                destructive: true,
+                action: onDelete)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Theme.surfaceInput, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(Theme.borderSubtle, lineWidth: 1))
     }
 }

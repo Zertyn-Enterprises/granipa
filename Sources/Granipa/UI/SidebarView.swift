@@ -248,15 +248,11 @@ struct SidebarView: View {
                     }
                 }
                 if let progress {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.08))
-                            Capsule()
-                                .fill(Theme.accent)
-                                .frame(width: max(3, geo.size.width * CGFloat(progress)))
-                        }
-                    }
-                    .frame(height: 2)
+                    ThinProgressBar(
+                        progress: progress,
+                        trackColor: Color.white.opacity(0.08),
+                        height: 2,
+                        minWidth: 3)
                 }
             }
             .padding(.horizontal, 10)
@@ -293,19 +289,9 @@ struct SidebarView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
             Spacer(minLength: 0)
-            Button {
+            IconActionButton(systemImage: "plus", help: "Add folder", size: 20, iconSize: 11) {
                 showNewFolder = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .hoverHighlight(cornerRadius: 5)
-            .help("Add folder")
-            .accessibilityLabel("Add folder")
         }
         .padding(.leading, 9)
         .padding(.trailing, 3)
@@ -313,38 +299,12 @@ struct SidebarView: View {
 
     private var searchField: some View {
         @Bindable var app = app
-        return HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textTertiary)
-            TextField("Search", text: $app.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.textPrimary)
-                .focused($searchFocused)
-                .accessibilityLabel("Search Grañipa")
-            if !app.searchQuery.isEmpty {
-                Button {
-                    app.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            } else if !searchFocused {
-                KeycapBadge(label: "⌘K")
-            }
-        }
-        .padding(.vertical, 6.5)
-        .padding(.horizontal, 9)
-        .background(
-            searchFocused ? Color.white.opacity(0.07) : Color.white.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(searchFocused ? Theme.borderFocus : Theme.borderSubtle, lineWidth: 1))
+        return SearchFieldBar(
+            placeholder: "Search",
+            text: $app.searchQuery,
+            shortcut: "⌘K",
+            focus: $searchFocused
+        )
         .background {
             Button("Search Grañipa") {
                 searchFocused = true

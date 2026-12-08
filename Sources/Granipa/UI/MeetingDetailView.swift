@@ -62,7 +62,6 @@ struct MeetingDetailView: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("probeLocales") private var probeLocalesRaw = "en-US,es-ES"
-    @Namespace private var tabNamespace
     /// Editor copy; `baseline` is the stored meeting it was last synced to,
     /// so a save writes only what the user changed since.
     @State private var meeting: Meeting
@@ -315,11 +314,15 @@ struct MeetingDetailView: View {
                 if let from = renamingSpeaker, let db = app.database {
                     let to = renameSpeakerTo.trimmingCharacters(in: .whitespaces)
                     if !to.isEmpty, to != from {
-                        try? db.renameSpeaker(meetingID: meeting.id, from: from, to: to)
+                        let remembered = (try? db.renameSpeakerAndEnrollVoiceprint(
+                            meetingID: meeting.id, from: from, to: to)) ?? false
                         speakerFilter = TranscriptQuery.remappedSpeakerFilter(
                             speakerFilter, from: from, to: to)
                         app.noteSpeakerRenamed()
                         loadSegments()
+                        if remembered {
+                            ToastController.shared.show("Renamed to \(to) · voice remembered")
+                        }
                     }
                 }
                 renamingSpeaker = nil
@@ -551,17 +554,7 @@ struct MeetingDetailView: View {
         help: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 28, height: 26)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hoverHighlight(cornerRadius: 6)
-        .help(help)
-        .accessibilityLabel(help)
+        IconActionButton(systemImage: icon, help: help, size: 28, iconSize: 12.5, action: action)
     }
 
     private func languageMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
@@ -598,9 +591,7 @@ struct MeetingDetailView: View {
             .padding(.vertical, 2)
             .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textSecondary)
+        .neutralBorderlessMenu(tint: Theme.textSecondary)
         .fixedSize()
         .help("Change language or re-transcribe from saved audio")
         .accessibilityLabel("Transcript language")
@@ -660,21 +651,12 @@ struct MeetingDetailView: View {
             folderSection
             templateSection
             Divider()
-            Button("Export as Markdown…") {
-                flushPendingSave()
-                if let db = app.database {
-                    MeetingExporter.exportViaSavePanel(
-                        meeting: freshMeeting, database: db,
-                        folder: app.folders.first { $0.id == meeting.folderID })
-                }
-            }
-            .accessibilityLabel("Export as Markdown")
-            Button("Copy transcript") {
-                if let db = app.database {
-                    MeetingExporter.copyTranscript(meeting: fresh, database: db)
-                }
-            }
-            if fresh.audioMicPath != nil || fresh.audioSystemPath != nil {
+            MeetingExportMenuItems(
+                meeting: freshMeeting,
+                database: app.database,
+                folder: app.folders.first { $0.id == meeting.folderID },
+                beforeExport: { flushPendingSave() })
+            if fresh.hasAudio {
                 Button("Transcribe again…") { confirmTranscribeAgain = true }
                     .disabled(!canRetranscribe)
                 Menu("Re-transcribe in…") {
@@ -697,9 +679,7 @@ struct MeetingDetailView: View {
             }
             if let draft = fresh.emailDraft, !draft.isEmpty {
                 Button("Copy email") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(draft, forType: .string)
-                    ToastController.shared.show("Email copied")
+                    MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
                 }
             }
             Divider()
@@ -713,69 +693,32 @@ struct MeetingDetailView: View {
                 .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textSecondary)
+        .neutralBorderlessMenu(tint: Theme.textSecondary)
         .hoverHighlight(cornerRadius: 6)
         .fixedSize()
         .accessibilityLabel("Meeting actions")
     }
 
     private func tabBar(actionItemCount: Int) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 20) {
-                ForEach(Tab.allCases, id: \.self) { item in
-                    let isSelected = tab == item
-                    Button {
-                        selectTab(item)
-                    } label: {
-                        VStack(spacing: 8) {
-                            HStack(spacing: 5) {
-                                Text(item.rawValue)
-                                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                    .foregroundStyle(
-                                        isSelected ? Theme.textPrimary : Theme.textSecondary)
-                                if item == .enhanced, isEnhancing {
-                                    Circle()
-                                        .fill(Theme.statusProcessing)
-                                        .frame(width: 5, height: 5)
-                                } else if item == .enhanced,
-                                    app.enhancementError(for: meeting.id) != nil
-                                {
-                                    Circle()
-                                        .fill(Theme.statusFailed)
-                                        .frame(width: 5, height: 5)
-                                }
-                                if item == .actionItems,
-                                    let count = MeetingTabAccessory.actionItemCountLabel(
-                                        actionItemCount)
-                                {
-                                    Text(count)
-                                        .font(.system(size: 11.5).monospacedDigit())
-                                        .foregroundStyle(Theme.textTertiary)
-                                        .accessibilityLabel("Action Items, \(count)")
-                                }
-                            }
-                            ZStack {
-                                Color.clear.frame(height: 1.5)
-                                if isSelected {
-                                    Rectangle()
-                                        .fill(Theme.accent)
-                                        .frame(height: 1.5)
-                                        .matchedGeometryEffect(id: "detail-tab", in: tabNamespace)
-                                }
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.rawValue)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-            .padding(.top, 4)
+        let items = Tab.allCases.map { item -> UnderlinedTabItem<Tab> in
+            let dotColor: Color = isEnhancing ? Theme.statusProcessing : Theme.statusFailed
+            let showDot = item == .enhanced
+                && (isEnhancing || app.enhancementError(for: meeting.id) != nil)
+            let count: Int? = item == .actionItems && actionItemCount > 0 ? actionItemCount : nil
+            return UnderlinedTabItem(
+                id: item, title: item.rawValue, count: count, showDot: showDot, dotColor: dotColor)
         }
+        return UnderlinedTabStrip(
+            items: items,
+            selection: tab,
+            underlineColor: Theme.accent,
+            underlineID: "detail-tab",
+            spacing: 20,
+            scrollable: true,
+            showBottomHairline: false,
+            onSelect: selectTab
+        )
+        .padding(.top, 4)
         .fixedSize(horizontal: false, vertical: true)
     }
 

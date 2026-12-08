@@ -371,22 +371,12 @@ struct DictationHistoryView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Updating results")
         case .refreshFailed:
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.statusFailed)
-                Text("Couldn't refresh — showing previous results")
-                    .font(Theme.fontSmall)
-                    .foregroundStyle(Theme.textTertiary)
-                Spacer(minLength: 8)
-                Button("Retry") {
-                    reload()
-                }
-                .buttonStyle(.plain)
-                .font(Theme.fontSmall)
-                .foregroundStyle(Theme.accent)
-                .accessibilityLabel("Retry refreshing history")
-            }
+            InlineNoticeBanner(
+                tone: .warning,
+                icon: "exclamationmark.triangle",
+                text: "Couldn't refresh — showing previous results",
+                actionTitle: "Retry",
+                onAction: { reload() })
         }
     }
 
@@ -417,18 +407,9 @@ struct DictationHistoryView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
-                    Text(period.title)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .opacity(0.6)
-                }
-                .toolbarControl(active: period != .all)
+                DropdownMenuChip(title: period.title, active: period != .all)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .tint(Theme.textPrimary)
+            .neutralBorderlessMenu()
             .fixedSize()
             .accessibilityLabel("Period")
 
@@ -447,40 +428,11 @@ struct DictationHistoryView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textTertiary)
-            TextField("Search dictations", text: $search)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.textPrimary)
-                .focused($searchFocused)
-                .accessibilityLabel("Search dictations")
-            if !search.isEmpty {
-                Button {
-                    search = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .help("Clear search")
-                .accessibilityLabel("Clear search")
-            } else if !searchFocused {
-                KeycapBadge(label: "⌘F")
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(minHeight: Theme.controlHeight)
-        .background(
-            Theme.surfaceInput,
-            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                .stroke(searchFocused ? Theme.borderFocus : Theme.border, lineWidth: 1))
+        SearchFieldBar(
+            placeholder: "Search dictations",
+            text: $search,
+            shortcut: "⌘F",
+            focus: $searchFocused)
     }
 
     private var appFilterMenu: some View {
@@ -493,19 +445,10 @@ struct DictationHistoryView: View {
             }
             .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 5) {
-                Text(appFilter ?? "All apps")
-                    .lineLimit(1)
-                    .frame(maxWidth: 140, alignment: .leading)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .opacity(0.6)
-            }
-            .toolbarControl(active: appFilter != nil)
+            DropdownMenuChip(title: appFilter ?? "All apps", active: appFilter != nil)
+                .frame(maxWidth: 168, alignment: .leading)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(Theme.textPrimary)
+        .neutralBorderlessMenu()
         .fixedSize()
         .disabled(model.sourceApps.isEmpty)
         .help("Filter by app")

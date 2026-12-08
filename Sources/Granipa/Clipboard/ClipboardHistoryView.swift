@@ -126,11 +126,11 @@ struct ClipboardHistoryView: View {
                         .background(Theme.fillSubtle, in: Capsule(style: .continuous))
                 }
                 HStack(spacing: 6) {
-                    filterChip("All", type: nil, icon: "tray.full")
-                    filterChip("Text", type: .text, icon: "doc.text")
-                    filterChip("Links", type: .link, icon: "link")
-                    filterChip("Images", type: .image, icon: "photo")
-                    filterChip("Files", type: .file, icon: "doc")
+                    filterChip("All", type: nil)
+                    filterChip("Text", type: .text)
+                    filterChip("Links", type: .link)
+                    filterChip("Images", type: .image)
+                    filterChip("Files", type: .file)
                     Spacer()
                 }
             }
@@ -141,7 +141,7 @@ struct ClipboardHistoryView: View {
             .onChange(of: filter) { reload(selectFirst: false) }
     }
 
-    private func filterChip(_ label: String, type: ClipboardItemType?, icon: String) -> some View {
+    private func filterChip(_ label: String, type: ClipboardItemType?) -> some View {
         let active = filter == type
         return Button {
             filter = type
@@ -330,13 +330,7 @@ struct ClipboardHistoryView: View {
         reloadTask = Task {
             let result = await Task.detached(priority: .userInitiated) {
                 let fetched = (try? db.fetchClipboardItems(search: query, type: typeFilter)) ?? []
-                let grouped = Dictionary(grouping: fetched) {
-                    Calendar.current.startOfDay(for: $0.createdAt)
-                }
-                let sortedGroups = grouped
-                    .sorted { $0.key > $1.key }
-                    .map { (day: $0.key, items: $0.value.sorted { $0.createdAt > $1.createdAt }) }
-                return (fetched, sortedGroups)
+                return (fetched, fetched.groupedByDayDescending(date: \.createdAt))
             }.value
             guard !Task.isCancelled else { return }
             items = result.0

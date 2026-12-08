@@ -244,16 +244,13 @@ private struct WebhookEditor: View {
             Button("Save") { onSave(webhook) }
                 .font(.system(size: 12, weight: .medium))
                 .granipaSecondaryControl()
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.statusListening)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hoverHighlight(cornerRadius: 6)
-            .accessibilityLabel("Delete webhook")
+            IconActionButton(
+                systemImage: "trash",
+                help: "Delete webhook",
+                size: 26,
+                iconSize: 11.5,
+                destructive: true,
+                action: onDelete)
         }
     }
 }
