@@ -27,6 +27,10 @@ final class ToastController {
 
         let host = NSHostingView(rootView: ToastView(message: message, style: style))
         let size = host.fittingSize
+        // Measure once, then disable ongoing window extrema constraint passes during `PanelMotion`.
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: size)
+        host.autoresizingMask = [.width, .height]
         let toast = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import GRDB
+import SwiftUI
 import Synchronization
 import Testing
 
@@ -888,12 +889,23 @@ import Testing
         #expect(try db.fetchLibraryAskThreads().isEmpty)
     }
 
-    @Test func grokDisablesToolsAndElapsedClockFormatsCleanly() throws {
+    @Test @MainActor func grokDisablesToolsAndElapsedClockFormatsCleanly() throws {
         let grok = try #require(LLMProviders.spec(id: "grok"))
         let toolsIdx = try #require(grok.arguments.firstIndex(of: "--tools"))
         #expect(grok.arguments[toolsIdx + 1] == "")
 
         #expect(ElapsedClockText.format(2.4) == "2.4s")
         #expect(ElapsedClockText.format(65.0) == "1m 05.0s")
+    }
+
+    @Test @MainActor func statusOverlayHostDisablesDynamicWindowSizingOptions() {
+        let host = StatusOverlayHost(size: NSSize(width: 240, height: 80), bottomMargin: 40)
+        host.ensurePanel(ignoresMouseEvents: true, initialAlpha: 0)
+        host.show { AnyView(Text("Test")) }
+        let hostingView = host.panel?.contentView as? NSHostingView<AnyView>
+        #expect(hostingView != nil)
+        #expect(hostingView?.sizingOptions == [])
+        host.panel?.orderOut(nil)
+        host.hide()
     }
 }

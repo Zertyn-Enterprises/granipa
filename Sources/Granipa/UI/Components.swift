@@ -761,6 +761,11 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
             self?.hide(then: completion)
         }
         let host = NSHostingView(rootView: content)
+        // Fixed-size panel: opt out of min/max window extrema updates so macOS 26/27
+        // does not hit re-entrant `setNeedsUpdateConstraints:` during `PanelMotion`.
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: size)
+        host.autoresizingMask = [.width, .height]
         let panel: KeyableFloatingPanel
         if let existing = self.panel {
             panel = existing
@@ -849,7 +854,10 @@ final class StatusOverlayHost {
         guard let panel else { return }
         if !isHosted, let root = makeRootView() {
             let host = NSHostingView(rootView: root)
+            // Fixed-size overlay: skip `updateWindowContentSizeExtremaIfNecessary` inside `updateConstraints`.
+            host.sizingOptions = []
             host.frame = NSRect(origin: .zero, size: size)
+            host.autoresizingMask = [.width, .height]
             panel.contentView = host
             panel.setContentSize(size)
             isHosted = true
