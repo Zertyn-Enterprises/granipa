@@ -77,27 +77,65 @@ enum DiarizationService {
         log.info("starting: \(systemSegments.count) system segments")
         // Scope OfflineDiarizerManager so its CoreML models are released before
         // spawning an external LLM CLI for speaker-name inference.
-        let spans: [SpeakerSpan] = try await {
+        let (spans, rawEmbeddings): ([SpeakerSpan], [String: [Float]]) = try await {
             let manager = OfflineDiarizerManager(config: diarizerConfig)
             try await manager.prepareModels()
             log.info("models ready, processing audio")
             let result = try await manager.process(URL(fileURLWithPath: path))
             let speakerIDs = Set(result.segments.map(\.speakerId))
             log.info("found \(result.segments.count) spans, \(speakerIDs.count) distinct speakers")
-            return result.segments.map {
+            let spans = result.segments.map {
                 SpeakerSpan(
                     speakerID: normalizeSpeakerID($0.speakerId),
                     start: Double($0.startTimeSeconds),
                     end: Double($0.endTimeSeconds))
             }
+            var embeddings: [String: [Float]] = [:]
+            if let db = result.speakerDatabase {
+                for (rawID, vector) in db {
+                    let label = "Speaker \(normalizeSpeakerID(rawID))"
+                    let norm = VoiceprintMath.normalized(vector)
+                    if !norm.isEmpty, embeddings[label] == nil {
+                        embeddings[label] = norm
+                    }
+                }
+            }
+            return (spans, embeddings)
         }()
         var relabeled = SpeakerMapping.relabel(segments: systemSegments, spans: spans)
+        var activeEmbeddings = rawEmbeddings
+
+        // Match remembered voiceprints before calling the LLM so known speakers
+        // are named instantly with zero extra tokens.
+        if !activeEmbeddings.isEmpty, let known = try? database.fetchVoiceprints(), !known.isEmpty {
+            let matched = VoiceprintMath.match(meetingEmbeddings: activeEmbeddings, known: known)
+            if !matched.isEmpty {
+                log.info("voiceprints matched \(matched.count) speaker(s)")
+                relabeled = SpeakerMapping.applyNames(matched, to: relabeled)
+                for (oldLabel, name) in matched {
+                    if let vec = activeEmbeddings.removeValue(forKey: oldLabel) {
+                        activeEmbeddings[name] = vec
+                    }
+                }
+            }
+        }
 
         if let providerID = nameInferenceProviderID {
-            relabeled = await applyNames(
+            let (named, inferred) = await applyNames(
                 providerID: providerID,
                 systemSegments: relabeled,
                 allSegments: allSegments)
+            relabeled = named
+            for (oldLabel, name) in inferred {
+                guard let vec = activeEmbeddings.removeValue(forKey: oldLabel) else { continue }
+                activeEmbeddings[name] = vec
+                try? database.enrollVoiceprint(name: name, vector: vec)
+            }
+        }
+
+        if !activeEmbeddings.isEmpty {
+            try? database.saveMeetingSpeakerEmbeddings(
+                meetingID: meetingID, embeddings: activeEmbeddings)
         }
 
         guard relabeled != systemSegments else {
@@ -123,7 +161,7 @@ enum DiarizationService {
         let allSegments = try database.fetchSegments(meetingID: meetingID, finalOnly: true)
         let systemSegments = allSegments.filter { $0.channel == .system }
         guard !systemSegments.isEmpty else { return }
-        let relabeled = await applyNames(
+        let (relabeled, _) = await applyNames(
             providerID: providerID,
             systemSegments: systemSegments,
             allSegments: allSegments)
@@ -167,9 +205,9 @@ enum DiarizationService {
         providerID: String,
         systemSegments: [TranscriptSegment],
         allSegments: [TranscriptSegment]
-    ) async -> [TranscriptSegment] {
+    ) async -> ([TranscriptSegment], [String: String]) {
         let labels = Set(systemSegments.map(\.speaker)).filter { $0.hasPrefix("Speaker ") }.sorted()
-        guard !labels.isEmpty else { return systemSegments }
+        guard !labels.isEmpty else { return (systemSegments, [:]) }
         let micSegments = allSegments.filter { $0.channel == .mic }
         let transcript = EnhancementService.transcriptText(segments: micSegments + systemSegments)
         let prompt = SpeakerMapping.nameInferencePrompt(
@@ -179,10 +217,10 @@ enum DiarizationService {
             raw = try await LLMService.generate(providerID: providerID, prompt: prompt)
         } catch {
             log.warning("name inference skipped: \(error.localizedDescription, privacy: .public)")
-            return systemSegments
+            return (systemSegments, [:])
         }
         let names = SpeakerMapping.parseNames(raw, speakerLabels: labels)
         log.info("name inference: \(names.count)/\(labels.count) labels named")
-        return SpeakerMapping.applyNames(names, to: systemSegments)
+        return (SpeakerMapping.applyNames(names, to: systemSegments), names)
     }
 }

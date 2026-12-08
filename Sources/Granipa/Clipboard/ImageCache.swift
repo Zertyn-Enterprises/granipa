@@ -11,20 +11,15 @@ final class ImageCache {
     }
 
     static let shared = ImageCache()
-    private static let thumbnailCountLimit = 64
-    private static let thumbnailCostLimit = 2 * 1024 * 1024
-    private static let previewCountLimit = 4
-    private static let previewCostLimit = 12 * 1024 * 1024
-
     private let thumbnails = NSCache<NSString, NSImage>()
     private let previews = NSCache<NSString, NSImage>()
     private var missingPaths = Set<String>()
 
     private init() {
-        thumbnails.countLimit = Self.thumbnailCountLimit
-        thumbnails.totalCostLimit = Self.thumbnailCostLimit
-        previews.countLimit = Self.previewCountLimit
-        previews.totalCostLimit = Self.previewCostLimit
+        thumbnails.countLimit = 64
+        thumbnails.totalCostLimit = 2 * 1024 * 1024
+        previews.countLimit = 4
+        previews.totalCostLimit = 12 * 1024 * 1024
     }
 
     func cachedThumbnail(for path: String) -> NSImage? {
@@ -40,35 +35,33 @@ final class ImageCache {
     }
 
     func loadThumbnail(for path: String) async -> NSImage? {
-        let key = path as NSString
-        if let cached = thumbnails.object(forKey: key) { return cached }
-        if missingPaths.contains(path) { return nil }
-        let loaded = await Task.detached(priority: .userInitiated) {
+        await load(path: path, cache: thumbnails) {
             let thumbPath = Self.thumbnailPath(for: path)
             let sourcePath = FileManager.default.fileExists(atPath: thumbPath) ? thumbPath : path
             return Self.loadDownsampled(path: sourcePath, maxPixel: 88)
                 ?? (sourcePath == path ? nil : Self.loadDownsampled(path: path, maxPixel: 88))
-        }.value
-        guard let loaded else {
-            missingPaths.insert(path)
-            return nil
         }
-        thumbnails.setObject(loaded.image, forKey: key, cost: loaded.byteCost)
-        return loaded.image
     }
 
     func loadPreview(for path: String) async -> NSImage? {
-        let key = path as NSString
-        if let cached = previews.object(forKey: key) { return cached }
-        if missingPaths.contains(path) { return nil }
-        let loaded = await Task.detached(priority: .userInitiated) {
+        await load(path: path, cache: previews) {
             Self.loadDownsampled(path: path, maxPixel: 1000)
-        }.value
-        guard let loaded else {
+        }
+    }
+
+    private func load(
+        path: String,
+        cache: NSCache<NSString, NSImage>,
+        decode: @escaping @Sendable () -> DownsampledImage?
+    ) async -> NSImage? {
+        let key = path as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        if missingPaths.contains(path) { return nil }
+        guard let loaded = await Task.detached(priority: .userInitiated, operation: decode).value else {
             missingPaths.insert(path)
             return nil
         }
-        previews.setObject(loaded.image, forKey: key, cost: loaded.byteCost)
+        cache.setObject(loaded.image, forKey: key, cost: loaded.byteCost)
         return loaded.image
     }
 
@@ -85,37 +78,6 @@ final class ImageCache {
         thumbnails.removeAllObjects()
         previews.removeAllObjects()
         missingPaths.removeAll()
-    }
-
-    func thumbnail(for item: ClipboardItem) -> NSImage? {
-        guard let path = item.imagePath else { return nil }
-        let key = path as NSString
-        if let cached = thumbnails.object(forKey: key) { return cached }
-        if missingPaths.contains(path) { return nil }
-        let thumbPath = Self.thumbnailPath(for: path)
-        let sourcePath = FileManager.default.fileExists(atPath: thumbPath) ? thumbPath : path
-        guard
-            let loaded = Self.loadDownsampled(path: sourcePath, maxPixel: 88)
-                ?? (sourcePath == path ? nil : Self.loadDownsampled(path: path, maxPixel: 88))
-        else {
-            missingPaths.insert(path)
-            return nil
-        }
-        thumbnails.setObject(loaded.image, forKey: key, cost: loaded.byteCost)
-        return loaded.image
-    }
-
-    func preview(for item: ClipboardItem) -> NSImage? {
-        guard let path = item.imagePath else { return nil }
-        let key = path as NSString
-        if let cached = previews.object(forKey: key) { return cached }
-        if missingPaths.contains(path) { return nil }
-        guard let loaded = Self.loadDownsampled(path: path, maxPixel: 1000) else {
-            missingPaths.insert(path)
-            return nil
-        }
-        previews.setObject(loaded.image, forKey: key, cost: loaded.byteCost)
-        return loaded.image
     }
 
     /// Reads PNG pixel dimensions from header metadata without decoding pixels.
@@ -137,46 +99,34 @@ final class ImageCache {
     }
 
     nonisolated static func writeThumbnail(forImageAt path: String) {
+        let destPath = thumbnailPath(for: path)
         guard
             let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-            let image = CGImageSourceCreateThumbnailAtIndex(
-                source,
-                0,
-                [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 88,
-                ] as CFDictionary),
+            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions(maxPixel: 88)),
             let destination = CGImageDestinationCreateWithURL(
-                URL(fileURLWithPath: thumbnailPath(for: path)) as CFURL,
-                UTType.png.identifier as CFString,
-                1,
-                nil)
+                URL(fileURLWithPath: destPath) as CFURL, UTType.png.identifier as CFString, 1, nil)
         else { return }
         CGImageDestinationAddImage(destination, image, nil)
         if !CGImageDestinationFinalize(destination) {
-            try? FileManager.default.removeItem(atPath: thumbnailPath(for: path))
+            try? FileManager.default.removeItem(atPath: destPath)
         }
     }
 
-    nonisolated private static func loadDownsampled(
-        path: String, maxPixel: CGFloat
-    ) -> DownsampledImage? {
-        guard
-            let source = CGImageSourceCreateWithURL(
-                URL(fileURLWithPath: path) as CFURL, nil)
-        else { return nil }
-        let options: [CFString: Any] = [
+    nonisolated private static func thumbnailOptions(maxPixel: CGFloat) -> CFDictionary {
+        [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-        ]
+        ] as CFDictionary
+    }
+
+    nonisolated private static func loadDownsampled(path: String, maxPixel: CGFloat) -> DownsampledImage? {
         guard
-            let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+            let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions(maxPixel: maxPixel))
         else { return nil }
         return DownsampledImage(
-            image: NSImage(
-                cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
+            image: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
             byteCost: cgImage.bytesPerRow * cgImage.height)
     }
 }

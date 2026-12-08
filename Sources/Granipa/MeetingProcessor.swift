@@ -416,7 +416,7 @@ final class MeetingProcessor {
             notes: meeting.notesMarkdown,
             transcript: EnhancementService.transcriptText(segments: segments),
             vocabulary: Glossary.current())
-        let providerID = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+        let providerID = LLMProviders.currentID
 
         let raw: String
         do {

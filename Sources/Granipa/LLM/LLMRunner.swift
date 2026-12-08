@@ -113,7 +113,8 @@ enum LLMRunner {
         executable: URL,
         arguments: [String],
         stdin: String?,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        onStdoutChunk: (@Sendable (String) -> Void)? = nil
     ) async throws -> Output {
         try Task.checkCancellation()
         let handle = ProcessHandle()
@@ -124,7 +125,8 @@ enum LLMRunner {
                         continuation.resume(
                             returning: try runSync(
                                 executable: executable, arguments: arguments,
-                                stdin: stdin, timeout: timeout, handle: handle))
+                                stdin: stdin, timeout: timeout, handle: handle,
+                                onStdoutChunk: onStdoutChunk))
                     } catch {
                         continuation.resume(throwing: error)
                     }
@@ -140,7 +142,8 @@ enum LLMRunner {
         arguments: [String],
         stdin: String?,
         timeout: TimeInterval,
-        handle: ProcessHandle
+        handle: ProcessHandle,
+        onStdoutChunk: (@Sendable (String) -> Void)?
     ) throws -> Output {
         let process = Process()
         process.executableURL = executable
@@ -224,7 +227,10 @@ enum LLMRunner {
             stderrBox.set(readBounded(from: stderrPipe.fileHandleForReading, limit: maxOutputBytes))
             group.leave()
         }
-        let stdoutData = readBounded(from: stdoutPipe.fileHandleForReading, limit: maxOutputBytes)
+        let stdoutData = readBounded(
+            from: stdoutPipe.fileHandleForReading,
+            limit: maxOutputBytes,
+            onChunk: onStdoutChunk)
         process.waitUntilExit()
         // If a detached grandchild still holds stderr open after the direct
         // child exited, bound how long we wait before closing the read end.
@@ -262,16 +268,31 @@ enum LLMRunner {
         return String(stdout.suffix(500)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func readBounded(from handle: FileHandle, limit: Int) -> Data {
+    private static func readBounded(
+        from handle: FileHandle,
+        limit: Int,
+        onChunk: (@Sendable (String) -> Void)? = nil
+    ) -> Data {
         var collected = Data()
+        var decoder = IncrementalUTF8Decoder()
+        let chunkSize = onChunk == nil ? 65_536 : 4_096
         while true {
-            guard let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty else {
+            guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else {
                 break
             }
             if collected.count < limit {
                 let remaining = limit - collected.count
-                collected.append(chunk.prefix(remaining))
+                let slice = chunk.prefix(remaining)
+                collected.append(slice)
+                if let onChunk {
+                    let text = decoder.append(slice)
+                    if !text.isEmpty { onChunk(text) }
+                }
             }
+        }
+        if let onChunk {
+            let tail = decoder.finish()
+            if !tail.isEmpty { onChunk(tail) }
         }
         return collected
     }
@@ -285,5 +306,51 @@ enum LLMRunner {
             try? writer.write(contentsOf: data)
             try? writer.close()
         }
+    }
+}
+
+/// Decodes arbitrary byte slices into UTF-8 `String` chunks without splitting
+/// multi-byte characters (accents, `ñ`, emoji) into replacement glyphs across reads.
+struct IncrementalUTF8Decoder: Sendable {
+    private var pending = Data()
+
+    mutating func append(_ chunk: Data) -> String {
+        guard !chunk.isEmpty else { return "" }
+        pending.append(chunk)
+        let split = completeUTF8PrefixCount(in: pending)
+        guard split > 0 else { return "" }
+        let ready = pending.prefix(split)
+        pending.removeFirst(split)
+        return String(decoding: ready, as: UTF8.self)
+    }
+
+    mutating func finish() -> String {
+        guard !pending.isEmpty else { return "" }
+        let out = String(decoding: pending, as: UTF8.self)
+        pending.removeAll()
+        return out
+    }
+
+    private func completeUTF8PrefixCount(in data: Data) -> Int {
+        let count = data.count
+        guard count > 0 else { return 0 }
+        // Inspect up to the last 3 bytes for an incomplete leading UTF-8 sequence.
+        let lookback = min(3, count)
+        for back in 1...lookback {
+            let idx = count - back
+            let byte = data[data.startIndex + idx]
+            if byte & 0x80 == 0 {
+                return count
+            }
+            if byte & 0xC0 == 0xC0 {
+                let expected: Int
+                if byte & 0xE0 == 0xC0 { expected = 2 }
+                else if byte & 0xF0 == 0xE0 { expected = 3 }
+                else if byte & 0xF8 == 0xF0 { expected = 4 }
+                else { return count }
+                return back < expected ? idx : count
+            }
+        }
+        return count
     }
 }

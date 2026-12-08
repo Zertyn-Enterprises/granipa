@@ -225,6 +225,26 @@ struct AppDatabase: Sendable {
                 FROM transcriptSegment;
                 """)
         }
+        migrator.registerMigration("v11-voiceprints") { db in
+            try db.create(table: "speakerVoiceprint") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text).notNull()
+                t.column("embedding", .blob).notNull()
+                t.column("sampleCount", .integer).notNull().defaults(to: 1)
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(table: "meetingSpeakerEmbedding") { t in
+                t.column("meetingID", .text).notNull()
+                    .references("meeting", onDelete: .cascade)
+                t.column("speakerLabel", .text).notNull()
+                t.column("embedding", .blob).notNull()
+                t.primaryKey(["meetingID", "speakerLabel"])
+            }
+            try db.execute(sql: """
+                CREATE INDEX IF NOT EXISTS idx_speakerVoiceprint_name
+                    ON speakerVoiceprint(name COLLATE NOCASE);
+                """)
+        }
         return migrator
     }
 }
@@ -472,22 +492,6 @@ extension AppDatabase {
 
     func deleteDictationEntry(id: String) throws {
         _ = try writer.write { db in try DictationEntry.deleteOne(db, key: id) }
-    }
-
-    func pruneDictationEntries(keep: Int = 2000) throws {
-        let safeKeep = max(0, keep)
-        try writer.write { db in
-            try db.execute(
-                sql: """
-                    DELETE FROM dictationEntry
-                    WHERE id IN (
-                        SELECT id FROM dictationEntry
-                        ORDER BY createdAt DESC, id DESC
-                        LIMIT -1 OFFSET ?
-                    )
-                    """,
-                arguments: [safeKeep])
-        }
     }
 }
 
@@ -828,10 +832,129 @@ extension AppDatabase {
     }
 
     func renameSpeaker(meetingID: String, from oldName: String, to newName: String) throws {
+        _ = try renameSpeakerAndEnrollVoiceprint(
+            meetingID: meetingID, from: oldName, to: newName, enroll: false)
+    }
+
+    /// Renames every matching segment in `meetingID`, re-keys its cached speaker
+    /// embedding if one exists, and optionally enrolls/merges the embedding into
+    /// persistent `speakerVoiceprint` storage. Returns `true` when a voiceprint was saved.
+    @discardableResult
+    func renameSpeakerAndEnrollVoiceprint(
+        meetingID: String,
+        from oldName: String,
+        to newName: String,
+        enroll: Bool = true
+    ) throws -> Bool {
         try writer.write { db in
             try db.execute(
                 sql: "UPDATE transcriptSegment SET speaker = ? WHERE meetingID = ? AND speaker = ?",
                 arguments: [newName, meetingID, oldName])
+
+            guard let existing = try MeetingSpeakerEmbedding.fetchOne(
+                db,
+                sql: "SELECT * FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
+                arguments: [meetingID, oldName])
+            else { return false }
+
+            let vector = VoiceprintMath.decode(existing.embedding)
+            try db.execute(
+                sql: "DELETE FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
+                arguments: [meetingID, oldName])
+
+            let mergedForMeeting: [Float]
+            if let target = try MeetingSpeakerEmbedding.fetchOne(
+                db,
+                sql: "SELECT * FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
+                arguments: [meetingID, newName])
+            {
+                mergedForMeeting = VoiceprintMath.merge(
+                    existing: VoiceprintMath.decode(target.embedding),
+                    sampleCount: 1,
+                    incoming: vector)
+            } else {
+                mergedForMeeting = VoiceprintMath.normalized(vector)
+            }
+            if !mergedForMeeting.isEmpty {
+                try MeetingSpeakerEmbedding(
+                    meetingID: meetingID,
+                    speakerLabel: newName,
+                    embedding: VoiceprintMath.encode(mergedForMeeting)
+                ).save(db)
+            }
+
+            guard enroll, VoiceprintMath.isEnrollableName(newName), !vector.isEmpty else {
+                return false
+            }
+            try Self.upsertVoiceprint(in: db, name: newName, vector: vector)
+            return true
+        }
+    }
+
+    func fetchVoiceprints() throws -> [SpeakerVoiceprint] {
+        try writer.read { db in
+            try SpeakerVoiceprint.fetchAll(
+                db,
+                sql: "SELECT * FROM speakerVoiceprint ORDER BY name COLLATE NOCASE ASC")
+        }
+    }
+
+    func enrollVoiceprint(name: String, vector: [Float]) throws {
+        guard VoiceprintMath.isEnrollableName(name) else { return }
+        let normalized = VoiceprintMath.normalized(vector)
+        guard !normalized.isEmpty else { return }
+        try writer.write { db in
+            try Self.upsertVoiceprint(in: db, name: name, vector: normalized)
+        }
+    }
+
+    func deleteVoiceprint(id: String) throws {
+        _ = try writer.write { db in try SpeakerVoiceprint.deleteOne(db, key: id) }
+    }
+
+    func saveMeetingSpeakerEmbeddings(meetingID: String, embeddings: [String: [Float]]) throws {
+        try writer.write { db in
+            try db.execute(
+                sql: "DELETE FROM meetingSpeakerEmbedding WHERE meetingID = ?",
+                arguments: [meetingID])
+            for (label, raw) in embeddings {
+                let norm = VoiceprintMath.normalized(raw)
+                guard !norm.isEmpty else { continue }
+                try MeetingSpeakerEmbedding(
+                    meetingID: meetingID,
+                    speakerLabel: label,
+                    embedding: VoiceprintMath.encode(norm)
+                ).insert(db)
+            }
+        }
+    }
+
+    private static func upsertVoiceprint(in db: Database, name: String, vector: [Float]) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = VoiceprintMath.normalized(vector)
+        guard !trimmed.isEmpty, !norm.isEmpty else { return }
+        if var existing = try SpeakerVoiceprint.fetchOne(
+            db,
+            sql: "SELECT * FROM speakerVoiceprint WHERE LOWER(name) = LOWER(?) LIMIT 1",
+            arguments: [trimmed])
+        {
+            let merged = VoiceprintMath.merge(
+                existing: existing.vector,
+                sampleCount: existing.sampleCount,
+                incoming: norm)
+            existing.name = trimmed
+            existing.embedding = VoiceprintMath.encode(merged)
+            existing.sampleCount += 1
+            existing.updatedAt = .now
+            try existing.update(db)
+        } else {
+            let record = SpeakerVoiceprint(
+                id: UUID().uuidString,
+                name: trimmed,
+                embedding: VoiceprintMath.encode(norm),
+                sampleCount: 1,
+                updatedAt: .now)
+            try record.insert(db)
         }
     }
 

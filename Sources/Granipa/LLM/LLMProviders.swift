@@ -1,6 +1,11 @@
 import Foundation
 import Synchronization
 
+enum LLMStreamFormat: Hashable, Sendable {
+    case plainText
+    case ndjson
+}
+
 struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     let id: String
     let displayName: String
@@ -13,6 +18,58 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     static let promptPlaceholder = "{PROMPT}"
     static let promptFilePlaceholder = "{PROMPT_FILE}"
     static let outputPlaceholder = "{OUTPUT}"
+
+    /// Returns verified low-latency CLI arguments (disabling session writes, MCP
+    /// startup, tools, and slash commands where supported). `LLMService` falls back
+    /// automatically to `arguments` if an older installed CLI rejects a flag.
+    func resolvedArguments(streaming: Bool, fast: Bool) -> (args: [String], format: LLMStreamFormat) {
+        switch id {
+        case "claude":
+            var args = [
+                "-p",
+                "--no-session-persistence",
+                "--tools", "",
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+            ]
+            if fast {
+                args += ["--effort", "low"]
+            }
+            if streaming {
+                args += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+                return (args, .ndjson)
+            }
+            args += ["--output-format", "text"]
+            return (args, .plainText)
+
+        case "codex":
+            var args = [
+                "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-rules",
+                "-s", "read-only",
+            ]
+            if fast {
+                args += ["-c", "model_reasoning_effort=\"low\""]
+            }
+            args += ["-o", Self.outputPlaceholder, "-"]
+            return (args, .plainText)
+
+        case "gemini":
+            if streaming {
+                return (["-p", "", "-o", "stream-json"], .ndjson)
+            }
+            return (arguments, .plainText)
+
+        case "grok":
+            var args = arguments
+            if fast {
+                args += ["--reasoning-effort", "low", "--tools", ""]
+            }
+            return (args, .plainText)
+
+        default:
+            return (arguments, .plainText)
+        }
+    }
 }
 
 enum LLMProviders {
@@ -93,6 +150,15 @@ enum LLMProviders {
             installCommand: nil,
             loginHint: "Run \"grok login\" once in Terminal to sign in to your Grok account."),
     ]
+
+    static var currentID: String {
+        UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+    }
+
+    static var currentDisplayName: String {
+        let id = currentID
+        return spec(id: id)?.displayName ?? id
+    }
 
     static func spec(id: String) -> LLMProviderSpec? {
         all.first { $0.id == id }

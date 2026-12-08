@@ -15,85 +15,108 @@ struct AskExchange: Identifiable, Equatable, Sendable {
     var answer: String
     var citations: [AskCitation]
     var isStreaming: Bool
+    var elapsedSeconds: Double? = nil
     var error: String?
 }
 
-/// Extracts `[MM:SS]` and `[H:MM:SS]` timestamp citations from LLM answers,
-/// deduplicated in order of appearance.
+/// Extracts and linkifies `[MM:SS]` / `[H:MM:SS]` and cross-meeting `[#1 12:34]`
+/// timestamp citations inside LLM Markdown responses.
 enum CitationParser {
+    static let urlScheme = "granipa-cite"
+
     private nonisolated(unsafe) static let timestampRegex =
         /\[(?:(?<h>\d{1,2}):)?(?<m>\d{1,2}):(?<s>\d{2})\]/
+    private nonisolated(unsafe) static let libraryRegex =
+        /\[#(?<idx>\d{1,2})(?:\s+(?:(?<h>\d{1,2}):)?(?<m>\d{1,2}):(?<s>\d{2}))?\]/
 
     static func extractTimestamps(from text: String, maxDuration: Double? = nil) -> [AskCitation] {
         var seen = Set<Int>()
         var citations: [AskCitation] = []
         for match in text.matches(of: timestampRegex) {
-            let hours = match.output.h.flatMap { Int($0) } ?? 0
-            guard let minutes = Int(match.output.m),
-                let seconds = Int(match.output.s),
-                seconds < 60,
-                hours > 0 ? minutes < 60 : minutes < 600
+            guard let (total, label) = parseStamp(
+                h: match.output.h, m: match.output.m, s: match.output.s, maxDuration: maxDuration),
+                seen.insert(total).inserted
             else { continue }
-            let total = hours * 3600 + minutes * 60 + seconds
-            if let maxDuration, maxDuration.isFinite, maxDuration > 0, Double(total) > maxDuration + 15 {
-                continue
-            }
-            guard seen.insert(total).inserted else { continue }
-            let label =
-                hours > 0
-                ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
-                : String(format: "%d:%02d", minutes, seconds)
             citations.append(
                 AskCitation(label: label, seconds: Double(total), meetingID: nil, meetingTitle: nil))
         }
         return citations
     }
 
-    /// Extracts cross-meeting citations of the form `[#1 12:34]` or `[#1]`,
-    /// mapped against the indexed meetings handed to the prompt.
-    static func extractLibraryCitations(
-        from text: String,
-        meetings: [Meeting]
-    ) -> [AskCitation] {
-        let regex = /\[#(?<idx>\d{1,2})(?:\s+(?:(?<h>\d{1,2}):)?(?<m>\d{1,2}):(?<s>\d{2}))?\]/
+    static func extractLibraryCitations(from text: String, meetings: [Meeting]) -> [AskCitation] {
         var seen = Set<String>()
         var results: [AskCitation] = []
-        for match in text.matches(of: regex) {
-            guard let index = Int(match.output.idx),
-                index >= 1, index <= meetings.count
-            else { continue }
+        for match in text.matches(of: libraryRegex) {
+            guard let index = Int(match.output.idx), index >= 1, index <= meetings.count else { continue }
             let meeting = meetings[index - 1]
-            let secs: Int
-            let stamp: String?
-            if let mStr = match.output.m, let sStr = match.output.s,
-                let m = Int(mStr), let s = Int(sStr), s < 60
-            {
-                let h = match.output.h.flatMap { Int($0) } ?? 0
-                secs = h * 3600 + m * 60 + s
-                stamp =
-                    h > 0
-                    ? String(format: "%d:%02d:%02d", h, m, s)
-                    : String(format: "%d:%02d", m, s)
-            } else {
-                secs = 0
-                stamp = nil
+            let parsed = match.output.m.flatMap { m in
+                match.output.s.flatMap { s in parseStamp(h: match.output.h, m: m, s: s, maxDuration: nil) }
             }
-            let key = "\(meeting.id)|\(secs)"
-            guard seen.insert(key).inserted else { continue }
-            let label = stamp.map { "\(meeting.title) · \($0)" } ?? meeting.title
+            let secs = parsed?.seconds ?? 0
+            guard seen.insert("\(meeting.id)|\(secs)").inserted else { continue }
+            let label = parsed.map { "\(meeting.title) · \($0.label)" } ?? meeting.title
             results.append(
                 AskCitation(
-                    label: label,
-                    seconds: Double(secs),
-                    meetingID: meeting.id,
-                    meetingTitle: meeting.title))
+                    label: label, seconds: Double(secs),
+                    meetingID: meeting.id, meetingTitle: meeting.title))
         }
         return results
+    }
+
+    /// Rewrites `[12:34]` citations into clickable `granipa-cite://t/754` Markdown links.
+    static func linkifyTimestamps(in text: String, maxDuration: Double? = nil) -> String {
+        text.replacing(timestampRegex) { match in
+            guard let (total, label) = parseStamp(
+                h: match.output.h, m: match.output.m, s: match.output.s, maxDuration: maxDuration)
+            else { return String(text[match.range]) }
+            return "[\(label)](\(urlScheme)://t/\(total))"
+        }
+    }
+
+    /// Rewrites `[#1 12:34]` or `[#1]` into clickable `granipa-cite://m/1/754` Markdown links.
+    static func linkifyLibraryCitations(in text: String, meetingCount: Int) -> String {
+        text.replacing(libraryRegex) { match in
+            guard let index = Int(match.output.idx), index >= 1, index <= meetingCount else {
+                return String(text[match.range])
+            }
+            let parsed = match.output.m.flatMap { m in
+                match.output.s.flatMap { s in parseStamp(h: match.output.h, m: m, s: s, maxDuration: nil) }
+            }
+            let secs = parsed?.seconds ?? 0
+            let display = parsed.map { "#\(index) \($0.label)" } ?? "#\(index)"
+            return "[\(display)](\(urlScheme)://m/\(index)/\(secs))"
+        }
+    }
+
+    private static func parseStamp(
+        h: Substring?, m: Substring, s: Substring, maxDuration: Double?
+    ) -> (seconds: Int, label: String)? {
+        let hours = h.flatMap { Int($0) } ?? 0
+        guard let minutes = Int(m), let seconds = Int(s),
+            seconds < 60, hours > 0 ? minutes < 60 : minutes < 600
+        else { return nil }
+        let total = hours * 3600 + minutes * 60 + seconds
+        if let maxDuration, maxDuration.isFinite, maxDuration > 0, Double(total) > maxDuration + 15 {
+            return nil
+        }
+        let label = hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            : String(format: "%d:%02d", minutes, seconds)
+        return (total, label)
     }
 }
 
 enum MeetingAskService {
-    private static let maxContextCharacters = 48_000
+    private static let fastContextCharacters = 14_000
+    private static let thoroughContextCharacters = 36_000
+    private static let stopWords: Set<String> = [
+        "the", "and", "for", "with", "what", "were", "was", "are", "how", "why", "who", "when",
+        "where", "which", "that", "this", "from", "have", "has", "had", "did", "does", "about",
+        "into", "any", "all", "can", "could", "would", "should", "they", "them", "their", "our",
+        "your", "meeting", "said", "talk", "talked", "que", "como", "para", "con", "los", "las",
+        "una", "uno", "del", "por", "sobre", "cual", "quien", "cuando", "donde", "fue", "son",
+        "hay", "esta", "este", "esto", "reunion", "dijo", "hablo",
+    ]
 
     static let starterQuestions: [String] = [
         "What were the key decisions?",
@@ -101,42 +124,47 @@ enum MeetingAskService {
         "What are the main follow-ups?",
     ]
 
+    static let libraryStarterQuestions: [String] = [
+        "Summarize decisions this week",
+        "What open tasks mention deadlines?",
+        "Any recurring blockers?",
+    ]
+
     static func buildMeetingPrompt(
         meeting: Meeting,
         segments: [TranscriptSegment],
         question: String,
         history: [AskExchange] = [],
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        fast: Bool = true
     ) -> String {
-        let rawTranscript = EnhancementService.transcriptText(segments: segments)
-        let boundedTranscript = truncateMiddle(rawTranscript, limit: maxContextCharacters)
+        let limit = fast ? fastContextCharacters : thoroughContextCharacters
+        let boundedTranscript = selectRelevantTranscript(
+            segments: segments, question: question, limit: limit)
         let notes = meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let enhanced = (fast ? meeting.enhancedNotesMarkdown : nil)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let vocabSection = Glossary.promptSection(terms: vocabulary)
 
         var historySection = ""
-        let prior = history.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(4)
+        let prior = history.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(3)
         if !prior.isEmpty {
             let lines = prior.map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
-            historySection = "\n## Previous Q&A in this session\n\(lines)\n"
+            historySection = "\n## Previous Q&A\n\(lines)\n"
         }
 
         return """
-            You answer questions about a single recorded meeting using ONLY the evidence below.
-            Rules:
-            - Be concise, specific, and direct. No filler or pleasantries.
-            - Cite exact timestamps in square brackets like [12:34] whenever referring to something said in the transcript.
-            - If the meeting does not contain the answer, say so clearly in one sentence.
-            - Reply in the same language as the user's question.
-            - Output clean plain Markdown (short bullets when listing multiple items).
+            Answer using ONLY this meeting's evidence.
+            Rules: concise, direct, no filler. Cite transcript timestamps as [12:34]. Reply in the question's language. Plain Markdown bullets when listing. If absent, say so in one sentence.
             \(vocabSection)
             ## Meeting
-            Title: \(meeting.title)
-            Date: \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
+            Title: \(meeting.title) · Date: \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
             \(summary.isEmpty ? "" : "\n## Summary\n\(summary)\n")
-            \(notes.isEmpty ? "" : "\n## User's notes\n\(notes)\n")
+            \(enhanced.isEmpty ? "" : "\n## AI Notes\n\(String(enhanced.prefix(2_400)))\n")
+            \(notes.isEmpty ? "" : "\n## User notes\n\(String(notes.prefix(2_000)))\n")
             ## Transcript
-            \(boundedTranscript.isEmpty ? "(no transcript available)" : boundedTranscript)
+            \(boundedTranscript.isEmpty ? "(no transcript)" : boundedTranscript)
             \(historySection)
             ## Question
             \(question)
@@ -148,13 +176,15 @@ enum MeetingAskService {
         excerptsByMeeting: [String: String],
         scopeTitle: String,
         question: String,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        fast: Bool = true
     ) -> String {
         let vocabSection = Glossary.promptSection(terms: vocabulary)
-        let perMeetingBudget = max(1_200, maxContextCharacters / max(1, meetings.count))
+        let totalBudget = fast ? fastContextCharacters : thoroughContextCharacters
+        let perMeetingBudget = max(900, totalBudget / max(1, meetings.count))
         var blocks: [String] = []
+        blocks.reserveCapacity(meetings.count)
         for (offset, meeting) in meetings.enumerated() {
-            let tag = "#\(offset + 1)"
             let date = meeting.createdAt.formatted(date: .abbreviated, time: .omitted)
             var body = ""
             if let summary = meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -163,8 +193,7 @@ enum MeetingAskService {
                 body += "Summary: \(summary)\n"
             }
             if let enhanced = meeting.enhancedNotesMarkdown?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-                !enhanced.isEmpty
+                .trimmingCharacters(in: .whitespacesAndNewlines), !enhanced.isEmpty
             {
                 body += "Notes:\n\(enhanced)\n"
             } else {
@@ -172,19 +201,14 @@ enum MeetingAskService {
                 if !raw.isEmpty { body += "Notes:\n\(raw)\n" }
             }
             if let excerpt = excerptsByMeeting[meeting.id], !excerpt.isEmpty {
-                body += "Transcript:\n\(excerpt)\n"
+                body += "Excerpts:\n\(excerpt)\n"
             }
-            let clipped = String(body.prefix(perMeetingBudget))
-            blocks.append("### [\(tag)] \(meeting.title) (\(date))\n\(clipped)")
+            blocks.append("### [#\(offset + 1)] \(meeting.title) (\(date))\n\(String(body.prefix(perMeetingBudget)))")
         }
 
         return """
-            You answer questions across a collection of recorded meetings ("\(scopeTitle)") using ONLY the evidence below.
-            Rules:
-            - Be concise, direct, and factual. Compare or synthesize across meetings when relevant.
-            - Always cite sources using their bracket tag like [#1] or with timestamp [#1 12:34].
-            - If the meetings don't cover the answer, say so plainly.
-            - Reply in the same language as the user's question.
+            Answer across meetings in "\(scopeTitle)" using ONLY the evidence below.
+            Rules: concise, direct, factual. Always cite sources as [#1] or [#1 12:34]. Reply in the question's language. Plain Markdown. If absent, say so plainly.
             \(vocabSection)
             ## Meetings
             \(blocks.joined(separator: "\n\n"))
@@ -194,10 +218,88 @@ enum MeetingAskService {
             """
     }
 
+    /// Selects the highest-signal transcript windows matching the question when
+    /// the full transcript exceeds `limit`, keeping prompt size tight and latency low.
+    static func selectRelevantTranscript(
+        segments: [TranscriptSegment],
+        question: String,
+        limit: Int
+    ) -> String {
+        let ordered = segments.sorted { $0.startSeconds < $1.startSeconds }
+        let full = EnhancementService.transcriptText(segments: ordered)
+        guard full.count > limit else { return full }
+
+        let keywords = queryKeywords(from: question)
+        guard !keywords.isEmpty else {
+            return truncateMiddle(full, limit: limit)
+        }
+
+        let scored: [(index: Int, score: Int)] = ordered.enumerated().compactMap { idx, seg in
+            let haystack = "\(seg.speaker) \(seg.text)"
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                .lowercased()
+            var hits = 0
+            for kw in keywords where haystack.contains(kw) {
+                hits += kw.count >= 6 ? 2 : 1
+            }
+            return hits > 0 ? (idx, hits) : nil
+        }
+        guard !scored.isEmpty else {
+            return truncateMiddle(full, limit: limit)
+        }
+
+        var included = Set<Int>()
+        for edge in 0..<min(2, ordered.count) { included.insert(edge) }
+        for edge in max(0, ordered.count - 2)..<ordered.count { included.insert(edge) }
+
+        let ranked = scored.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return $0.index < $1.index
+        }
+        var approxChars = included.reduce(0) { $0 + ordered[$1].text.count + 24 }
+        for entry in ranked {
+            let low = max(0, entry.index - 2)
+            let high = min(ordered.count - 1, entry.index + 2)
+            for i in low...high where !included.contains(i) {
+                let cost = ordered[i].text.count + 24
+                if approxChars + cost > limit { break }
+                included.insert(i)
+                approxChars += cost
+            }
+            if approxChars >= limit { break }
+        }
+
+        let sortedIndices = included.sorted()
+        var parts: [String] = []
+        var prev: Int?
+        for idx in sortedIndices {
+            if let p = prev, idx > p + 1 {
+                parts.append("[…]")
+            }
+            parts.append(EnhancementService.transcriptText(segments: [ordered[idx]]))
+            prev = idx
+        }
+        return String(parts.joined(separator: "\n").prefix(limit))
+    }
+
+    static func queryKeywords(from question: String) -> [String] {
+        let folded = question
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
+        let cleaned = folded.unicodeScalars.map {
+            CharacterSet.alphanumerics.contains($0) ? Character($0) : " "
+        }
+        var seen = Set<String>()
+        return String(cleaned)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { $0.count >= 3 && !stopWords.contains($0) && seen.insert($0).inserted }
+    }
+
     private static func truncateMiddle(_ text: String, limit: Int) -> String {
         guard text.count > limit else { return text }
         let headCount = Int(Double(limit) * 0.6)
         let tailCount = limit - headCount
-        return "\(text.prefix(headCount))\n\n[… middle truncated for length …]\n\n\(text.suffix(tailCount))"
+        return "\(text.prefix(headCount))\n\n[… middle truncated …]\n\n\(text.suffix(tailCount))"
     }
 }

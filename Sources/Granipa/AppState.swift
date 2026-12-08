@@ -85,13 +85,13 @@ final class AppState {
 
     func refreshAIProviderHealth(force: Bool = false) {
         healthCheckTask?.cancel()
-        let providerID = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+        let providerID = LLMProviders.currentID
         healthCheckTask = Task { [weak self] in
             let status = await Task.detached(priority: .utility) {
                 await LLMProviders.checkHealth(providerID: providerID, useCache: !force)
             }.value
             guard !Task.isCancelled, let self else { return }
-            let current = UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
+            let current = LLMProviders.currentID
             guard current == providerID else { return }
             switch status {
             case .healthy:
@@ -310,45 +310,35 @@ final class AppState {
 
     private func purgeOldAudio() {
         let days = UserDefaults.standard.integer(forKey: "audioRetentionDays")
-        guard days > 0, let db = database else { return }
-        let cutoff = Date.now.addingTimeInterval(-Double(days) * 86_400)
+        guard days > 0 else { return }
+        Task { [weak self] in
+            _ = await self?.purgeSavedAudio(olderThanDays: days)
+        }
+    }
+
+    /// Removes saved `.m4a` directories for ready meetings older than `olderThanDays`
+    /// (`nil` removes all ready audio) while keeping transcripts, notes, and tasks intact.
+    @discardableResult
+    func purgeSavedAudio(olderThanDays: Int?) async -> (count: Int, freedBytes: Int64) {
+        guard let db = database else { return (0, 0) }
+        let snapshot = meetings
         let activeID = recorder.meetingID
-        let candidates = meetings.filter { meeting in
-            meeting.status == .ready
-                && (meeting.endedAt ?? meeting.createdAt) < cutoff
-                && (meeting.audioMicPath != nil || meeting.audioSystemPath != nil)
-                && activeID != meeting.id
-        }
-        guard !candidates.isEmpty else { return }
-        Task.detached(priority: .utility) { [weak self] in
-            var purgedIDs: [String] = []
-            for meeting in candidates {
-                guard let dir = try? AppPaths.audioDirectoryURL(meetingID: meeting.id) else {
-                    continue
-                }
-                if FileManager.default.fileExists(atPath: dir.path) {
-                    do {
-                        try FileManager.default.removeItem(at: dir)
-                    } catch {
-                        // Keep DB pointers when removal fails so files are never orphaned.
-                        continue
-                    }
-                }
-                purgedIDs.append(meeting.id)
+        let outcome = await Task.detached(priority: .utility) {
+            AudioStorage.purge(
+                olderThanDays: olderThanDays,
+                meetings: snapshot,
+                activeMeetingID: activeID)
+        }.value
+        guard !outcome.purgedIDs.isEmpty else { return (0, outcome.freedBytes) }
+        for id in outcome.purgedIDs {
+            guard recorder.meetingID != id, var fresh = try? db.fetchMeeting(id: id) else {
+                continue
             }
-            guard !purgedIDs.isEmpty else { return }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                for id in purgedIDs {
-                    guard self.recorder.meetingID != id,
-                        var fresh = try? db.fetchMeeting(id: id)
-                    else { continue }
-                    fresh.audioMicPath = nil
-                    fresh.audioSystemPath = nil
-                    self.update(fresh)
-                }
-            }
+            fresh.audioMicPath = nil
+            fresh.audioSystemPath = nil
+            update(fresh)
         }
+        return (outcome.purgedIDs.count, outcome.freedBytes)
     }
 
     // Watches for the meeting app hanging up while we are still recording.
@@ -880,43 +870,41 @@ final class AppState {
         searchQuery = ""
     }
 
-    func createFolder(name: String, team: String?) {
-        guard let db = database, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+    private func performDB(_ operation: (AppDatabase) throws -> Void) {
+        guard let db = database else { return }
         do {
+            try operation(db)
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
+    func createFolder(name: String, team: String?) {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        performDB { db in
             let folder = Folder.new(name: name, team: team)
             try db.save(folder)
             folders = try db.fetchFolders()
             revealFolder(id: folder.id)
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
     func renameFolder(id: String, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let db = database,
-            var folder = folders.first(where: { $0.id == id })
-        else { return }
+        guard !trimmed.isEmpty, var folder = folders.first(where: { $0.id == id }) else { return }
         folder.name = trimmed
-        do {
+        performDB { db in
             try db.save(folder)
             folders = try db.fetchFolders()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
     func deleteFolder(id: String) {
-        guard let db = database else { return }
-        do {
+        performDB { db in
             try db.deleteFolder(id: id)
             folders = try db.fetchFolders()
-            if selectedFolderID == id {
-                selectedFolderID = nil
-            }
+            if selectedFolderID == id { selectedFolderID = nil }
             refreshMeetings()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
@@ -936,44 +924,32 @@ final class AppState {
     }
 
     func saveWebhook(_ webhook: Webhook) {
-        guard let db = database else { return }
-        do {
+        performDB { db in
             try db.save(webhook)
             webhooks = try db.fetchWebhooks()
             scheduleWebhookLoop()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
     func deleteWebhook(id: String) {
-        guard let db = database else { return }
-        do {
+        performDB { db in
             try db.deleteWebhook(id: id)
             webhooks = try db.fetchWebhooks()
             scheduleWebhookLoop()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
     func saveTemplate(_ template: MeetingTemplate) {
-        guard let db = database else { return }
-        do {
+        performDB { db in
             try db.save(template)
             templates = try db.fetchTemplates()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
     func deleteTemplate(id: String) {
-        guard let db = database else { return }
-        do {
+        performDB { db in
             try db.deleteTemplate(id: id)
             templates = try db.fetchTemplates()
-        } catch {
-            loadError = error.localizedDescription
         }
     }
 
