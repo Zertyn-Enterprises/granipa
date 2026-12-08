@@ -51,10 +51,15 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
   persistent voiceprints, search highlighting, language-mismatch 1-click
   recovery banner, auto-reloads on `transcriptRevisions`), `Action Items`,
   **live streaming `Ask`** with persisted multi-turn history sidebar (`Fast`/
-  `Full` mode, low-latency CLI flags skipping MCP/tools/session writes with
-  automatic fallback, keyword-ranked context slices, elapsed timer, inline
-  clickable `[MM:SS]`/`[#1 MM:SS]` citations, copy, regenerate), and `Notes`.
-  Exports: Markdown, `.srt`, `.vtt`, mixed `.m4a` audio (`AVMutableComposition`),
+  `Full` simple toggle by default, plus optional `Settings → AI` manual toggle
+  exposing per-chat `Model`, `Effort`, and `Full` / `Part` transcript chips with
+  live model discovery for `grok models` and `~/.codex/models_cache.json` +
+  custom model IDs; `Full` sends the complete transcript up to `400k` chars
+  [~6.5h] with `Summary`, `AI Notes`, manual notes, `Action Items`, and 6 prior
+  turns; cross-meeting `Ask AI` expands up to 20 meetings / `160k` chars;
+  low-latency CLI flags skipping MCP/tools/session writes with automatic
+  fallback, elapsed timer, inline clickable `[MM:SS]`/`[#1 MM:SS]` citations,
+  copy, regenerate), and `Notes`. Exports: Markdown, `.srt`, `.vtt`, mixed `.m4a` audio (`AVMutableComposition`),
   plus one-click copy formatted for Slack and Notion.
 - **Database & Storage:** Append-only migrations `v1..v12` (exact order):
   - `v9-transcript-word-timings` — `transcriptSegment.words` JSON per-word
@@ -99,7 +104,7 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
 
 ## Verification
 
-- `swift test --no-parallel`: 553 tests in 84 suites (all passing; live TCP,
+- `swift test --no-parallel`: 557 tests in 84 suites (all passing; live TCP,
   pasteboard, and AVFoundation playback suites require host access).
 - `python3 Tests/Shell/test_bundle_signing.py`: 18/18 passing.
 - `./Scripts/bundle.sh release` + `codesign --verify --deep --strict build/Grañipa.app`.

@@ -90,6 +90,8 @@ struct MeetingPlaybackBar: View {
             Text(Self.clock(duration))
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(minWidth: 36, alignment: .trailing)
                 .accessibilityLabel("Duration \(Self.clock(duration))")
         }
@@ -360,6 +362,8 @@ private struct PlaybackElapsedLabel: View {
         Text(text)
             .font(.system(size: 11.5).monospacedDigit())
             .foregroundStyle(Theme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .frame(minWidth: 36, alignment: .leading)
             .accessibilityLabel("Elapsed \(text)")
     }

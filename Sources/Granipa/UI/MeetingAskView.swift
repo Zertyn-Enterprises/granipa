@@ -8,7 +8,9 @@ struct MeetingAskView: View {
     @Environment(AppState.self) private var app
     @Environment(\.openAISettings) private var openAISettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("askFastMode") private var fastMode = true
+    @AppStorage(AskPreferences.fastModeKey) private var fastMode = true
+    @AppStorage(AskPreferences.manualControlsKey) private var manualControls = false
+    @AppStorage(AskPreferences.transcriptScopeKey) private var transcriptScopeRaw = AskTranscriptScope.full.rawValue
     @AppStorage("llmProvider") private var providerID = "claude"
     let meeting: Meeting
     let segments: [TranscriptSegment]
@@ -19,9 +21,26 @@ struct MeetingAskView: View {
     @State private var exchanges: [AskExchange] = []
     @State private var showHistory = false
     @State private var draft = ""
+    @State private var selectedModel = ""
+    @State private var selectedEffort: LLMReasoningEffort = .auto
+    @State private var availableModels: [String] = []
     @State private var activeTask: Task<Void, Never>?
     @State private var activeStartDate: Date?
     @FocusState private var inputFocused: Bool
+
+    private var transcriptScope: AskTranscriptScope {
+        AskTranscriptScope(rawValue: transcriptScopeRaw) ?? .full
+    }
+
+    private var transcriptScopeBinding: Binding<AskTranscriptScope> {
+        Binding(
+            get: { transcriptScope },
+            set: { transcriptScopeRaw = $0.rawValue })
+    }
+
+    private var effectiveScope: AskTranscriptScope {
+        manualControls ? transcriptScope : (fastMode ? .relevant : .full)
+    }
 
     private var scopeKey: String { AskThread.meetingScopeKey(meeting.id) }
     private var isRunning: Bool { activeTask != nil }
@@ -37,10 +56,33 @@ struct MeetingAskView: View {
     }
 
     private var contextBadge: String {
+        let stats = MeetingAskService.transcriptStats(segments: segments)
+        let wordPart: String? = stats.words >= 1_000
+            ? String(format: "%.1fk words", Double(stats.words) / 1_000)
+            : (stats.words > 0 ? "\(stats.words) words" : nil)
         if let dur = maxDuration, dur >= 60 {
-            return "\(Int((dur / 60).rounded()))m transcript"
+            let mins = "\(Int((dur / 60).rounded()))m transcript"
+            return wordPart.map { "\(mins) · \($0)" } ?? mins
         }
-        return segments.isEmpty ? "Notes only" : "\(segments.count) lines"
+        return segments.isEmpty ? "Notes only" : (wordPart ?? "\(segments.count) lines")
+    }
+
+    private var scopeHelpText: String {
+        let stats = MeetingAskService.transcriptStats(segments: segments)
+        if effectiveScope == .full {
+            if stats.characters <= MeetingAskService.fullContextCharacters {
+                return "Full: sends complete transcript, summary, AI notes, manual notes, and action items"
+            }
+            return "Full: sends up to 400k transcript chars (~6.5h), summary, AI notes, and action items"
+        }
+        return "Part: sends top relevant transcript excerpts (~20k chars) with summary, AI notes, and action items"
+    }
+
+    private var activeLoadingLabel: String {
+        askThinkingLabel(
+            providerID: providerID,
+            model: manualControls ? selectedModel : nil,
+            effort: manualControls ? selectedEffort : nil)
     }
 
     var body: some View {
@@ -77,7 +119,23 @@ struct MeetingAskView: View {
                             placeholder: "Ask a question about this meeting…",
                             draft: $draft,
                             fastMode: $fastMode,
+                            manualControls: manualControls,
+                            transcriptScope: transcriptScopeBinding,
                             providerID: $providerID,
+                            selectedModel: Binding(
+                                get: { selectedModel },
+                                set: { newValue in
+                                    selectedModel = newValue
+                                    AskPreferences.setSavedModel(newValue, for: providerID)
+                                }),
+                            selectedEffort: Binding(
+                                get: { selectedEffort },
+                                set: { newValue in
+                                    selectedEffort = newValue
+                                    AskPreferences.setSavedEffort(newValue, for: providerID)
+                                }),
+                            availableModels: availableModels,
+                            scopeHelp: scopeHelpText,
                             isRunning: isRunning,
                             focus: $inputFocused,
                             onStop: { cancelActive(markCancelled: true) },
@@ -96,6 +154,20 @@ struct MeetingAskView: View {
         .task(id: meeting.id) {
             loadThreads(selectLatest: true)
             inputFocused = true
+        }
+        .task(id: "\(manualControls)|\(providerID)") {
+            selectedModel = AskPreferences.savedModel(for: providerID)
+            selectedEffort = AskPreferences.savedEffort(for: providerID)
+            guard manualControls else {
+                availableModels = []
+                return
+            }
+            let pid = providerID
+            let models = await TaskSupport.runDetached(priority: .utility) {
+                await LLMProviders.availableModels(for: pid)
+            }
+            guard !Task.isCancelled, providerID == pid else { return }
+            availableModels = models
         }
         .onDisappear { cancelActive(markCancelled: false) }
     }
@@ -188,7 +260,7 @@ struct MeetingAskView: View {
                         ForEach(exchanges) { exchange in
                             AskExchangeCard(
                                 exchange: exchange,
-                                loadingLabel: "Thinking with \(askProviderLabel(providerID))…",
+                                loadingLabel: activeLoadingLabel,
                                 startDate: exchange.isStreaming ? activeStartDate : nil,
                                 renderedMarkdown: CitationParser.linkifyTimestamps(
                                     in: exchange.answer, maxDuration: maxDuration),
@@ -284,8 +356,13 @@ struct MeetingAskView: View {
         let id = UUID().uuidString
         let threadID = activeThreadID
         let prior = exchanges
-        let useFast = fastMode
+        let useManual = manualControls
+        let scope = effectiveScope
+        let useFast = !useManual && fastMode
         let selectedProvider = providerID
+        let chosenModel: String? = useManual ? AskPreferences.normalizedModel(selectedModel) : nil
+        let chosenEffort: LLMReasoningEffort? = useManual ? selectedEffort : nil
+        let timeout = AskPreferences.recommendedTimeout(scope: scope, effort: chosenEffort)
         let startedAt = Date.now
         activeStartDate = startedAt
         exchanges.append(
@@ -310,7 +387,8 @@ struct MeetingAskView: View {
                     question: question,
                     history: prior,
                     vocabulary: vocabulary,
-                    fast: useFast)
+                    fast: useFast,
+                    transcriptScope: scope)
             }
             guard !Task.isCancelled else { return }
 
@@ -326,7 +404,9 @@ struct MeetingAskView: View {
                     providerID: selectedProvider,
                     prompt: prompt,
                     fast: useFast,
-                    timeout: 180
+                    model: chosenModel,
+                    effort: chosenEffort,
+                    timeout: timeout
                 ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -380,7 +460,9 @@ struct LibraryAskSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openAISettings) private var openAISettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("askFastMode") private var fastMode = true
+    @AppStorage(AskPreferences.fastModeKey) private var fastMode = true
+    @AppStorage(AskPreferences.manualControlsKey) private var manualControls = false
+    @AppStorage(AskPreferences.transcriptScopeKey) private var transcriptScopeRaw = AskTranscriptScope.full.rawValue
     @AppStorage("llmProvider") private var providerID = "claude"
     let scopeTitle: String
     var folderID: String? = nil
@@ -392,11 +474,28 @@ struct LibraryAskSheet: View {
     @State private var rankedMeetingsByExchange: [String: [Meeting]] = [:]
     @State private var showHistory = true
     @State private var draft = ""
+    @State private var selectedModel = ""
+    @State private var selectedEffort: LLMReasoningEffort = .auto
+    @State private var availableModels: [String] = []
     @State private var askTask: Task<Void, Never>?
     @State private var startDate: Date?
     @FocusState private var focused: Bool
 
-    private var maxMeetings: Int { fastMode ? 8 : 15 }
+    private var transcriptScope: AskTranscriptScope {
+        AskTranscriptScope(rawValue: transcriptScopeRaw) ?? .full
+    }
+
+    private var transcriptScopeBinding: Binding<AskTranscriptScope> {
+        Binding(
+            get: { transcriptScope },
+            set: { transcriptScopeRaw = $0.rawValue })
+    }
+
+    private var effectiveScope: AskTranscriptScope {
+        manualControls ? transcriptScope : (fastMode ? .relevant : .full)
+    }
+
+    private var maxMeetings: Int { effectiveScope == .full ? 20 : 8 }
     private var isRunning: Bool { askTask != nil }
     private var scopeKey: String { AskThread.libraryScopeKey(folderID: folderID) }
 
@@ -478,7 +577,25 @@ struct LibraryAskSheet: View {
                     placeholder: "Ask across \(scopeTitle)…",
                     draft: $draft,
                     fastMode: $fastMode,
+                    manualControls: manualControls,
+                    transcriptScope: transcriptScopeBinding,
                     providerID: $providerID,
+                    selectedModel: Binding(
+                        get: { selectedModel },
+                        set: { newValue in
+                            selectedModel = newValue
+                            AskPreferences.setSavedModel(newValue, for: providerID)
+                        }),
+                    selectedEffort: Binding(
+                        get: { selectedEffort },
+                        set: { newValue in
+                            selectedEffort = newValue
+                            AskPreferences.setSavedEffort(newValue, for: providerID)
+                        }),
+                    availableModels: availableModels,
+                    scopeHelp: effectiveScope == .full
+                        ? "Full: searches up to 20 meetings with expanded transcripts (up to 160k chars)"
+                        : "Part: searches up to 8 meetings with concise excerpts (up to 24k chars)",
                     isRunning: isRunning,
                     focus: $focused,
                     onStop: cancelActive,
@@ -501,6 +618,20 @@ struct LibraryAskSheet: View {
         .onAppear {
             loadHistory()
             focused = true
+        }
+        .task(id: "\(manualControls)|\(providerID)") {
+            selectedModel = AskPreferences.savedModel(for: providerID)
+            selectedEffort = AskPreferences.savedEffort(for: providerID)
+            guard manualControls else {
+                availableModels = []
+                return
+            }
+            let pid = providerID
+            let models = await TaskSupport.runDetached(priority: .utility) {
+                await LLMProviders.availableModels(for: pid)
+            }
+            guard !Task.isCancelled, providerID == pid else { return }
+            availableModels = models
         }
         .onDisappear { askTask?.cancel() }
     }
@@ -621,14 +752,20 @@ struct LibraryAskSheet: View {
         let exchangeID = UUID().uuidString
         let threadID = activeThreadID
         let allScoped = meetings
+        let useManual = manualControls
+        let scopeMode = effectiveScope
+        let useFast = !useManual && fastMode
         let limitCount = maxMeetings
-        let useFast = fastMode
         let scope = scopeTitle
         let key = scopeKey
         let db = app.database
         let selectedProvider = providerID
+        let chosenModel: String? = useManual ? AskPreferences.normalizedModel(selectedModel) : nil
+        let chosenEffort: LLMReasoningEffort? = useManual ? selectedEffort : nil
+        let timeout = AskPreferences.recommendedTimeout(scope: scopeMode, effort: chosenEffort)
         let vocabulary = Glossary.current()
-        let prior = exchanges.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(2)
+        let historyLimit = scopeMode == .full ? 4 : 2
+        let prior = exchanges.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(historyLimit)
         let startedAt = Date.now
         let buffer = StreamChunkBuffer()
 
@@ -643,7 +780,8 @@ struct LibraryAskSheet: View {
                 priority: .userInitiated
             ) {
                 Self.gatherRankedContext(
-                    question: q, scopedMeetings: allScoped, limit: limitCount, fast: useFast, database: db)
+                    question: q, scopedMeetings: allScoped, limit: limitCount,
+                    full: scopeMode == .full, database: db)
             }
             guard !Task.isCancelled else { return }
             rankedMeetingsByExchange[exchangeID] = selected
@@ -654,7 +792,8 @@ struct LibraryAskSheet: View {
                 scopeTitle: scope,
                 question: q,
                 vocabulary: vocabulary,
-                fast: useFast)
+                fast: useFast,
+                transcriptScope: scopeMode)
             if !prior.isEmpty {
                 let hist = prior.map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
                 prompt += "\n\n## Previous Q&A in this thread\n\(hist)"
@@ -672,7 +811,9 @@ struct LibraryAskSheet: View {
                     providerID: selectedProvider,
                     prompt: prompt,
                     fast: useFast,
-                    timeout: 180
+                    model: chosenModel,
+                    effort: chosenEffort,
+                    timeout: timeout
                 ) { buffer.append($0) }
                 guard !Task.isCancelled else { return }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -717,7 +858,7 @@ struct LibraryAskSheet: View {
         question: String,
         scopedMeetings: [Meeting],
         limit: Int,
-        fast: Bool,
+        full: Bool,
         database: AppDatabase?
     ) -> ([Meeting], [String: String]) {
         let allowedIDs = Set(scopedMeetings.map(\.id))
@@ -743,7 +884,7 @@ struct LibraryAskSheet: View {
             for m in ordered {
                 let hasNotes = !(m.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                     || m.hasEnhancedNotes
-                let charBudget = hasNotes ? (fast ? 900 : 1_600) : (fast ? 1_800 : 3_200)
+                let charBudget = hasNotes ? (full ? 4_000 : 1_200) : (full ? 8_000 : 2_400)
                 if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true), !segs.isEmpty {
                     excerpts[m.id] = MeetingAskService.selectRelevantTranscript(
                         segments: segs, question: question, limit: charBudget)
@@ -791,6 +932,23 @@ private func askProviderLabel(_ id: String) -> String {
     case "grok": "Grok"
     default: LLMProviders.spec(id: id)?.displayName ?? id
     }
+}
+
+private func askThinkingLabel(
+    providerID: String,
+    model: String?,
+    effort: LLMReasoningEffort?
+) -> String {
+    var parts = [askProviderLabel(providerID)]
+    if let cleanModel = AskPreferences.normalizedModel(model) {
+        parts.append(cleanModel)
+    }
+    if let effort, effort != .auto,
+        LLMProviders.spec(id: providerID)?.supportedEfforts.contains(effort) == true
+    {
+        parts.append(effort.shortTitle)
+    }
+    return "Thinking with \(parts.joined(separator: " · "))…"
 }
 
 private struct AskHistoryRail: View {
@@ -1155,17 +1313,43 @@ private struct AskExchangeCard: View {
 }
 
 /// Composer ported 1:1 from `zertyn-ui/agentes/prompt-input` (`rounded-2xl`, inline
-/// model/provider selector, Fast/Full toggle, animated circular `SendButton`).
+/// provider selector, simple Fast/Full toggle OR optional manual Model/Effort/Part-Full
+/// chips controlled by `Settings → AI`, animated circular `SendButton`).
 private struct AskPromptComposer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let placeholder: String
     @Binding var draft: String
     @Binding var fastMode: Bool
+    let manualControls: Bool
+    @Binding var transcriptScope: AskTranscriptScope
     @Binding var providerID: String
+    @Binding var selectedModel: String
+    @Binding var selectedEffort: LLMReasoningEffort
+    let availableModels: [String]
+    let scopeHelp: String
     let isRunning: Bool
     let focus: FocusState<Bool>.Binding
     let onStop: () -> Void
     let onSubmit: () -> Void
+
+    @State private var showingCustomModelPrompt = false
+    @State private var customModelDraft = ""
+
+    private var activeSpec: LLMProviderSpec? {
+        LLMProviders.spec(id: providerID)
+    }
+
+    private var modelOptions: [String] {
+        var list = availableModels.isEmpty ? (activeSpec?.defaultModelPresets ?? []) : availableModels
+        if let active = AskPreferences.normalizedModel(selectedModel), !list.contains(active) {
+            list.insert(active, at: 0)
+        }
+        return list
+    }
+
+    private var supportedEfforts: [LLMReasoningEffort] {
+        activeSpec?.supportedEfforts ?? []
+    }
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning
@@ -1186,62 +1370,19 @@ private struct AskPromptComposer: View {
                 .padding(.top, 4)
 
             HStack(spacing: 4) {
-                Menu {
-                    ForEach(LLMProviders.all) { spec in
-                        Button {
-                            providerID = spec.id
-                        } label: {
-                            if providerID == spec.id {
-                                Label(askProviderLabel(spec.id), systemImage: "checkmark")
-                            } else {
-                                Text(askProviderLabel(spec.id))
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(askProviderLabel(providerID))
-                            .font(.system(size: 12, weight: .medium))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .opacity(0.6)
-                    }
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .neutralBorderlessMenu(tint: Theme.textSecondary)
-                .hoverHighlight(cornerRadius: 8)
-                .disabled(isRunning)
-                .help("Switch AI provider")
+                providerMenu
 
-                Button {
-                    fastMode.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: fastMode ? "bolt.fill" : "doc.text")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(fastMode ? Theme.accentLight : Theme.textSecondary)
-                        Text(fastMode ? "Fast" : "Full")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.textSecondary)
+                if manualControls {
+                    modelMenu
+                    if !supportedEfforts.isEmpty {
+                        effortMenu
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(
-                        fastMode ? Theme.accent.opacity(0.08) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(Rectangle())
+                    scopeMenu
+                } else {
+                    fastFullToggle
                 }
-                .buttonStyle(PressFadeButtonStyle())
-                .hoverHighlight(cornerRadius: 8)
-                .disabled(isRunning)
-                .help(fastMode
-                    ? "Fast: focused context & quick response"
-                    : "Full: broader transcript context")
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 Button(action: isRunning ? onStop : onSubmit) {
                     Image(systemName: isRunning ? "stop.fill" : "arrow.up")
@@ -1270,5 +1411,197 @@ private struct AskPromptComposer: View {
         .shadow(color: Color.black.opacity(0.22), radius: 12, y: 4)
         .animation(reduceMotion ? nil : Theme.springSwap, value: isRunning)
         .animation(reduceMotion ? nil : .easeOut(duration: Theme.motionFast), value: focus.wrappedValue)
+        .alert("Custom model ID", isPresented: $showingCustomModelPrompt) {
+            TextField("e.g. opus, gpt-6.2-sol, grok-4.7", text: $customModelDraft)
+            Button("Use model") {
+                selectedModel = AskPreferences.normalizedModel(customModelDraft) ?? ""
+            }
+            Button("Reset to default", role: .destructive) {
+                selectedModel = ""
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Passed directly to \(askProviderLabel(providerID)) for this chat.")
+        }
+    }
+
+    private var providerMenu: some View {
+        Menu {
+            ForEach(LLMProviders.all) { spec in
+                Button {
+                    providerID = spec.id
+                } label: {
+                    if providerID == spec.id {
+                        Label(askProviderLabel(spec.id), systemImage: "checkmark")
+                    } else {
+                        Text(askProviderLabel(spec.id))
+                    }
+                }
+            }
+        } label: {
+            composerMenuChip(label: askProviderLabel(providerID), highlighted: false)
+        }
+        .neutralBorderlessMenu(tint: Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help("Switch AI provider")
+    }
+
+    private var modelMenu: some View {
+        let activeModel = AskPreferences.normalizedModel(selectedModel)
+        return Menu {
+            Button {
+                selectedModel = ""
+            } label: {
+                if activeModel == nil {
+                    Label("Default (CLI)", systemImage: "checkmark")
+                } else {
+                    Text("Default (CLI)")
+                }
+            }
+            if !modelOptions.isEmpty {
+                Divider()
+                ForEach(modelOptions, id: \.self) { model in
+                    Button {
+                        selectedModel = model
+                    } label: {
+                        if activeModel == model {
+                            Label(model, systemImage: "checkmark")
+                        } else {
+                            Text(model)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Custom model…") {
+                customModelDraft = activeModel ?? ""
+                showingCustomModelPrompt = true
+            }
+        } label: {
+            composerMenuChip(
+                label: compactModelLabel(activeModel ?? "Default"),
+                highlighted: activeModel != nil)
+        }
+        .neutralBorderlessMenu(tint: activeModel != nil ? Theme.textPrimary : Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help(activeModel.map { "Model: \($0)" } ?? "Model: CLI default")
+    }
+
+    private var effortMenu: some View {
+        let active = selectedEffort != .auto
+        return Menu {
+            ForEach(supportedEfforts) { level in
+                Button {
+                    selectedEffort = level
+                } label: {
+                    if selectedEffort == level {
+                        Label(level.title, systemImage: "checkmark")
+                    } else {
+                        Text(level.title)
+                    }
+                }
+            }
+        } label: {
+            composerMenuChip(
+                icon: "dial.medium",
+                label: active ? selectedEffort.shortTitle : "Effort",
+                highlighted: active)
+        }
+        .neutralBorderlessMenu(tint: active ? Theme.textPrimary : Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help("Reasoning effort: \(selectedEffort.title)")
+    }
+
+    private var scopeMenu: some View {
+        let isFull = transcriptScope == .full
+        return Menu {
+            ForEach(AskTranscriptScope.allCases) { option in
+                Button {
+                    transcriptScope = option
+                } label: {
+                    if transcriptScope == option {
+                        Label(option.menuTitle, systemImage: "checkmark")
+                    } else {
+                        Text(option.menuTitle)
+                    }
+                }
+            }
+        } label: {
+            composerMenuChip(
+                icon: isFull ? "doc.text" : "text.magnifyingglass",
+                label: transcriptScope.title,
+                highlighted: isFull,
+                accentTint: isFull)
+        }
+        .neutralBorderlessMenu(tint: Theme.textSecondary)
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help(scopeHelp)
+    }
+
+    private var fastFullToggle: some View {
+        Button {
+            fastMode.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: fastMode ? "bolt.fill" : "doc.text")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(fastMode ? Theme.accentLight : Theme.textSecondary)
+                Text(fastMode ? "Fast" : "Full")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                fastMode ? Theme.accent.opacity(0.08) : Color.white.opacity(0.045),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: 8)
+        .disabled(isRunning)
+        .help(scopeHelp)
+    }
+
+    private func compactModelLabel(_ text: String, maxChars: Int = 22) -> String {
+        guard text.count > maxChars else { return text }
+        let head = (maxChars - 1) / 2
+        let tail = maxChars - 1 - head
+        return "\(text.prefix(head))…\(text.suffix(tail))"
+    }
+
+    private func composerMenuChip(
+        icon: String? = nil,
+        label: String,
+        highlighted: Bool,
+        accentTint: Bool = false
+    ) -> some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accentTint ? Theme.accentLight : (highlighted ? Theme.textPrimary : Theme.textTertiary))
+            }
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(highlighted ? Theme.textPrimary : Theme.textSecondary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(
+            accentTint
+                ? Theme.accent.opacity(0.08)
+                : (highlighted ? Color.white.opacity(0.055) : Color.clear),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .fixedSize(horizontal: true, vertical: true)
     }
 }

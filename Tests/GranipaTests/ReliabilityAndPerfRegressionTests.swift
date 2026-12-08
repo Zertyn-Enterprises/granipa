@@ -908,4 +908,173 @@ import Testing
         host.panel?.orderOut(nil)
         host.hide()
     }
+
+    @Test func providerResolvedArgumentsApplyManualModelAndEffortOverrides() throws {
+        let claude = try #require(LLMProviders.spec(id: "claude"))
+        let cArgs = claude.resolvedArguments(streaming: true, fast: true, model: "opus", effort: .max).args
+        #expect(cArgs.contains("--model"))
+        #expect(cArgs[try #require(cArgs.firstIndex(of: "--model")) + 1] == "opus")
+        #expect(cArgs[try #require(cArgs.firstIndex(of: "--effort")) + 1] == "max")
+
+        // Explicit .auto uses the CLI's default effort even when fast == true.
+        let cAuto = claude.resolvedArguments(streaming: true, fast: true, model: "default", effort: .auto).args
+        #expect(!cAuto.contains("--model"))
+        #expect(!cAuto.contains("--effort"))
+
+        let codex = try #require(LLMProviders.spec(id: "codex"))
+        let xArgs = codex.resolvedArguments(streaming: true, fast: false, model: "gpt-6.2-sol", effort: .xhigh).args
+        #expect(xArgs.prefix(3) == ["exec", "-m", "gpt-6.2-sol"])
+        #expect(xArgs.contains("model_reasoning_effort=\"xhigh\""))
+        #expect(codex.fallbackArguments(model: "gpt-6.2-sol").prefix(3) == ["exec", "-m", "gpt-6.2-sol"])
+
+        let gemini = try #require(LLMProviders.spec(id: "gemini"))
+        let gArgs = gemini.resolvedArguments(streaming: true, fast: true, model: "pro", effort: .high).args
+        #expect(gArgs.prefix(2) == ["-m", "pro"])
+        #expect(gemini.supportedEfforts.isEmpty)
+
+        let grok = try #require(LLMProviders.spec(id: "grok"))
+        let kArgs = grok.resolvedArguments(streaming: true, fast: false, model: "grok-4.7", effort: .medium).args
+        #expect(kArgs[try #require(kArgs.firstIndex(of: "-m")) + 1] == "grok-4.7")
+        #expect(kArgs[try #require(kArgs.firstIndex(of: "--reasoning-effort")) + 1] == "medium")
+        // Unsupported .max effort on grok is safely ignored.
+        let kUnsupported = grok.resolvedArguments(streaming: true, fast: false, model: nil, effort: .max).args
+        #expect(!kUnsupported.contains("--reasoning-effort"))
+    }
+
+    @Test func modelCatalogParsersHandleGrokAndCodexFormats() {
+        let grokOutput = """
+            You are logged in with cursor.com.
+
+            Default model: grok-4.7
+
+            Available models:
+              - default
+              * grok-4.7 (default)
+              - grok-4.6
+              - grok-4.7
+              - claude-opus-5-5
+            """
+        #expect(LLMProviders.parseGrokModelsOutput(grokOutput) == ["grok-4.7", "grok-4.6", "claude-opus-5-5"])
+
+        let codexJSON = Data("""
+            {
+              "models": [
+                {"slug": "gpt-6.2-sol", "visibility": "list"},
+                {"slug": "internal-hidden", "visibility": "hide"},
+                {"slug": "codex-auto-review", "visibility": "list"},
+                {"slug": "gpt-6.2-astra"},
+                {"slug": "gpt-6.2-sol"}
+              ]
+            }
+            """.utf8)
+        #expect(LLMProviders.parseCodexModelsCache(codexJSON) == ["gpt-6.2-sol", "gpt-6.2-astra"])
+    }
+
+    @Test func askPreferencesRoundTripAndTimeoutScaling() throws {
+        let suiteName = "granipa.test.askprefs.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(AskPreferences.normalizedModel("  default ") == nil)
+        #expect(AskPreferences.normalizedModel("  opus  ") == "opus")
+
+        AskPreferences.setSavedModel("opus", for: "claude", defaults: defaults)
+        AskPreferences.setSavedEffort(.xhigh, for: "claude", defaults: defaults)
+        #expect(AskPreferences.savedModel(for: "claude", defaults: defaults) == "opus")
+        #expect(AskPreferences.savedEffort(for: "claude", defaults: defaults) == .xhigh)
+        #expect(AskPreferences.savedModel(for: "codex", defaults: defaults).isEmpty)
+
+        // Gemini has no effort levels, so stored effort falls back to .auto.
+        AskPreferences.setSavedEffort(.high, for: "gemini", defaults: defaults)
+        #expect(AskPreferences.savedEffort(for: "gemini", defaults: defaults) == .auto)
+
+        #expect(AskPreferences.recommendedTimeout(scope: .relevant, effort: .low) == 180)
+        #expect(AskPreferences.recommendedTimeout(scope: .relevant, effort: .high) == 360)
+        #expect(AskPreferences.recommendedTimeout(scope: .full, effort: .low) == 360)
+    }
+
+    @Test func longMeetingFullScopeSendsCompleteTranscriptNotesAndActionItems() {
+        var meeting = Meeting.new(title: "Long EU funding sync", language: "es-ES")
+        meeting.summary = "Aligned on Horizon Europe partnership."
+        meeting.enhancedNotesMarkdown = "## Strategy\n- Joint consortium with Lambros."
+        meeting.notesMarkdown = "Check deadline in Q2."
+        meeting.actionItemsJSON = ActionItem.encodeList([
+            ActionItem(text: "Draft EU funding brief", owner: "Lambros", done: false),
+            ActionItem(text: "Share company profile", owner: "You", done: true),
+        ])
+
+        // ~85,000 chars simulates an ~82-minute meeting transcript.
+        var segments: [TranscriptSegment] = []
+        let filler = String(repeating: "discusion detallada sobre proyectos europeos y contactos ", count: 4)
+        for i in 0..<340 {
+            let marker: String
+            switch i {
+            case 0: marker = "OPENING_MARKER_ALPHA "
+            case 170: marker = "MIDPOINT_MARKER_LAMBROS_GRANT "
+            case 339: marker = "CLOSING_MARKER_OMEGA "
+            default: marker = ""
+            }
+            segments.append(
+                TranscriptSegment.new(
+                    meetingID: meeting.id,
+                    channel: i.isMultiple(of: 2) ? .mic : .system,
+                    speaker: i.isMultiple(of: 2) ? "Me" : "Ana",
+                    text: marker + filler,
+                    startSeconds: Double(i * 15),
+                    endSeconds: Double(i * 15 + 12),
+                    isFinal: true))
+        }
+
+        let history = (1...7).map { n in
+            AskExchange(
+                id: "h\(n)", question: "Q\(n)", answer: "A\(n)",
+                citations: [], isStreaming: false, error: nil)
+        }
+
+        let fullPrompt = MeetingAskService.buildMeetingPrompt(
+            meeting: meeting,
+            segments: segments,
+            question: "Hazme un documento con todo lo hablado",
+            history: history,
+            fast: false,
+            transcriptScope: .full)
+        #expect(fullPrompt.contains("## Transcript (complete)"))
+        #expect(fullPrompt.contains("OPENING_MARKER_ALPHA"))
+        #expect(fullPrompt.contains("MIDPOINT_MARKER_LAMBROS_GRANT"))
+        #expect(fullPrompt.contains("CLOSING_MARKER_OMEGA"))
+        #expect(fullPrompt.contains("## AI Notes"))
+        #expect(fullPrompt.contains("Joint consortium with Lambros"))
+        #expect(fullPrompt.contains("## Action Items"))
+        #expect(fullPrompt.contains("- [ ] Draft EU funding brief (Lambros)"))
+        #expect(fullPrompt.contains("- [x] Share company profile (You)"))
+        // Full scope keeps the last 6 prior turns (h2..h7, drops h1).
+        #expect(!fullPrompt.contains("Q: Q1\n"))
+        #expect(fullPrompt.contains("Q: Q2\n"))
+        #expect(fullPrompt.contains("Q: Q7\n"))
+
+        let partPrompt = MeetingAskService.buildMeetingPrompt(
+            meeting: meeting,
+            segments: segments,
+            question: "Que se dijo de MIDPOINT_MARKER_LAMBROS_GRANT?",
+            history: history,
+            fast: true,
+            transcriptScope: .relevant)
+        #expect(partPrompt.contains("## Transcript (relevant excerpts —"))
+        #expect(partPrompt.contains("MIDPOINT_MARKER_LAMBROS_GRANT"))
+        #expect(partPrompt.contains("## AI Notes"))
+        #expect(partPrompt.contains("## Action Items"))
+        #expect(partPrompt.count < fullPrompt.count / 2)
+        // Part scope keeps the last 3 prior turns (h5..h7, drops h4).
+        #expect(!partPrompt.contains("Q: Q4\n"))
+        #expect(partPrompt.contains("Q: Q5\n"))
+
+        let libPrompt = MeetingAskService.buildLibraryPrompt(
+            meetings: [meeting],
+            excerptsByMeeting: [meeting.id: "[0:00] Me: sample excerpt"],
+            scopeTitle: "All meetings",
+            question: "Open tasks?",
+            transcriptScope: .full)
+        #expect(libPrompt.contains("Action items:"))
+        #expect(libPrompt.contains("Draft EU funding brief"))
+    }
 }

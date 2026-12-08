@@ -154,8 +154,13 @@ enum CitationParser {
 }
 
 enum MeetingAskService {
-    private static let fastContextCharacters = 14_000
-    private static let thoroughContextCharacters = 36_000
+    /// Relevant-excerpt budget for `Fast` / `Part` single-meeting queries (~5k tokens).
+    static let partContextCharacters = 20_000
+    /// Verbatim budget for `Full` single-meeting queries (~100k tokens ≈ 6.5 hours of speech).
+    static let fullContextCharacters = 400_000
+    /// Cross-meeting (`Ask AI`) budgets.
+    static let libraryPartContextCharacters = 24_000
+    static let libraryFullContextCharacters = 160_000
     private static let stopWords: Set<String> = [
         "the", "and", "for", "with", "what", "were", "was", "are", "how", "why", "who", "when",
         "where", "which", "that", "this", "from", "have", "has", "had", "did", "does", "about",
@@ -177,40 +182,93 @@ enum MeetingAskService {
         "Any recurring blockers?",
     ]
 
+    static func transcriptStats(segments: [TranscriptSegment]) -> (characters: Int, words: Int) {
+        var chars = 0
+        var words = 0
+        for seg in segments {
+            chars += seg.text.count + seg.speaker.count + 10
+            words += seg.text.split(whereSeparator: \.isWhitespace).count
+        }
+        return (chars, words)
+    }
+
+    static func actionItemsText(for meeting: Meeting) -> String {
+        let items = ActionItem.decodeList(from: meeting.actionItemsJSON)
+        guard !items.isEmpty else { return "" }
+        return items.map { item in
+            let box = item.done == true ? "[x]" : "[ ]"
+            if let owner = item.owner?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !owner.isEmpty
+            {
+                return "- \(box) \(item.text) (\(owner))"
+            }
+            return "- \(box) \(item.text)"
+        }.joined(separator: "\n")
+    }
+
     static func buildMeetingPrompt(
         meeting: Meeting,
         segments: [TranscriptSegment],
         question: String,
         history: [AskExchange] = [],
         vocabulary: [String] = [],
-        fast: Bool = true
+        fast: Bool = true,
+        transcriptScope: AskTranscriptScope? = nil
     ) -> String {
-        let limit = fast ? fastContextCharacters : thoroughContextCharacters
-        let boundedTranscript = selectRelevantTranscript(
-            segments: segments, question: question, limit: limit)
+        let scope = transcriptScope ?? (fast ? .relevant : .full)
+        let isFull = scope == .full
+        let limit = isFull ? fullContextCharacters : partContextCharacters
+        let ordered = segments.sorted { $0.startSeconds < $1.startSeconds }
+        let fullTranscript = EnhancementService.transcriptText(segments: ordered)
+        let isCompleteTranscript = fullTranscript.count <= limit
+        let boundedTranscript = isCompleteTranscript
+            ? fullTranscript
+            : selectRelevantTranscript(segments: ordered, question: question, limit: limit)
+
         let notes = meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let enhanced = (fast ? meeting.enhancedNotesMarkdown : nil)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let enhanced = meeting.enhancedNotesMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let tasks = actionItemsText(for: meeting)
         let vocabSection = Glossary.promptSection(terms: vocabulary)
 
+        let enhancedLimit = isFull ? 24_000 : 4_000
+        let notesLimit = isFull ? 20_000 : 3_000
+        let tasksLimit = isFull ? 12_000 : 2_000
+        let historyTurns = isFull ? 6 : 3
+
         var historySection = ""
-        let prior = history.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(3)
+        let prior = history.filter { !$0.answer.isEmpty && $0.error == nil }.suffix(historyTurns)
         if !prior.isEmpty {
             let lines = prior.map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
             historySection = "\n## Previous Q&A\n\(lines)\n"
         }
 
+        let rules = isCompleteTranscript
+            ? "Rules: be thorough and structured when asked for documents, briefs, or full synthesis, and concise for quick questions; direct and zero filler. Cite transcript timestamps as [12:34]. Reply in the question's language. Plain Markdown. If a detail is absent from the meeting, say so plainly."
+            : "Rules: direct, factual, no filler. Cite transcript timestamps as [12:34]. Reply in the question's language. Plain Markdown. Only relevant transcript excerpts were provided — if a detail is missing, note that it wasn't found in the provided excerpts."
+
+        let transcriptHeader: String
+        if boundedTranscript.isEmpty {
+            transcriptHeader = "## Transcript"
+        } else if isCompleteTranscript {
+            transcriptHeader = "## Transcript (complete)"
+        } else if isFull {
+            transcriptHeader = "## Transcript (trimmed — \(boundedTranscript.count) of \(fullTranscript.count) chars)"
+        } else {
+            transcriptHeader = "## Transcript (relevant excerpts — \(boundedTranscript.count) of \(fullTranscript.count) chars)"
+        }
+
         return """
             Answer using ONLY this meeting's evidence.
-            Rules: concise, direct, no filler. Cite transcript timestamps as [12:34]. Reply in the question's language. Plain Markdown bullets when listing. If absent, say so in one sentence.
+            \(rules)
             \(vocabSection)
             ## Meeting
             Title: \(meeting.title) · Date: \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
             \(summary.isEmpty ? "" : "\n## Summary\n\(summary)\n")
-            \(enhanced.isEmpty ? "" : "\n## AI Notes\n\(String(enhanced.prefix(2_400)))\n")
-            \(notes.isEmpty ? "" : "\n## User notes\n\(String(notes.prefix(2_000)))\n")
-            ## Transcript
+            \(enhanced.isEmpty ? "" : "\n## AI Notes\n\(String(enhanced.prefix(enhancedLimit)))\n")
+            \(tasks.isEmpty ? "" : "\n## Action Items\n\(String(tasks.prefix(tasksLimit)))\n")
+            \(notes.isEmpty ? "" : "\n## User notes\n\(String(notes.prefix(notesLimit)))\n")
+            \(transcriptHeader)
             \(boundedTranscript.isEmpty ? "(no transcript)" : boundedTranscript)
             \(historySection)
             ## Question
@@ -224,11 +282,14 @@ enum MeetingAskService {
         scopeTitle: String,
         question: String,
         vocabulary: [String] = [],
-        fast: Bool = true
+        fast: Bool = true,
+        transcriptScope: AskTranscriptScope? = nil
     ) -> String {
+        let scope = transcriptScope ?? (fast ? .relevant : .full)
+        let isFull = scope == .full
         let vocabSection = Glossary.promptSection(terms: vocabulary)
-        let totalBudget = fast ? fastContextCharacters : thoroughContextCharacters
-        let perMeetingBudget = max(900, totalBudget / max(1, meetings.count))
+        let totalBudget = isFull ? libraryFullContextCharacters : libraryPartContextCharacters
+        let perMeetingBudget = max(1_200, totalBudget / max(1, meetings.count))
         var blocks: [String] = []
         blocks.reserveCapacity(meetings.count)
         for (offset, meeting) in meetings.enumerated() {
@@ -247,15 +308,23 @@ enum MeetingAskService {
                 let raw = meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !raw.isEmpty { body += "Notes:\n\(raw)\n" }
             }
+            let tasks = actionItemsText(for: meeting)
+            if !tasks.isEmpty {
+                body += "Action items:\n\(tasks)\n"
+            }
             if let excerpt = excerptsByMeeting[meeting.id], !excerpt.isEmpty {
-                body += "Excerpts:\n\(excerpt)\n"
+                body += "Transcript:\n\(excerpt)\n"
             }
             blocks.append("### [#\(offset + 1)] \(meeting.title) (\(date))\n\(String(body.prefix(perMeetingBudget)))")
         }
 
+        let rules = isFull
+            ? "Rules: thorough when asked for documents or cross-meeting synthesis, concise for quick lookups; direct and factual. Always cite sources as [#1] or [#1 12:34]. Reply in the question's language. Plain Markdown. If absent, say so plainly."
+            : "Rules: concise, direct, factual. Always cite sources as [#1] or [#1 12:34]. Reply in the question's language. Plain Markdown. If absent, say so plainly."
+
         return """
             Answer across meetings in "\(scopeTitle)" using ONLY the evidence below.
-            Rules: concise, direct, factual. Always cite sources as [#1] or [#1 12:34]. Reply in the question's language. Plain Markdown. If absent, say so plainly.
+            \(rules)
             \(vocabSection)
             ## Meetings
             \(blocks.joined(separator: "\n\n"))

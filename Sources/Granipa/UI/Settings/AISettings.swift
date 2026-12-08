@@ -3,10 +3,14 @@ import SwiftUI
 struct AISettings: View {
     @Environment(AppState.self) private var app
     @AppStorage("llmProvider") private var llmProvider = "claude"
+    @AppStorage(AskPreferences.manualControlsKey) private var askManualControls = false
     @AppStorage("diarizationEnabled") private var diarizationEnabled = true
     @AppStorage("inferSpeakerNames") private var inferSpeakerNames = true
     @AppStorage(Glossary.defaultsKey) private var glossaryRaw = ""
     @State private var resolvedPaths: [String: String] = [:]
+    @State private var discoveredModels: [String] = []
+    @State private var defaultModelDraft = ""
+    @State private var defaultEffort: LLMReasoningEffort = .auto
     @State private var voiceprints: [SpeakerVoiceprint] = []
     @State private var refreshTick = 0
 
@@ -45,6 +49,105 @@ struct AISettings: View {
                         })
                     if index < LLMProviders.all.count - 1 {
                         SettingsDivider()
+                    }
+                }
+            }
+
+            SettingsGroup(
+                "Ask assistant",
+                footer: "Off keeps the simple Fast / Full toggle. Full sends the entire transcript (up to 400k chars, ~6.5h) along with summary, AI notes, manual notes, and action items."
+            ) {
+                SettingsToggleRow(
+                    title: "Manual model & effort in Ask",
+                    subtitle: "Choose model, reasoning effort, and Full or Part transcript per chat.",
+                    isOn: $askManualControls)
+                if askManualControls, let activeSpec = LLMProviders.spec(id: llmProvider) {
+                    SettingsDivider()
+                    SettingsRow(
+                        title: "Default model (\(activeSpec.id.capitalized))",
+                        subtitle: "Leave on Default to use your CLI's configured model, or type a custom ID below."
+                    ) {
+                        Menu {
+                            Button {
+                                defaultModelDraft = ""
+                                AskPreferences.setSavedModel("", for: llmProvider)
+                            } label: {
+                                if AskPreferences.normalizedModel(defaultModelDraft) == nil {
+                                    Label("Default (CLI)", systemImage: "checkmark")
+                                } else {
+                                    Text("Default (CLI)")
+                                }
+                            }
+                            if !modelMenuItems(for: activeSpec).isEmpty {
+                                Divider()
+                                ForEach(modelMenuItems(for: activeSpec), id: \.self) { model in
+                                    Button {
+                                        defaultModelDraft = model
+                                        AskPreferences.setSavedModel(model, for: llmProvider)
+                                    } label: {
+                                        if AskPreferences.normalizedModel(defaultModelDraft) == model {
+                                            Label(model, systemImage: "checkmark")
+                                        } else {
+                                            Text(model)
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            SettingsMenuLabel(
+                                title: AskPreferences.normalizedModel(defaultModelDraft) ?? "Default (CLI)")
+                        }
+                        .neutralBorderlessMenu()
+                    }
+                    HStack(spacing: 8) {
+                        SettingsInputContainer {
+                            TextField(
+                                "Custom model ID (optional)",
+                                text: Binding(
+                                    get: { defaultModelDraft },
+                                    set: { newValue in
+                                        defaultModelDraft = newValue
+                                        AskPreferences.setSavedModel(newValue, for: llmProvider)
+                                    })
+                            )
+                            .font(.system(size: 12).monospaced())
+                        }
+                        if AskPreferences.normalizedModel(defaultModelDraft) != nil {
+                            Button("Clear") {
+                                defaultModelDraft = ""
+                                AskPreferences.setSavedModel("", for: llmProvider)
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .granipaSecondaryControl()
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+
+                    if !activeSpec.supportedEfforts.isEmpty {
+                        SettingsDivider()
+                        SettingsRow(
+                            title: "Default reasoning effort",
+                            subtitle: "Overridable directly in each chat composer."
+                        ) {
+                            Menu {
+                                ForEach(activeSpec.supportedEfforts) { level in
+                                    Button {
+                                        defaultEffort = level
+                                        AskPreferences.setSavedEffort(level, for: llmProvider)
+                                    } label: {
+                                        if defaultEffort == level {
+                                            Label(level.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(level.title)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                SettingsMenuLabel(title: defaultEffort.title)
+                            }
+                            .neutralBorderlessMenu()
+                        }
                     }
                 }
             }
@@ -125,9 +228,28 @@ struct AISettings: View {
             resolvedPaths = found
             voiceprints = (try? app.database?.fetchVoiceprints()) ?? []
         }
+        .task(id: "\(askManualControls)|\(llmProvider)|\(refreshTick)") {
+            defaultModelDraft = AskPreferences.savedModel(for: llmProvider)
+            defaultEffort = AskPreferences.savedEffort(for: llmProvider)
+            guard askManualControls else { return }
+            let pid = llmProvider
+            let models = await Task.detached(priority: .utility) {
+                await LLMProviders.availableModels(for: pid)
+            }.value
+            guard !Task.isCancelled, llmProvider == pid else { return }
+            discoveredModels = models
+        }
         .onChange(of: app.speakerRenameRevision) {
             voiceprints = (try? app.database?.fetchVoiceprints()) ?? []
         }
+    }
+
+    private func modelMenuItems(for spec: LLMProviderSpec) -> [String] {
+        var list = discoveredModels.isEmpty ? spec.defaultModelPresets : discoveredModels
+        if let saved = AskPreferences.normalizedModel(defaultModelDraft), !list.contains(saved) {
+            list.insert(saved, at: 0)
+        }
+        return list
     }
 }
 

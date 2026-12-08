@@ -6,6 +6,127 @@ enum LLMStreamFormat: Hashable, Sendable {
     case ndjson
 }
 
+/// Reasoning effort override forwarded to CLIs that support one (`claude`, `codex`, `grok`).
+enum LLMReasoningEffort: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case auto = ""
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: "Default"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra high"
+        case .max: "Max"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .auto: "Effort: Default"
+        case .low: "Low"
+        case .medium: "Med"
+        case .high: "High"
+        case .xhigh: "XHigh"
+        case .max: "Max"
+        }
+    }
+
+    var isHighLatency: Bool {
+        self == .high || self == .xhigh || self == .max
+    }
+}
+
+/// How much of the meeting transcript (or cross-meeting library) Ask sends as context.
+enum AskTranscriptScope: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case relevant
+    case full
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .relevant: "Part"
+        case .full: "Full"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .relevant: "Part (relevant excerpts)"
+        case .full: "Full (entire transcript)"
+        }
+    }
+}
+
+/// Centralized `UserDefaults` storage for Ask assistant controls and per-provider overrides.
+enum AskPreferences {
+    static let manualControlsKey = "askManualControlsEnabled"
+    static let fastModeKey = "askFastMode"
+    static let transcriptScopeKey = "askTranscriptScope"
+
+    static func modelKey(for providerID: String) -> String { "askModel.\(providerID)" }
+    static func effortKey(for providerID: String) -> String { "askEffort.\(providerID)" }
+
+    static func normalizedModel(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty,
+            trimmed.caseInsensitiveCompare("default") != .orderedSame
+        else { return nil }
+        return trimmed
+    }
+
+    static func savedModel(for providerID: String, defaults: UserDefaults = .standard) -> String {
+        normalizedModel(defaults.string(forKey: modelKey(for: providerID))) ?? ""
+    }
+
+    static func setSavedModel(_ raw: String, for providerID: String, defaults: UserDefaults = .standard) {
+        if let clean = normalizedModel(raw) {
+            defaults.set(clean, forKey: modelKey(for: providerID))
+        } else {
+            defaults.removeObject(forKey: modelKey(for: providerID))
+        }
+    }
+
+    static func savedEffort(
+        for providerID: String, defaults: UserDefaults = .standard
+    ) -> LLMReasoningEffort {
+        guard let raw = defaults.string(forKey: effortKey(for: providerID)),
+            let parsed = LLMReasoningEffort(rawValue: raw)
+        else { return .auto }
+        if let spec = LLMProviders.spec(id: providerID),
+            !spec.supportedEfforts.contains(parsed)
+        {
+            return .auto
+        }
+        return parsed
+    }
+
+    static func setSavedEffort(
+        _ effort: LLMReasoningEffort, for providerID: String, defaults: UserDefaults = .standard
+    ) {
+        if effort == .auto {
+            defaults.removeObject(forKey: effortKey(for: providerID))
+        } else {
+            defaults.set(effort.rawValue, forKey: effortKey(for: providerID))
+        }
+    }
+
+    static func recommendedTimeout(scope: AskTranscriptScope, effort: LLMReasoningEffort?) -> TimeInterval {
+        if scope == .full || effort?.isHighLatency == true {
+            return 360
+        }
+        return 180
+    }
+}
+
 struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     let id: String
     let displayName: String
@@ -19,10 +140,47 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     static let promptFilePlaceholder = "{PROMPT_FILE}"
     static let outputPlaceholder = "{OUTPUT}"
 
+    /// Reasoning effort values accepted by this CLI (`[]` when unsupported).
+    var supportedEfforts: [LLMReasoningEffort] {
+        switch id {
+        case "claude": [.auto, .low, .medium, .high, .xhigh, .max]
+        case "codex": [.auto, .low, .medium, .high, .xhigh]
+        case "grok": [.auto, .low, .medium, .high, .xhigh]
+        default: []
+        }
+    }
+
+    /// Fallback model choices shown before or without dynamic CLI discovery.
+    var defaultModelPresets: [String] {
+        switch id {
+        case "claude": ["sonnet", "opus", "fable", "haiku"]
+        case "codex": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-5.6-sol"]
+        case "gemini": ["auto", "pro", "flash", "flash-lite"]
+        case "grok": ["grok-4.7", "grok-4.6"]
+        default: []
+        }
+    }
+
     /// Returns verified low-latency CLI arguments (disabling session writes, MCP
-    /// startup, tools, and slash commands where supported). `LLMService` falls back
-    /// automatically to `arguments` if an older installed CLI rejects a flag.
-    func resolvedArguments(streaming: Bool, fast: Bool) -> (args: [String], format: LLMStreamFormat) {
+    /// startup, tools, and slash commands where supported), applying optional
+    /// per-chat `model` and `effort` overrides. When `effort` is `nil`, `fast`
+    /// selects `.low` effort for CLIs that support it; explicit `.auto` uses the
+    /// CLI's configured default without forcing `.low`.
+    func resolvedArguments(
+        streaming: Bool,
+        fast: Bool,
+        model: String? = nil,
+        effort: LLMReasoningEffort? = nil
+    ) -> (args: [String], format: LLMStreamFormat) {
+        let chosenModel = AskPreferences.normalizedModel(model)
+        let chosenEffort: LLMReasoningEffort? = {
+            if let effort {
+                guard effort != .auto, supportedEfforts.contains(effort) else { return nil }
+                return effort
+            }
+            return fast && supportedEfforts.contains(.low) ? .low : nil
+        }()
+
         switch id {
         case "claude":
             var args = [
@@ -32,8 +190,11 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
                 "--disable-slash-commands",
                 "--strict-mcp-config",
             ]
-            if fast {
-                args += ["--effort", "low"]
+            if let chosenModel {
+                args += ["--model", chosenModel]
+            }
+            if let chosenEffort {
+                args += ["--effort", chosenEffort.rawValue]
             }
             if streaming {
                 args += ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -43,31 +204,63 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
             return (args, .plainText)
 
         case "codex":
-            var args = [
-                "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-rules",
+            var args = ["exec"]
+            if let chosenModel {
+                args += ["-m", chosenModel]
+            }
+            args += [
+                "--skip-git-repo-check", "--ephemeral", "--ignore-rules",
                 "-s", "read-only",
             ]
-            if fast {
-                args += ["-c", "model_reasoning_effort=\"low\""]
+            if let chosenEffort {
+                args += ["-c", "model_reasoning_effort=\"\(chosenEffort.rawValue)\""]
             }
             args += ["-o", Self.outputPlaceholder, "-"]
             return (args, .plainText)
 
         case "gemini":
-            if streaming {
-                return (["-p", "", "-o", "stream-json"], .ndjson)
+            var args: [String] = []
+            if let chosenModel {
+                args += ["-m", chosenModel]
             }
-            return (arguments, .plainText)
+            if streaming {
+                args += ["-p", "", "-o", "stream-json"]
+                return (args, .ndjson)
+            }
+            args += arguments
+            return (args, .plainText)
 
         case "grok":
             var args = arguments
-            if fast {
-                args += ["--reasoning-effort", "low"]
+            if let chosenModel {
+                args += ["-m", chosenModel]
+            }
+            if let chosenEffort {
+                args += ["--reasoning-effort", chosenEffort.rawValue]
             }
             return (args, .plainText)
 
         default:
             return (arguments, .plainText)
+        }
+    }
+
+    /// Minimal fallback argument list preserving an explicit model override if an
+    /// older CLI rejects newer streaming/ephemeral flags.
+    func fallbackArguments(model: String? = nil) -> [String] {
+        guard let chosenModel = AskPreferences.normalizedModel(model) else { return arguments }
+        switch id {
+        case "claude":
+            return ["--model", chosenModel] + arguments
+        case "codex":
+            if arguments.first == "exec" {
+                return ["exec", "-m", chosenModel] + arguments.dropFirst()
+            }
+            return ["-m", chosenModel] + arguments
+        case "gemini", "grok":
+            return ["-m", chosenModel] + arguments
+        default:
+            return arguments
         }
     }
 }
@@ -98,10 +291,17 @@ enum LLMProviders {
         let checkedAt: ContinuousClock.Instant
     }
 
+    private struct ModelCatalogEntry {
+        let models: [String]
+        let fetchedAt: ContinuousClock.Instant
+    }
+
     private static let cache = Mutex<[String: CacheEntry]>([:])
     private static let healthCache = Mutex<[String: HealthCacheEntry]>([:])
+    private static let modelCatalogCache = Mutex<[String: ModelCatalogEntry]>([:])
     private static let cacheTTL: Duration = .seconds(30)
     private static let healthTTL: Duration = .seconds(120)
+    private static let modelCatalogTTL: Duration = .seconds(300)
 
     static let all: [LLMProviderSpec] = [
         LLMProviderSpec(
@@ -193,6 +393,85 @@ enum LLMProviders {
     static func invalidateExecutableCache() {
         cache.withLock { $0.removeAll() }
         healthCache.withLock { $0.removeAll() }
+        modelCatalogCache.withLock { $0.removeAll() }
+    }
+
+    /// Returns cached available models for `providerID`, discovering live lists
+    /// where the CLI exposes one (`grok models`, `~/.codex/models_cache.json`)
+    /// and falling back to curated aliases/presets.
+    static func availableModels(for providerID: String, useCache: Bool = true) async -> [String] {
+        guard let spec = spec(id: providerID) else { return [] }
+        let now = ContinuousClock.now
+        if useCache,
+            let entry = modelCatalogCache.withLock({ $0[providerID] }),
+            now - entry.fetchedAt < modelCatalogTTL
+        {
+            return entry.models
+        }
+        var discovered: [String] = []
+        switch providerID {
+        case "grok":
+            if let executable = resolveExecutable(named: spec.executableName, useCache: useCache),
+                let out = try? await LLMRunner.run(
+                    executable: executable, arguments: ["models"], stdin: nil, timeout: 5)
+            {
+                discovered = parseGrokModelsOutput(out.stdout)
+            }
+        case "codex":
+            let cacheURL = URL(fileURLWithPath: "\(NSHomeDirectory())/.codex/models_cache.json")
+            if let data = try? Data(contentsOf: cacheURL) {
+                discovered = parseCodexModelsCache(data)
+            }
+        default:
+            break
+        }
+        let result = discovered.isEmpty ? spec.defaultModelPresets : discovered
+        modelCatalogCache.withLock {
+            $0[providerID] = ModelCatalogEntry(models: result, fetchedAt: now)
+        }
+        return result
+    }
+
+    /// Parses `grok models` output (`- model-id` / `* model-id (default)`).
+    static func parseGrokModelsOutput(_ output: String) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") else { continue }
+            var name = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            if let paren = name.range(of: " (") {
+                name = String(name[..<paren.lowerBound]).trimmingCharacters(in: .whitespaces)
+            }
+            guard !name.isEmpty,
+                name.caseInsensitiveCompare("default") != .orderedSame,
+                seen.insert(name).inserted
+            else { continue }
+            result.append(name)
+            if result.count >= 24 { break }
+        }
+        return result
+    }
+
+    /// Parses `~/.codex/models_cache.json` returning visible model slugs in order.
+    static func parseCodexModelsCache(_ data: Data) -> [String] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let models = root["models"] as? [[String: Any]]
+        else { return [] }
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in models {
+            if let visibility = item["visibility"] as? String, visibility == "hide" { continue }
+            guard let slug = item["slug"] as? String else { continue }
+            let trimmed = slug.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                !trimmed.contains("auto-review"),
+                seen.insert(trimmed).inserted
+            else { continue }
+            result.append(trimmed)
+            if result.count >= 20 { break }
+        }
+        return result
     }
 
     /// Lightweight, cached auth/installation probe so users learn a CLI isn't

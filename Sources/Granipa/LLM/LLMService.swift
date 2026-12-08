@@ -6,6 +6,8 @@ enum LLMService {
         providerID: String,
         prompt: String,
         fast: Bool = false,
+        model: String? = nil,
+        effort: LLMReasoningEffort? = nil,
         timeout: TimeInterval = 600
     ) async throws -> String {
         try await invoke(
@@ -13,6 +15,8 @@ enum LLMService {
             prompt: prompt,
             streaming: false,
             fast: fast,
+            model: model,
+            effort: effort,
             timeout: timeout,
             onDelta: nil)
     }
@@ -23,6 +27,8 @@ enum LLMService {
         providerID: String,
         prompt: String,
         fast: Bool = true,
+        model: String? = nil,
+        effort: LLMReasoningEffort? = nil,
         timeout: TimeInterval = 180,
         onDelta: @escaping @Sendable (String) -> Void
     ) async throws -> String {
@@ -31,6 +37,8 @@ enum LLMService {
             prompt: prompt,
             streaming: true,
             fast: fast,
+            model: model,
+            effort: effort,
             timeout: timeout,
             onDelta: onDelta)
     }
@@ -40,6 +48,8 @@ enum LLMService {
         prompt: String,
         streaming: Bool,
         fast: Bool,
+        model: String?,
+        effort: LLMReasoningEffort?,
         timeout: TimeInterval,
         onDelta: (@Sendable (String) -> Void)?
     ) async throws -> String {
@@ -50,7 +60,9 @@ enum LLMService {
             throw LLMError.executableNotFound(spec.executableName)
         }
 
-        let resolved = spec.resolvedArguments(streaming: streaming, fast: fast)
+        let resolved = spec.resolvedArguments(
+            streaming: streaming, fast: fast, model: model, effort: effort)
+        let fallback = spec.fallbackArguments(model: model)
         do {
             return try await execute(
                 executable: executable,
@@ -61,13 +73,13 @@ enum LLMService {
                 timeout: timeout,
                 onDelta: onDelta)
         } catch LLMError.nonZeroExit(_, let detail)
-            where resolved.args != spec.arguments && looksLikeUnsupportedFlag(detail)
+            where resolved.args != fallback && looksLikeUnsupportedFlag(detail)
         {
             // Automatic fallback for older installed CLI versions that lack newer fast/stream flags.
             return try await execute(
                 executable: executable,
                 spec: spec,
-                templateArgs: spec.arguments,
+                templateArgs: fallback,
                 format: .plainText,
                 prompt: prompt,
                 timeout: timeout,
