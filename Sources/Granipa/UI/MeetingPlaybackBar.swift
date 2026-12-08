@@ -42,11 +42,18 @@ struct MeetingPlaybackBar: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .recessedDeck(cornerRadius: Theme.radiusM)
-        .task(id: playback.loadedURL?.path) {
+        .task(id: playback.loadedURLs.map(\.path)) {
             peaks = nil
-            guard let url = playback.loadedURL else { return }
+            let urls = playback.loadedURLs
+            guard !urls.isEmpty else { return }
             let decoded = await TaskSupport.runDetached(priority: .utility) {
-                MeetingWaveform.decode(url: url)
+                MeetingWaveform.combined(
+                    urls.compactMap { url in
+                        guard let peaks = MeetingWaveform.decode(url: url),
+                            let duration = MeetingWaveform.duration(url: url)
+                        else { return nil }
+                        return (peaks, duration)
+                    })
             }
             guard !Task.isCancelled else { return }
             peaks = decoded
@@ -89,8 +96,8 @@ struct MeetingPlaybackBar: View {
 
         let extras = HStack(spacing: 6) {
             rateMenu
-            if playback.availableChannels.count > 1 {
-                channelPicker
+            if playback.availableSources.count > 1 {
+                sourcePicker
             }
         }
 
@@ -151,13 +158,10 @@ struct MeetingPlaybackBar: View {
         .help("Playback speed")
     }
 
-    private var channelPicker: some View {
+    private var sourcePicker: some View {
         HStack(spacing: 2) {
-            if playback.availableChannels.contains(.mic) {
-                channelButton(.mic, title: "Mic")
-            }
-            if playback.availableChannels.contains(.system) {
-                channelButton(.system, title: "System")
+            ForEach(playback.availableSources, id: \.self) { source in
+                sourceButton(source)
             }
         }
         .padding(2)
@@ -165,16 +169,16 @@ struct MeetingPlaybackBar: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(Theme.borderSubtle, lineWidth: 1))
-        .accessibilityLabel("Audio channel")
-        .help("Play the microphone or system recording")
+        .accessibilityLabel("Audio")
+        .help("Play both recordings together, or the microphone or system audio alone")
     }
 
-    private func channelButton(_ channel: AudioChannel, title: String) -> some View {
-        let active = playback.channel == channel
+    private func sourceButton(_ source: PlaybackSource) -> some View {
+        let active = playback.source == source
         return Button {
-            playback.selectChannel(channel)
+            playback.selectSource(source)
         } label: {
-            Text(title)
+            Text(source.title)
                 .font(.system(size: 11.5, weight: active ? .medium : .regular))
                 .foregroundStyle(active ? Theme.textPrimary : Theme.textTertiary)
                 .padding(.horizontal, 8)

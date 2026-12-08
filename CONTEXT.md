@@ -6,11 +6,12 @@ Product state. Agent rules live in `AGENTS.md` (`CLAUDE.md` is a symlink to it).
 
 Native macOS 26+ (Apple Silicon) meeting recorder and notes app. No bot joins
 the call. Captures microphone (64 kbps mono AAC) and system audio (128 kbps
-stereo AAC), transcribes on device after Stop (live ASR opt-in), diarizes
-remote speakers offline with FluidAudio, and writes structured AI notes and
-answers Q&A ("Ask") via your existing local CLI subscriptions (`claude`,
-`codex`, `gemini`, `grok` — no API keys). Also includes hold-to-talk dictation,
-clipboard history, OCR text capture, emoji picker trigger, and window snapping.
+stereo AAC), transcribes on device after Stop (live ASR opt-in), removes
+mic/system echo bleed word-by-word (`EchoBleedFilter`), diarizes remote speakers
+offline with FluidAudio, and writes structured AI notes and answers Q&A ("Ask")
+via your existing local CLI subscriptions (`claude`, `codex`, `gemini`, `grok` —
+no API keys). Also includes hold-to-talk dictation, clipboard history, OCR text
+capture, emoji picker trigger, window snapping, and app-window grid tiling.
 
 Local by default. Optional cloud: Muse (system-channel ASR or opt-in dictation),
 dictation text rewrite (SpaceXAI or a custom OpenAI-compatible URL).
@@ -20,9 +21,9 @@ Bundle id `com.zertyn.granipa`. Data: `~/Library/Application Support/Granipa/`.
 ## Stack
 
 Swift 6 · SwiftUI · SwiftPM (no Xcode project) · GRDB (SQLite WAL + FTS5) ·
-FluidAudio 0.15.2 · Sparkle 2.7+ · single executable target `Granipa` bundled
-and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
-`build/Grañipa.app`.
+FluidAudio 0.15.2 · Sparkle 2.7+ · executable target `Granipa` plus the no-op
+transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
+(`R4V252C833`) by `Scripts/bundle.sh` into `build/Grañipa.app`.
 
 ## Current state (2026-12-08, `main`)
 
@@ -42,16 +43,22 @@ and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
   `Ask` sheet, FTS5 search with transcript snippets & jump-to-line, early AI
   provider auth warning, and sequential batch enhancement for pending recordings.
 - **Meeting Detail & Export:** Compact header with inline language menu &
-  `Re-transcribe in…`, streamlined playback waveform bar, and tabs: `Overview`,
-  `AI Notes`, `Transcript` (grouped consecutive speaker turns, 1-click speaker
-  rename enrolling persistent voiceprints, search highlighting, language-mismatch
-  1-click recovery banner), `Action Items`, **live streaming `Ask`** (`Fast`/`Full`
-  mode, low-latency CLI flags skipping MCP/tools/session writes with automatic
-  fallback, keyword-ranked context slices, elapsed timer, inline clickable
-  `[MM:SS]`/`[#1 MM:SS]` citations, copy, regenerate), and `Notes`. Exports:
-  Markdown, `.srt`, `.vtt`, mixed `.m4a` audio (`AVMutableComposition`), plus
-  one-click copy formatted for Slack and Notion.
-- **Database & Storage:** Append-only migrations `v1..v12`:
+  `Re-transcribe in…`, dual-track `Both` / `Mic` / `System` waveform playback
+  bar (synchronized `AVAudioPlayer` tracks via `PlaybackClock`), and tabs:
+  `Overview`, `AI Notes` (second-person perspective for `"Me"`, first-person
+  `email_draft`; re-enhance runs speaker-bleed cleanup first), `Transcript`
+  (grouped consecutive speaker turns, 1-click speaker rename enrolling
+  persistent voiceprints, search highlighting, language-mismatch 1-click
+  recovery banner, auto-reloads on `transcriptRevisions`), `Action Items`,
+  **live streaming `Ask`** with persisted multi-turn history sidebar (`Fast`/
+  `Full` mode, low-latency CLI flags skipping MCP/tools/session writes with
+  automatic fallback, keyword-ranked context slices, elapsed timer, inline
+  clickable `[MM:SS]`/`[#1 MM:SS]` citations, copy, regenerate), and `Notes`.
+  Exports: Markdown, `.srt`, `.vtt`, mixed `.m4a` audio (`AVMutableComposition`),
+  plus one-click copy formatted for Slack and Notion.
+- **Database & Storage:** Append-only migrations `v1..v12` (exact order):
+  - `v9-transcript-word-timings` — `transcriptSegment.words` JSON per-word
+    recognizer timing column (plus optimistic `replaceSegments(_:with:)`).
   - `v9-perf-indexes` — 8 query indexes across meetings, segments, webhooks,
     dictation, and clipboard.
   - `v10-fts5-search` — `meeting_fts` and `segment_fts` virtual tables
@@ -63,28 +70,44 @@ and Developer ID signed (`R4V252C833`) by `Scripts/bundle.sh` into
     (cascade delete) and cross-meeting multi-turn Ask conversations + citations.
   - *Settings → General → Storage & startup* shows live saved audio disk usage
     with one-click cleanup (`30d` / `90d` / `All`) preserving transcripts & notes.
-- **Audio & Transcription:**
+- **Audio, Transcription & Shortcuts:**
   - Multi-channel / 96 kHz mic inputs downmixed and sample-rate normalized
-    cleanly without CoreAudio `'fmt?'` failures.
+    cleanly without CoreAudio `'fmt?'` failures; `ChannelFileWriter` guards
+    against late tap buffers reopening closed files.
+  - `EchoBleedFilter` removes leaked system speech from `"Me"` segments using
+    per-word recognizer timings (`TranscriptWords`); pre-rewrite backups live in
+    `transcript-backups/` and are deleted with their meeting.
   - Dual-channel voice-activity language probe (`0.012` RMS / `0.003` fallback)
     plus one-shot mismatch recovery in `FileMeetingTranscriber`.
   - Real per-channel transcription progress (`%`) surfaced in Overview,
-    Transcript, Sidebar, and Recording HUD.
+    Transcript, Sidebar, and Recording HUD (floating HUD only opens while
+    actively recording, draggable/closable; `host.sizingOptions = []` on fixed
+    overlay panels prevents re-entrant AppKit constraint crashes).
   - Shared personal `Glossary` vocabulary passed to both `Speech.AnalysisContext`
-    and LLM prompts.
+    and LLM prompts; `grok` runs `--prompt-file` with `--tools ""` and low
+    reasoning effort in fast mode (180 s enhance timeout, cancelable inline).
   - FluidAudio speaker IDs normalized (`"S1"` → `"1"` → `Speaker 1`).
-- **Removed:** Legacy `Battery` charge limiter and `GranipaBatteryHelper`
-  privileged daemon removed (macOS 26 provides native battery charge limiting).
+  - `CapsLockRemap` HID-remaps Caps Lock to F18 while active so hold-to-chord
+    macros work without toggling capitals (restored on quit).
+  - `DictationTrigger` keeps listening on slow silent taps (`< 1.5 s`);
+    retryable dictation error overlays are also dismissible (`DictationOverlayAction`).
+  - Stage Manager-aware `tileAppWindows` grid tiling added alongside snapping.
+- **Removed:** Battery control removed (macOS 27 blocks SMC charge keys and
+  includes native charge limiting). `LegacyBatteryHelper` unregisters any root
+  daemon registered by earlier 2.0.0/2.0.1 builds using the bundled plist and
+  no-op `GranipaBatteryHelper` stub.
 
 ## Verification
 
-- `swift test --no-parallel`: 485 tests in 77 suites (all passing; live TCP,
+- `swift test --no-parallel`: 553 tests in 84 suites (all passing; live TCP,
   pasteboard, and AVFoundation playback suites require host access).
-- `python3 Tests/Shell/test_bundle_signing.py`: 16/16 passing.
+- `python3 Tests/Shell/test_bundle_signing.py`: 18/18 passing.
 - `./Scripts/bundle.sh release` + `codesign --verify --deep --strict build/Grañipa.app`.
 
 ## Pending / Open items
 
+- Remove the transitional `GranipaBatteryHelper` stub and launchd plist once no
+  2.0.0/2.0.1 installs can hold a daemon registration.
 - Decide whether to keep or remove `Window snapping` and `Emoji` utilities.
 - Refresh `docs/home.png` screenshot to match the current UI.
 - Push commits / publish updated Sparkle release when ready (human action).

@@ -170,7 +170,7 @@ struct MeetingDetailView: View {
         let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: hasRecordedAudioOnDisk)
         let itemCount = ActionItem.decodeList(from: fresh.actionItemsJSON).count
         let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")"
-        let segmentTaskKey = "\(live != nil)-\(fresh.status.rawValue)"
+        let segmentTaskKey = "\(live != nil)-\(fresh.status.rawValue)-\(app.transcriptRevisions[meeting.id] ?? 0)"
 
         VStack(spacing: 0) {
             header(

@@ -405,7 +405,8 @@ enum FileMeetingTranscriber {
                 text: text,
                 startSeconds: start.isFinite ? start : 0,
                 endSeconds: end.isFinite ? end : (start.isFinite ? start : 0),
-                isFinal: true)
+                isFinal: true,
+                words: TranscriptWords.from(result.text))
             segments.append(segment)
         }
         return segments

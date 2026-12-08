@@ -70,36 +70,54 @@ final class MeetingProcessor {
     private(set) var workStartedAt: [String: Date] = [:]
     /// Last enhancement failure per meeting, kept for this session only.
     private(set) var enhanceErrors: [String: String] = [:]
+    /// Bumped when a meeting's stored transcript is rewritten outside a
+    /// status change, so an open detail view reloads it.
+    private(set) var transcriptRevisions: [String: Int] = [:]
 
     @ObservationIgnored private let database: AppDatabase
     @ObservationIgnored private let host: Host
+    /// Where the speaker-bleed cleanup saves the mic transcript it rewrites;
+    /// the argument says whether to create the directory.
+    @ObservationIgnored private let transcriptBackups: @Sendable (Bool) throws -> URL?
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var queuedCleanups: [String: @MainActor () -> Void] = [:]
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var enhanceTasks: [String: Task<EnhanceOutcome, Never>] = [:]
 
-    init(database: AppDatabase, host: Host) {
+    init(
+        database: AppDatabase, host: Host,
+        transcriptBackups: @escaping @Sendable (Bool) throws -> URL? = { _ in nil }
+    ) {
         self.database = database
         self.host = host
+        self.transcriptBackups = transcriptBackups
     }
 
     /// Submits a pipeline job to run at `.utility` priority without awaiting
     /// it from a user-interactive caller (awaiting from UI tasks escalates
     /// minutes of ASR and diarization onto performance cores).
+    /// `earlierPassIDs` are the segments the meeting had before this
+    /// recording; the speaker-bleed cleanup never compares them.
     func submit(
         meetingID id: String,
         source: Source,
+        earlierPassIDs: Set<String> = [],
         onCancelQueued: (@MainActor () -> Void)? = nil
     ) {
-        _ = enqueueJob(meetingID: id, source: source, onCancelQueued: onCancelQueued)
+        _ = enqueueJob(
+            meetingID: id, source: source, earlierPassIDs: earlierPassIDs,
+            onCancelQueued: onCancelQueued)
     }
 
     func process(
         meetingID id: String,
         source: Source,
+        earlierPassIDs: Set<String> = [],
         onCancelQueued: (@MainActor () -> Void)? = nil
     ) async {
-        guard let job = enqueueJob(meetingID: id, source: source, onCancelQueued: onCancelQueued)
+        guard let job = enqueueJob(
+            meetingID: id, source: source, earlierPassIDs: earlierPassIDs,
+            onCancelQueued: onCancelQueued)
         else { return }
         await job.value
     }
@@ -107,6 +125,7 @@ final class MeetingProcessor {
     private func enqueueJob(
         meetingID id: String,
         source: Source,
+        earlierPassIDs: Set<String>,
         onCancelQueued: (@MainActor () -> Void)?
     ) -> Task<Void, Never>? {
         guard jobs[id] == nil else { return nil }
@@ -117,7 +136,7 @@ final class MeetingProcessor {
         let job = Task.detached(priority: .utility) { [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
-            await self?.run(meetingID: id, source: source)
+            await self?.run(meetingID: id, source: source, earlierPassIDs: earlierPassIDs)
         }
         jobs[id] = job
         tail = job
@@ -161,13 +180,19 @@ final class MeetingProcessor {
         enhanceTasks[id]?.cancel()
         enhanceTasks[id] = nil
         enhancingMeetingIDs.remove(id)
-        workStartedAt.removeValue(forKey: id)
+        if processingMeetingID != id {
+            workStartedAt.removeValue(forKey: id)
+        }
     }
 
     func forgetMeeting(id: String) {
         enhanceErrors.removeValue(forKey: id)
         enhanceTasks[id]?.cancel()
         enhanceTasks[id] = nil
+        enhancingMeetingIDs.remove(id)
+        if processingMeetingID != id {
+            workStartedAt.removeValue(forKey: id)
+        }
     }
 
     private enum TranscriptionStatus {
@@ -176,7 +201,7 @@ final class MeetingProcessor {
         case totalFailure
     }
 
-    private func run(meetingID id: String, source: Source) async {
+    private func run(meetingID id: String, source: Source, earlierPassIDs: Set<String>) async {
         queuedCleanups.removeValue(forKey: id)
         processingMeetingID = id
         workStartedAt[id] = .now
@@ -193,6 +218,9 @@ final class MeetingProcessor {
         switch source {
         case .live(let drain):
             let result = await drain()
+            // The open transcript reloaded when live ASR detached; the drained
+            // tail landed afterwards.
+            transcriptRevisions[id, default: 0] += 1
             skipLocalDiarize = result.usedMuseForSystem
             transcriptionStatus = result.failure != nil ? .partialFailure : .succeeded
             if let failure = result.failure {
@@ -214,6 +242,8 @@ final class MeetingProcessor {
             // file transcription failed before updating any channel.
             enhanced = .nothingToEnhance
         } else {
+            await cleanSpeakerBleed(
+                meetingID: id, allowCoarseTiming: false, earlierPassIDs: earlierPassIDs)
             stage = .identifyingSpeakers
             stageProgress = nil
             await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize)
@@ -362,6 +392,43 @@ final class MeetingProcessor {
         }
     }
 
+    private func cleanSpeakerBleed(
+        meetingID: String, allowCoarseTiming: Bool, earlierPassIDs: Set<String> = []
+    ) async {
+        let db = database
+        let backups = transcriptBackups
+        do {
+            // Fetch, backup write and rewrite stay off the main actor.
+            let rewritten = try await Task.detached(priority: .utility) {
+                try EchoBleedFilter.apply(
+                    meetingID: meetingID, database: db, backupDirectory: try backups(true),
+                    allowCoarseTiming: allowCoarseTiming, earlierPassIDs: earlierPassIDs)
+            }.value
+            if rewritten { transcriptRevisions[meetingID, default: 0] += 1 }
+        } catch {
+            Self.log.error(
+                "speaker-bleed cleanup failed for \(meetingID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+        // deleteMeeting runs on the main actor, so once the pass is awaited
+        // a delete that raced it is visible here.
+        do {
+            try EchoBleedFilter.removeOrphanedBackups(
+                meetingID: meetingID, database: db, backupDirectory: try backups(false))
+        } catch {
+            Self.log.error(
+                "bleed backup sweep failed for \(meetingID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    /// While recording or processing, finals are still being saved and the
+    /// pipeline rewrites the transcript itself; until it settles the meeting,
+    /// a manual cleanup is skipped.
+    nonisolated static func canRewriteTranscript(status: MeetingStatus?) -> Bool {
+        status == .ready
+    }
+
     /// Marks the meeting ready and announces it with its final transcript.
     @discardableResult
     private func finish(meetingID: String) -> Meeting? {
@@ -399,12 +466,36 @@ final class MeetingProcessor {
         return await runEnhance(meetingID: meetingID)
     }
 
-    private func runEnhance(meetingID: String) async -> EnhanceOutcome {
-        let task = Task { await generateNotes(meetingID: meetingID) }
+    /// The notes buttons clean speaker bleed first, so meetings processed
+    /// before the filter existed get it too; once cleaned it is a no-op.
+    func regenerateNotes(meetingID: String) async -> EnhanceOutcome {
+        guard jobs[meetingID] == nil, enhanceTasks[meetingID] == nil else { return .alreadyRunning }
+        return await runEnhance(meetingID: meetingID, cleaningBleed: true)
+    }
+
+    /// Reserves the meeting (enhanceTasks, enhancingMeetingIDs) before its
+    /// first suspension, so a second request, Transcribe again or the
+    /// pipeline sees it busy from the start.
+    private func runEnhance(meetingID: String, cleaningBleed: Bool = false) async -> EnhanceOutcome {
+        enhancingMeetingIDs.insert(meetingID)
+        if workStartedAt[meetingID] == nil { workStartedAt[meetingID] = .now }
+        let task = Task {
+            if cleaningBleed,
+                Self.canRewriteTranscript(status: try? database.fetchMeeting(id: meetingID)?.status)
+            {
+                // Explicit request: meetings without word timings get the coarse matcher.
+                await cleanSpeakerBleed(meetingID: meetingID, allowCoarseTiming: true)
+            }
+            return await generateNotes(meetingID: meetingID)
+        }
         enhanceTasks[meetingID] = task
         let outcome = await task.value
         if enhanceTasks[meetingID] == task {
             enhanceTasks[meetingID] = nil
+            enhancingMeetingIDs.remove(meetingID)
+            if processingMeetingID != meetingID {
+                workStartedAt.removeValue(forKey: meetingID)
+            }
         }
         return outcome
     }
@@ -417,14 +508,6 @@ final class MeetingProcessor {
         let hasNotes = !meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !segments.isEmpty || hasNotes else { return .nothingToEnhance }
 
-        enhancingMeetingIDs.insert(meetingID)
-        if workStartedAt[meetingID] == nil { workStartedAt[meetingID] = .now }
-        defer {
-            enhancingMeetingIDs.remove(meetingID)
-            if processingMeetingID != meetingID {
-                workStartedAt.removeValue(forKey: meetingID)
-            }
-        }
 
         let template =
             meeting.templateID.flatMap { try? db.fetchTemplate(id: $0) }

@@ -23,14 +23,21 @@ import Testing
         #expect(!releaseExtra.contains("EmptyView()"))
     }
 
-    @Test func fixtureAppDelegateSkipsRelocator() throws {
+    @Test func fixtureAppDelegateSkipsRelocatorAndLegacyHelperCleanup() throws {
         let source = try granipaSource("Sources/Granipa/GranipaApp.swift")
         let launching = try #require(methodBody(source, named: "applicationDidFinishLaunching"))
 
-        #expect(launching.contains("V2FixtureRuntime.isActive"))
-        let relocator = try #require(launching.range(of: "AppRelocator.offerMoveIfNeeded()"))
         let skipLaunch = try #require(launching.range(of: "V2FixtureRuntime.isActive"))
+        let relocator = try #require(launching.range(of: "AppRelocator.offerMoveIfNeeded()"))
+        let cleanup = try #require(
+            launching.range(of: "LegacyBatteryHelper.unregisterIfRegistered()"))
         #expect(skipLaunch.lowerBound < relocator.lowerBound)
+        #expect(skipLaunch.lowerBound < cleanup.lowerBound)
+
+        let terminating = try #require(methodBody(source, named: "applicationWillTerminate"))
+        let skipTerminate = try #require(terminating.range(of: "V2FixtureRuntime.isActive"))
+        let remap = try #require(terminating.range(of: "CapsLockRemap.apply(enabled: false)"))
+        #expect(skipTerminate.lowerBound < remap.lowerBound)
     }
 
     @Test func fixtureCaptureStartsFailBeforeHardware() throws {

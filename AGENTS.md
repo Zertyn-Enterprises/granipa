@@ -1,8 +1,10 @@
 # Grañipa — agent notes
 
-Native macOS (26+) SwiftUI meeting recorder/transcriber. Single SPM executable
-target `Granipa`, bundled into `build/Grañipa.app` by `Scripts/bundle.sh`. No
-Xcode project. Product state: `CONTEXT.md`.
+Native macOS (26+) SwiftUI meeting recorder/transcriber. SPM executable target
+`Granipa` (plus the no-op transitional stub `GranipaBatteryHelper` so
+`LegacyBatteryHelper` can unregister daemons left by earlier builds), bundled
+into `build/Grañipa.app` by `Scripts/bundle.sh`. No Xcode project. Product
+state: `CONTEXT.md`.
 
 ## Commands
 
@@ -56,29 +58,39 @@ Xcode project. Product state: `CONTEXT.md`.
   recurring-series matching for `HeroEventCard`; CoreAudio process list polling
   to detect meeting apps using the mic.
 - `Storage/` — `AppDatabase.swift` (GRDB `DatabasePool` WAL, append-only
-  migrations `v1..v12`: `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints`
-  for `speakerVoiceprint` and `meetingSpeakerEmbedding`, `v12-ask-history` for
-  `askThread` and `askMessage` persisted Q&A history) and `AudioStorage.swift`
-  (disk usage inspection + selective `.m4a` purge preserving transcripts/notes).
+  migrations `v1..v12`: `v9-transcript-word-timings` adding `transcriptSegment.words`,
+  `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints` for `speakerVoiceprint`
+  and `meetingSpeakerEmbedding`, `v12-ask-history` for `askThread` and
+  `askMessage` persisted Q&A history; optimistic `replaceSegments(_:with:)`) and
+  `AudioStorage.swift` (disk usage inspection + selective `.m4a` purge preserving
+  transcripts/notes).
 - `AppState.swift` — MainActor orchestrator: recording, meeting list, search/Ask
   transcript jumps (`TranscriptJump`), AI CLI auth status, sequential batch
   enhancement, and thin entry points forwarding to `MeetingProcessor.swift`,
-  which runs one job at a time: transcript (with live `%` progress) -> diarize
-  -> enhance -> ready + webhooks.
+  which runs one job at a time: transcript (with live `%` progress and per-word
+  timings via `TranscriptWords`) -> speaker-bleed cleanup (`EchoBleedFilter`,
+  backed up to `transcript-backups/`) -> diarize -> enhance -> ready + webhooks.
 - `UI/` — minimal matte monochrome shell (`Theme` + shared `Components.swift`:
   `ThinProgressBar`, `InlineNoticeBanner`, `IconActionButton`, `DropdownMenuChip`,
   `SearchFieldBar`, `StatefulCopyButton`, `ThinkingShimmer`, `UnderlinedTabStrip`,
-  `HoverTimestampSwap`, `PulsingDot`, `FloatingPanelController`, `StatusOverlayHost`,
-  `TaskSupport`): `MainWindow`, `HomeView` (`All` / `Notes` / `Recordings` / `Tasks`
-  filters + expandable pre-meeting briefs + streaming cross-meeting `Ask` sheet +
-  pending-enhance bar), Dictation library, `MeetingDetailView` (`Overview`,
-  `AI Notes`, `Transcript` with grouped speaker turns & 1-click rename + voiceprint
-  enrollment, `Action Items`, streaming `Ask`, `Notes`, export menus, language picker
-  & mismatch recovery), responsive custom in-app `SettingsView`. Sidebar destinations
-  remain `Home` and `Dictation` only.
-- `System/` — hotkeys/macro key, Sparkle, permission health, window manager.
-  (The legacy `Battery` / `GranipaBatteryHelper` module has been removed;
-  macOS 26 includes native charge limiting.)
+  `HoverTimestampSwap`, `PulsingDot`, `PixelGridLoader`, `AgentLoadingState`,
+  `ElapsedClockText`, `AnimatedStatusBadge`, `FloatingPanelController`,
+  `StatusOverlayHost`, `TaskSupport`): `MainWindow`, `HomeView` (`All` / `Notes` /
+  `Recordings` / `Tasks` filters + expandable pre-meeting briefs + streaming
+  cross-meeting `Ask` sheet + pending-enhance bar), Dictation library,
+  `MeetingDetailView` (dual-track `Both`/`Mic`/`System` waveform playback,
+  `Overview`, `AI Notes`, `Transcript` with grouped speaker turns & 1-click
+  rename + voiceprint enrollment, `Action Items`, streaming `Ask` with persisted
+  history, `Notes`, export menus, language picker & mismatch recovery),
+  responsive custom in-app `SettingsView`. Sidebar destinations remain `Home`
+  and `Dictation` only.
+- `System/` — hotkeys/macro key (`CapsLockRemap` HID F18 remap so Caps Lock
+  works on hold without toggling capitals, `HyperKeyMonitor`, `ShortcutHub`),
+  Sparkle, permission health, window manager (snapping + Stage Manager-aware
+  app-window grid tiling). Battery control was removed (macOS 27 blocks SMC
+  charge keys and macOS includes native charge limiting); `LegacyBatteryHelper`
+  unregisters older root daemons using the bundled plist and no-op
+  `GranipaBatteryHelper` stub.
 - `Fixture/` — DEBUG-only `--v2-fixture`. Refuses to open the production DB.
 
 ## Conventions

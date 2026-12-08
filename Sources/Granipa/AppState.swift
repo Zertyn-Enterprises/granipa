@@ -18,6 +18,8 @@ final class AppState {
     @ObservationIgnored private var autoStopTask: Task<Void, Never>?
     @ObservationIgnored private var recordingStartTask: Task<Void, Never>?
     @ObservationIgnored private var newlyCreatedRecordingID: String?
+    /// Segments the meeting already had when the current pass started.
+    @ObservationIgnored private var earlierPassSegmentIDs: Set<String> = []
     private(set) var transcription: TranscriptionCoordinator?
     private(set) var processor: MeetingProcessor?
     let dictation = DictationController.shared
@@ -165,6 +167,8 @@ final class AppState {
         processor?.enhanceErrors[meetingID]
     }
 
+    var transcriptRevisions: [String: Int] { processor?.transcriptRevisions ?? [:] }
+
     var selectedMeeting: Meeting? {
         guard let id = selectedMeetingID else { return nil }
         return meetings.first { $0.id == id }
@@ -268,7 +272,8 @@ final class AppState {
                 folder: { [weak self] in self?.folder(for: $0) },
                 reportError: { [weak self] in self?.loadError = $0 },
                 onWebhookEnqueued: { [weak self] in self?.scheduleWebhookLoop() },
-                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) }))
+                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) }),
+            transcriptBackups: { try AppPaths.transcriptBackupDirectory(create: $0) })
     }
 
     private func setupProductivity() {
@@ -624,6 +629,8 @@ final class AppState {
 
     private func activateRecording(targetID: String, createdHere: Bool) async {
         guard meetings.contains(where: { $0.id == targetID }) else { return }
+        earlierPassSegmentIDs = Set(
+            (try? database?.fetchSegments(meetingID: targetID))?.map(\.id) ?? [])
         // Snapshot the live-ASR toggle once so toggling Settings mid-start can
         // never attach a coordinator to a session with fanOutChunks == false.
         let usesLiveASR = MeetingASRPolicy.usesLiveASR()
@@ -684,6 +691,7 @@ final class AppState {
     }
 
     func stopRecording() async {
+        let earlierPass = earlierPassSegmentIDs
         guard let capture = await stopCapture() else { return }
         let id = capture.id
         let urls = capture.urls
@@ -708,6 +716,7 @@ final class AppState {
                     if case .failed(let message) = live.phase { failure = message }
                     return .init(usedMuseForSystem: live.systemUsedMuse, failure: failure)
                 },
+                earlierPassIDs: earlierPass,
                 onCancelQueued: { [weak self] in
                     Task { @MainActor [weak self] in
                         await live.finishAndWait()
@@ -718,7 +727,8 @@ final class AppState {
             processor.submit(
                 meetingID: id,
                 source: .files(
-                    micURL: urls.micURL, systemURL: urls.systemURL, language: meeting.language))
+                    micURL: urls.micURL, systemURL: urls.systemURL, language: meeting.language),
+                earlierPassIDs: earlierPass)
         }
     }
 
@@ -780,7 +790,7 @@ final class AppState {
 
     /// Enhance buttons: say why nothing happened instead of staying silent.
     func enhanceNow(meetingID: String) async {
-        switch await enhance(meetingID: meetingID) {
+        switch await processor?.regenerateNotes(meetingID: meetingID) {
         case .nothingToEnhance:
             ToastController.shared.show("No transcript or notes to enhance", style: .warning)
         case .alreadyRunning:
@@ -980,6 +990,8 @@ final class AppState {
             return
         }
         do {
+            try EchoBleedFilter.removeBackups(
+                meetingID: id, from: try AppPaths.transcriptBackupDirectory(create: false))
             try db.deleteMeeting(id: id)
             processor?.forgetMeeting(id: id)
             if let dir = try? AppPaths.audioDirectoryURL(meetingID: id) {

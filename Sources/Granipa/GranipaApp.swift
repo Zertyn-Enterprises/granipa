@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         AppRelocator.offerMoveIfNeeded()
+        LegacyBatteryHelper.unregisterIfRegistered()
         os_signpost(.event, log: Self.lifecycleLog, name: "appReady")
     }
 
@@ -28,6 +29,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
+        if V2FixtureRuntime.isActive { return }
+        #endif
+        // Give Caps Lock back to the system; the next launch re-applies it.
+        CapsLockRemap.apply(enabled: false)
     }
 }
 

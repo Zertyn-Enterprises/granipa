@@ -66,6 +66,7 @@ final class ChannelFileWriter {
     }
 
     func write(_ buffer: AVAudioPCMBuffer, startSeconds: Double?) {
+        // Buffers still in flight after close() must not reopen and truncate the file.
         guard !isClosed, buffer.frameLength > 0 else { return }
         guard let file = openIfNeeded(format: buffer.format) else { return }
         if writeBuffer(buffer, startSeconds: startSeconds, to: file) {

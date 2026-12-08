@@ -87,6 +87,12 @@ import Testing
         #expect(!menu.contains("BatteryMenuSection"))
     }
 
+    @Test func menuHasNoBatteryControls() throws {
+        let menu = try granipaSource("Sources/Granipa/UI/MenuBarView.swift")
+        #expect(!menu.contains(#"Menu("Battery")"#))
+        #expect(!menu.contains("BatteryService"))
+    }
+
     /// NEW: Settings must be an embedded main-window destination, not a popup
     /// Settings scene / SettingsLink. Observed red against 99e7703 (SettingsLink
     /// in the menu bar, `Settings {` in GranipaApp, `openSettings()` in MainWindow).

@@ -55,7 +55,7 @@ struct ShortcutsSettings: View {
                     shortcutList(
                         items: [
                             WindowAction.leftHalf, .rightHalf, .topHalf, .bottomHalf,
-                            .maximize, .center, .restore,
+                            .maximize, .center, .restore, .tileAppWindows,
                         ].map {
                             (
                                 $0.title,
@@ -128,7 +128,7 @@ struct ShortcutsSettings: View {
         case .off:
             "Shortcuts keep their built-in modifiers (⌥⇧ for tools, ⌃⌥ for windows)."
         case .capsLock:
-            "Press Caps Lock to arm, then a key (⇪V clipboard, ⇪← left half). Press again to exit."
+            "Hold Caps Lock and press a shortcut (⇪V clipboard, ⇪← left half). While it is the macro key, Caps Lock no longer toggles capitals. Needs Accessibility."
         case .rightShift, .rightCommand, .rightOption:
             "Hold the macro key, then press a shortcut. Requires Accessibility."
         }
