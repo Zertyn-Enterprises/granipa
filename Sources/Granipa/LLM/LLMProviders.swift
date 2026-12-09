@@ -184,6 +184,71 @@ enum AskPreferences {
         }
         return 180
     }
+
+    /// Resolves effective provider, model, effort, speed tier, and timeout for `AI Notes`
+    /// enhancement, inheriting saved per-provider preferences when manual controls are on.
+    static func resolvedEnhanceParameters(
+        options: NotesEnhanceOptions = .init(),
+        defaults: UserDefaults = .standard
+    ) -> (
+        providerID: String,
+        model: String?,
+        effort: LLMReasoningEffort?,
+        speedTier: LLMSpeedTier?,
+        fast: Bool,
+        timeout: TimeInterval
+    ) {
+        let pid = options.providerID ?? (defaults.string(forKey: "llmProvider") ?? "claude")
+        let manualOn = defaults.bool(forKey: manualControlsKey)
+        let model = normalizedModel(options.model)
+            ?? (manualOn ? normalizedModel(savedModel(for: pid, defaults: defaults)) : nil)
+        let savedEff = manualOn ? savedEffort(for: pid, defaults: defaults) : .auto
+        let effort: LLMReasoningEffort? = {
+            if let explicit = options.effort {
+                return explicit == .auto ? nil : explicit
+            }
+            return savedEff == .auto ? nil : savedEff
+        }()
+        let savedSpd = manualOn ? savedSpeedTier(for: pid, model: model, defaults: defaults) : .auto
+        let speedTier: LLMSpeedTier? = {
+            if let explicit = options.speedTier {
+                return explicit == .auto ? nil : explicit
+            }
+            return savedSpd == .auto ? nil : savedSpd
+        }()
+        let fast = effort == nil
+        let timeout: TimeInterval = effort?.isHighLatency == true ? 360 : 180
+        return (pid, model, effort, speedTier, fast, timeout)
+    }
+
+    /// Human-readable summary of the effective AI Notes configuration (e.g. `"Codex · gpt-6.2-sol · Ultrafast"`).
+    static func activeProviderSummary(
+        options: NotesEnhanceOptions = .init(),
+        defaults: UserDefaults = .standard
+    ) -> String {
+        let resolved = resolvedEnhanceParameters(options: options, defaults: defaults)
+        let base: String = switch resolved.providerID {
+        case "claude": "Claude"
+        case "codex": "Codex"
+        case "gemini": "Gemini"
+        case "grok": "Grok"
+        default: LLMProviders.spec(id: resolved.providerID)?.displayName ?? resolved.providerID
+        }
+        var parts = [base]
+        if let model = resolved.model { parts.append(model) }
+        if let effort = resolved.effort, effort != .auto { parts.append(effort.shortTitle) }
+        if let speed = resolved.speedTier, speed != .auto { parts.append(speed.shortTitle) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Optional per-run overrides when generating or regenerating `AI Notes`.
+struct NotesEnhanceOptions: Equatable, Sendable {
+    var providerID: String? = nil
+    var templateID: String? = nil
+    var model: String? = nil
+    var effort: LLMReasoningEffort? = nil
+    var speedTier: LLMSpeedTier? = nil
 }
 
 struct LLMProviderSpec: Identifiable, Hashable, Sendable {

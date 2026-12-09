@@ -68,6 +68,8 @@ final class MeetingProcessor {
     private(set) var stageProgress: Double?
     /// Wall clock when the current active job or enhancement started (for live elapsed timers).
     private(set) var workStartedAt: [String: Date] = [:]
+    /// Human-readable provider/model label for an active enhancement job.
+    private(set) var activeEnhanceLabels: [String: String] = [:]
     /// Last enhancement failure per meeting, kept for this session only.
     private(set) var enhanceErrors: [String: String] = [:]
     /// Bumped when a meeting's stored transcript is rewritten outside a
@@ -180,6 +182,7 @@ final class MeetingProcessor {
         enhanceTasks[id]?.cancel()
         enhanceTasks[id] = nil
         enhancingMeetingIDs.remove(id)
+        activeEnhanceLabels.removeValue(forKey: id)
         if processingMeetingID != id {
             workStartedAt.removeValue(forKey: id)
         }
@@ -190,6 +193,7 @@ final class MeetingProcessor {
         enhanceTasks[id]?.cancel()
         enhanceTasks[id] = nil
         enhancingMeetingIDs.remove(id)
+        activeEnhanceLabels.removeValue(forKey: id)
         if processingMeetingID != id {
             workStartedAt.removeValue(forKey: id)
         }
@@ -461,23 +465,30 @@ final class MeetingProcessor {
     /// Manual and API requests. While the pipeline owns the meeting they are
     /// refused: its own pass runs once speakers are relabelled.
     @discardableResult
-    func enhance(meetingID: String) async -> EnhanceOutcome {
+    func enhance(meetingID: String, options: NotesEnhanceOptions = .init()) async -> EnhanceOutcome {
         guard jobs[meetingID] == nil, enhanceTasks[meetingID] == nil else { return .alreadyRunning }
-        return await runEnhance(meetingID: meetingID)
+        return await runEnhance(meetingID: meetingID, options: options)
     }
 
     /// The notes buttons clean speaker bleed first, so meetings processed
     /// before the filter existed get it too; once cleaned it is a no-op.
-    func regenerateNotes(meetingID: String) async -> EnhanceOutcome {
+    func regenerateNotes(
+        meetingID: String, options: NotesEnhanceOptions = .init()
+    ) async -> EnhanceOutcome {
         guard jobs[meetingID] == nil, enhanceTasks[meetingID] == nil else { return .alreadyRunning }
-        return await runEnhance(meetingID: meetingID, cleaningBleed: true)
+        return await runEnhance(meetingID: meetingID, cleaningBleed: true, options: options)
     }
 
     /// Reserves the meeting (enhanceTasks, enhancingMeetingIDs) before its
     /// first suspension, so a second request, Transcribe again or the
     /// pipeline sees it busy from the start.
-    private func runEnhance(meetingID: String, cleaningBleed: Bool = false) async -> EnhanceOutcome {
+    private func runEnhance(
+        meetingID: String,
+        cleaningBleed: Bool = false,
+        options: NotesEnhanceOptions = .init()
+    ) async -> EnhanceOutcome {
         enhancingMeetingIDs.insert(meetingID)
+        activeEnhanceLabels[meetingID] = AskPreferences.activeProviderSummary(options: options)
         if workStartedAt[meetingID] == nil { workStartedAt[meetingID] = .now }
         let task = Task {
             if cleaningBleed,
@@ -486,13 +497,14 @@ final class MeetingProcessor {
                 // Explicit request: meetings without word timings get the coarse matcher.
                 await cleanSpeakerBleed(meetingID: meetingID, allowCoarseTiming: true)
             }
-            return await generateNotes(meetingID: meetingID)
+            return await generateNotes(meetingID: meetingID, options: options)
         }
         enhanceTasks[meetingID] = task
         let outcome = await task.value
         if enhanceTasks[meetingID] == task {
             enhanceTasks[meetingID] = nil
             enhancingMeetingIDs.remove(meetingID)
+            activeEnhanceLabels.removeValue(forKey: meetingID)
             if processingMeetingID != meetingID {
                 workStartedAt.removeValue(forKey: meetingID)
             }
@@ -500,14 +512,19 @@ final class MeetingProcessor {
         return outcome
     }
 
-    private func generateNotes(meetingID: String) async -> EnhanceOutcome {
+    private func generateNotes(
+        meetingID: String, options: NotesEnhanceOptions = .init()
+    ) async -> EnhanceOutcome {
         let db = database
         enhanceErrors[meetingID] = nil
-        guard let meeting = try? db.fetchMeeting(id: meetingID) else { return .nothingToEnhance }
+        guard var meeting = try? db.fetchMeeting(id: meetingID) else { return .nothingToEnhance }
+        if let chosenTemplateID = options.templateID, meeting.templateID != chosenTemplateID {
+            meeting.templateID = chosenTemplateID
+            host.update(meeting)
+        }
         let segments = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
         let hasNotes = !meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !segments.isEmpty || hasNotes else { return .nothingToEnhance }
-
 
         let template =
             meeting.templateID.flatMap { try? db.fetchTemplate(id: $0) }
@@ -517,12 +534,19 @@ final class MeetingProcessor {
             notes: meeting.notesMarkdown,
             transcript: EnhancementService.transcriptText(segments: segments),
             vocabulary: Glossary.current())
-        let providerID = LLMProviders.currentID
+        let params = AskPreferences.resolvedEnhanceParameters(options: options)
+        let providerID = params.providerID
 
         let raw: String
         do {
             raw = try await LLMService.generate(
-                providerID: providerID, prompt: prompt, fast: true, timeout: 180)
+                providerID: providerID,
+                prompt: prompt,
+                fast: params.fast,
+                model: params.model,
+                effort: params.effort,
+                speedTier: params.speedTier,
+                timeout: params.timeout)
         } catch is CancellationError {
             return .failed("Cancelled")
         } catch {

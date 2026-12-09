@@ -270,6 +270,9 @@ struct MeetingAskView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         ForEach(exchanges) { exchange in
+                            let tasks = exchange.isStreaming
+                                ? []
+                                : AskDeliverables.extractActionItems(from: exchange.answer)
                             AskExchangeCard(
                                 exchange: exchange,
                                 loadingLabel: activeLoadingLabel,
@@ -279,7 +282,23 @@ struct MeetingAskView: View {
                                 openAISettings: openAISettings,
                                 onOpenCitationURL: handleCitationURL,
                                 onTapCitation: { onJumpToSeconds($0.seconds) },
-                                onRegenerate: isRunning ? nil : { ask(exchange.question) }
+                                onRegenerate: isRunning ? nil : { ask(exchange.question) },
+                                saveToNotesTitle: "Add to Notes",
+                                onSaveToNotes: {
+                                    app.appendToMeetingNotes(
+                                        meetingID: meeting.id,
+                                        heading: exchange.question,
+                                        markdown: exchange.answer)
+                                },
+                                onExportMarkdown: {
+                                    MeetingExporter.exportMarkdownDeliverable(
+                                        suggestedTitle: "\(meeting.title) - \(exchange.question)",
+                                        markdown: "# \(exchange.question)\n\n\(exchange.answer)\n")
+                                },
+                                extractedTasks: tasks,
+                                onAddTasks: { items in
+                                    _ = app.appendActionItems(items, toMeetingID: meeting.id)
+                                }
                             )
                             .id(exchange.id)
                         }
@@ -492,6 +511,9 @@ struct LibraryAskSheet: View {
     @State private var selectedEffort: LLMReasoningEffort = .auto
     @State private var selectedSpeedTier: LLMSpeedTier = .auto
     @State private var availableModels: [String] = []
+    @State private var pinnedMeetingIDs: Set<String> = []
+    @State private var showMeetingPicker = false
+    @State private var meetingPickerQuery = ""
     @State private var askTask: Task<Void, Never>?
     @State private var startDate: Date?
     @FocusState private var focused: Bool
@@ -508,6 +530,40 @@ struct LibraryAskSheet: View {
 
     private var effectiveScope: AskTranscriptScope {
         manualControls ? transcriptScope : (fastMode ? .relevant : .full)
+    }
+
+    private var pinnedMeetings: [Meeting] {
+        meetings.filter { pinnedMeetingIDs.contains($0.id) }
+    }
+
+    private var filteredPickerMeetings: [Meeting] {
+        let q = meetingPickerQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return meetings }
+        return meetings.filter {
+            $0.title.lowercased().contains(q)
+                || ($0.summary?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var activeLibraryLoadingLabel: String {
+        let count = pinnedMeetings.count
+        if count > 0 {
+            return "Analyzing \(count) pinned \(count == 1 ? "meeting" : "meetings")…"
+        }
+        return "Searching \(min(meetings.count, maxMeetings)) meetings…"
+    }
+
+    private var libraryScopeHelp: String {
+        let pinnedCount = pinnedMeetings.count
+        if pinnedCount > 0 {
+            let noun = pinnedCount == 1 ? "meeting" : "meetings"
+            return effectiveScope == .full
+                ? "Full: analyzes complete transcripts for \(pinnedCount) pinned \(noun) (up to 400k chars)"
+                : "Part: analyzes key excerpts for \(pinnedCount) pinned \(noun) (up to 48k chars)"
+        }
+        return effectiveScope == .full
+            ? "Full: searches up to 20 meetings with expanded transcripts (up to 160k chars)"
+            : "Part: searches up to 8 meetings with concise excerpts (up to 24k chars)"
     }
 
     private var maxMeetings: Int { effectiveScope == .full ? 20 : 8 }
@@ -539,7 +595,9 @@ struct LibraryAskSheet: View {
                         Spacer(minLength: 16)
                         AskStarterPanel(
                             title: "What do you want to know?",
-                            subtitle: "Searches summaries, notes, and transcripts across \(meetings.count) \(meetings.count == 1 ? "meeting" : "meetings").",
+                            subtitle: pinnedMeetings.isEmpty
+                                ? "Searches summaries, notes, and transcripts across \(meetings.count) \(meetings.count == 1 ? "meeting" : "meetings"), or pin specific meetings above."
+                                : "Focused on \(pinnedMeetings.count) pinned \(pinnedMeetings.count == 1 ? "meeting" : "meetings") with full transcript context.",
                             starters: [
                                 ("sparkles", "Summarize the key decisions from this week"),
                                 ("calendar.badge.clock", "What open action items mention deadlines?"),
@@ -559,9 +617,13 @@ struct LibraryAskSheet: View {
                             VStack(alignment: .leading, spacing: 22) {
                                 ForEach(exchanges) { item in
                                     let scoped = rankedMeetingsByExchange[item.id] ?? []
+                                    let singleTargetID: String? = scoped.count == 1 ? scoped.first?.id : nil
+                                    let tasks: [ActionItem] = (!item.isStreaming && singleTargetID != nil)
+                                        ? AskDeliverables.extractActionItems(from: item.answer)
+                                        : []
                                     AskExchangeCard(
                                         exchange: item,
-                                        loadingLabel: "Searching \(min(meetings.count, maxMeetings)) meetings…",
+                                        loadingLabel: activeLibraryLoadingLabel,
                                         startDate: item.isStreaming ? startDate : nil,
                                         renderedMarkdown: scoped.isEmpty
                                             ? item.answer
@@ -570,7 +632,20 @@ struct LibraryAskSheet: View {
                                         openAISettings: openAISettings.map { fn in { dismiss(); fn() } },
                                         onOpenCitationURL: { url in handleCitationURL(url, scoped: scoped) },
                                         onTapCitation: openCitation,
-                                        onRegenerate: isRunning ? nil : { runAsk(item.question) }
+                                        onRegenerate: isRunning ? nil : { runAsk(item.question) },
+                                        saveToNotesTitle: "Save as Note",
+                                        onSaveToNotes: {
+                                            app.createNoteFromAsk(title: item.question, markdown: item.answer)
+                                        },
+                                        onExportMarkdown: {
+                                            MeetingExporter.exportMarkdownDeliverable(
+                                                suggestedTitle: item.question,
+                                                markdown: "# \(item.question)\n\n\(item.answer)\n")
+                                        },
+                                        extractedTasks: tasks,
+                                        onAddTasks: singleTargetID.map { mid in
+                                            { items in _ = app.appendActionItems(items, toMeetingID: mid) }
+                                        }
                                     )
                                     .id(item.id)
                                 }
@@ -588,8 +663,16 @@ struct LibraryAskSheet: View {
                     }
                 }
 
+                if !pinnedMeetings.isEmpty {
+                    pinnedMeetingsStrip
+                        .padding(.horizontal, 20)
+                        .padding(.top, 6)
+                }
+
                 AskPromptComposer(
-                    placeholder: "Ask across \(scopeTitle)…",
+                    placeholder: pinnedMeetings.isEmpty
+                        ? "Ask across \(scopeTitle)…"
+                        : "Ask across \(pinnedMeetings.count) pinned \(pinnedMeetings.count == 1 ? "meeting" : "meetings")…",
                     draft: $draft,
                     fastMode: $fastMode,
                     manualControls: manualControls,
@@ -616,9 +699,7 @@ struct LibraryAskSheet: View {
                             AskPreferences.setSavedSpeedTier(newValue, for: providerID)
                         }),
                     availableModels: availableModels,
-                    scopeHelp: effectiveScope == .full
-                        ? "Full: searches up to 20 meetings with expanded transcripts (up to 160k chars)"
-                        : "Part: searches up to 8 meetings with concise excerpts (up to 24k chars)",
+                    scopeHelp: libraryScopeHelp,
                     isRunning: isRunning,
                     focus: $focused,
                     onStop: cancelActive,
@@ -689,6 +770,7 @@ struct LibraryAskSheet: View {
                 .background(Theme.surfaceCard, in: Capsule(style: .continuous))
                 .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
                 .lineLimit(1)
+            meetingPickerButton
             Spacer()
             if !exchanges.isEmpty && !isRunning {
                 IconActionButton(
@@ -705,6 +787,159 @@ struct LibraryAskSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private var meetingPickerButton: some View {
+        let count = pinnedMeetings.count
+        let active = count > 0
+        return Button {
+            showMeetingPicker.toggle()
+        } label: {
+            HStack(spacing: 4.5) {
+                Image(systemName: active ? "pin.fill" : "plus")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(active ? "\(count) pinned" : "Meetings")
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .foregroundStyle(active ? Theme.accentLight : Theme.textSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                active ? Theme.accent.opacity(0.14) : Theme.surfaceCard,
+                in: Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(active ? Theme.accent.opacity(0.38) : Theme.border, lineWidth: 1))
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .disabled(meetings.isEmpty)
+        .help("Pin specific meetings so Ask analyzes their complete transcripts")
+        .popover(isPresented: $showMeetingPicker, arrowEdge: .bottom) {
+            meetingPickerPopover
+        }
+    }
+
+    private var pinnedMeetingsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(pinnedMeetings) { item in
+                    HStack(spacing: 5) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Theme.accentLight)
+                        Text(item.title)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary.opacity(0.9))
+                            .lineLimit(1)
+                            .frame(maxWidth: 170)
+                        Button {
+                            pinnedMeetingIDs.remove(item.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Theme.textTertiary)
+                                .frame(width: 14, height: 14)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Unpin \(item.title)")
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 5)
+                    .frame(height: 24)
+                    .background(Theme.surfaceCard, in: Capsule(style: .continuous))
+                    .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
+                }
+                if pinnedMeetings.count > 1 {
+                    Button("Clear") {
+                        pinnedMeetingIDs.removeAll()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 4)
+                }
+            }
+        }
+    }
+
+    private var meetingPickerPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                SearchFieldBar(
+                    placeholder: "Filter meetings…",
+                    text: $meetingPickerQuery,
+                    height: 28)
+                if !pinnedMeetingIDs.isEmpty {
+                    Button("Clear") {
+                        pinnedMeetingIDs.removeAll()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("Pin specific meetings to analyze their full transcripts instead of auto-search.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+
+            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+
+            if filteredPickerMeetings.isEmpty {
+                Text("No matching meetings")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(filteredPickerMeetings) { item in
+                            let selected = pinnedMeetingIDs.contains(item.id)
+                            Button {
+                                if selected {
+                                    pinnedMeetingIDs.remove(item.id)
+                                } else {
+                                    pinnedMeetingIDs.insert(item.id)
+                                }
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(selected ? Theme.accentLight : Theme.textTertiary)
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(item.title)
+                                            .font(.system(size: 12.5, weight: selected ? .medium : .regular))
+                                            .foregroundStyle(Theme.textPrimary)
+                                            .lineLimit(1)
+                                        Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.system(size: 10.5).monospacedDigit())
+                                            .foregroundStyle(Theme.textTertiary)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    selected ? Theme.accent.opacity(0.11) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .hoverHighlight(cornerRadius: 7)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 340, height: 360)
+        .background(Theme.cardElevated)
+        .preferredColorScheme(.dark)
     }
 
     private func loadHistory() {
@@ -777,6 +1012,8 @@ struct LibraryAskSheet: View {
         let exchangeID = UUID().uuidString
         let threadID = activeThreadID
         let allScoped = meetings
+        let pinnedSnapshot = Set(pinnedMeetings.map(\.id))
+        let isPinnedQuery = !pinnedSnapshot.isEmpty
         let useManual = manualControls
         let scopeMode = effectiveScope
         let useFast = !useManual && fastMode
@@ -805,9 +1042,13 @@ struct LibraryAskSheet: View {
             let (selected, excerpts): ([Meeting], [String: String]) = await TaskSupport.runDetached(
                 priority: .userInitiated
             ) {
-                Self.gatherRankedContext(
-                    question: q, scopedMeetings: allScoped, limit: limitCount,
-                    full: scopeMode == .full, database: db)
+                MeetingAskService.gatherLibraryContext(
+                    question: q,
+                    scopedMeetings: allScoped,
+                    pinnedIDs: pinnedSnapshot,
+                    limit: limitCount,
+                    full: scopeMode == .full,
+                    database: db)
             }
             guard !Task.isCancelled else { return }
             rankedMeetingsByExchange[exchangeID] = selected
@@ -819,7 +1060,8 @@ struct LibraryAskSheet: View {
                 question: q,
                 vocabulary: vocabulary,
                 fast: useFast,
-                transcriptScope: scopeMode)
+                transcriptScope: scopeMode,
+                pinned: isPinnedQuery)
             if !prior.isEmpty {
                 let hist = prior.map { "Q: \($0.question)\nA: \($0.answer)" }.joined(separator: "\n\n")
                 prompt += "\n\n## Previous Q&A in this thread\n\(hist)"
@@ -879,46 +1121,6 @@ struct LibraryAskSheet: View {
             startDate = nil
             askTask = nil
         }
-    }
-
-    nonisolated private static func gatherRankedContext(
-        question: String,
-        scopedMeetings: [Meeting],
-        limit: Int,
-        full: Bool,
-        database: AppDatabase?
-    ) -> ([Meeting], [String: String]) {
-        let allowedIDs = Set(scopedMeetings.map(\.id))
-        var ordered: [Meeting] = []
-        var seen = Set<String>()
-
-        if let db = database {
-            for kw in MeetingAskService.queryKeywords(from: question).prefix(4) {
-                guard let hits = try? db.searchMeetingHits(query: kw) else { continue }
-                for hit in hits where allowedIDs.contains(hit.meeting.id) && seen.insert(hit.meeting.id).inserted {
-                    ordered.append(hit.meeting)
-                    if ordered.count >= limit { break }
-                }
-                if ordered.count >= limit { break }
-            }
-        }
-        for meeting in scopedMeetings where ordered.count < limit && seen.insert(meeting.id).inserted {
-            ordered.append(meeting)
-        }
-
-        var excerpts: [String: String] = [:]
-        if let db = database {
-            for m in ordered {
-                let hasNotes = !(m.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                    || m.hasEnhancedNotes
-                let charBudget = hasNotes ? (full ? 4_000 : 1_200) : (full ? 8_000 : 2_400)
-                if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true), !segs.isEmpty {
-                    excerpts[m.id] = MeetingAskService.selectRelevantTranscript(
-                        segments: segs, question: question, limit: charBudget)
-                }
-            }
-        }
-        return (ordered, excerpts)
     }
 }
 
@@ -1202,7 +1404,14 @@ private struct AskExchangeCard: View {
     let onOpenCitationURL: (URL) -> OpenURLAction.Result
     let onTapCitation: (AskCitation) -> Void
     let onRegenerate: (() -> Void)?
+    var saveToNotesTitle: String? = nil
+    var onSaveToNotes: (() -> Void)? = nil
+    var onExportMarkdown: (() -> Void)? = nil
+    var extractedTasks: [ActionItem] = []
+    var onAddTasks: (([ActionItem]) -> Void)? = nil
     @State private var sourcesOpen = false
+    @State private var savedToNotes = false
+    @State private var addedTasks = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1263,6 +1472,48 @@ private struct AskExchangeCard: View {
                                     size: 24,
                                     iconSize: 10.5,
                                     action: onRegenerate)
+                            }
+                            if let onExportMarkdown {
+                                IconActionButton(
+                                    systemImage: "arrow.down.doc",
+                                    help: "Save as Markdown (.md)",
+                                    size: 24,
+                                    iconSize: 10.5,
+                                    action: onExportMarkdown)
+                            }
+                            if let onSaveToNotes, let saveToNotesTitle {
+                                deliverableChip(
+                                    title: savedToNotes ? "Saved" : saveToNotesTitle,
+                                    icon: "note.text.badge.plus",
+                                    done: savedToNotes,
+                                    help: saveToNotesTitle
+                                ) {
+                                    onSaveToNotes()
+                                    savedToNotes = true
+                                    Task {
+                                        try? await Task.sleep(for: .milliseconds(1800))
+                                        savedToNotes = false
+                                    }
+                                }
+                            }
+                            if let onAddTasks, !extractedTasks.isEmpty {
+                                let count = extractedTasks.count
+                                let label = addedTasks
+                                    ? "Added"
+                                    : "+\(count) \(count == 1 ? "task" : "tasks")"
+                                deliverableChip(
+                                    title: label,
+                                    icon: "checklist",
+                                    done: addedTasks,
+                                    help: "Add extracted tasks to Action Items"
+                                ) {
+                                    onAddTasks(extractedTasks)
+                                    addedTasks = true
+                                    Task {
+                                        try? await Task.sleep(for: .milliseconds(2200))
+                                        addedTasks = false
+                                    }
+                                }
                             }
                             if !exchange.citations.isEmpty {
                                 Button {
@@ -1343,6 +1594,34 @@ private struct AskExchangeCard: View {
         if let pid = exchange.providerID { parts.append(askProviderLabel(pid)) }
         if let elapsed = exchange.elapsedSeconds { parts.append(ElapsedClockText.format(elapsed)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func deliverableChip(
+        title: String,
+        icon: String,
+        done: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4.5) {
+                Image(systemName: done ? "checkmark" : icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(done ? Theme.statusDone : Theme.textSecondary)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(done ? Theme.textPrimary : Theme.textSecondary)
+            }
+            .padding(.horizontal, 7.5)
+            .frame(height: 24)
+            .background(
+                done ? Theme.statusDone.opacity(0.12) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: 6)
+        .help(help)
     }
 }
 

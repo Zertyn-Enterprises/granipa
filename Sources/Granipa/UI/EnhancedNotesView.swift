@@ -60,7 +60,7 @@ struct EnhancedNotesView: View {
             if isEnhancing {
                 VStack(spacing: 12) {
                     AgentLoadingState(
-                        label: "Writing notes with \(providerName())…",
+                        label: "Writing notes with \(app.activeEnhanceLabel(for: meetingID))…",
                         variant: .orbit,
                         since: app.workStartedAt(for: meetingID),
                         tint: Theme.accentLight)
@@ -88,7 +88,7 @@ struct EnhancedNotesView: View {
                         title: error != nil ? "Couldn't generate AI notes" : "No AI notes yet",
                         message: error ?? "Notes are generated automatically when a recording stops.")
                     HStack(spacing: 8) {
-                        enhanceButton(title: error != nil ? "Retry" : "Enhance now", primary: true)
+                        enhanceControls(title: error != nil ? "Retry" : "Enhance now", primary: true)
                         if error != nil, let openAISettings {
                             Button("Open AI Settings") { openAISettings() }
                                 .font(.system(size: 13, weight: .medium))
@@ -177,8 +177,8 @@ struct EnhancedNotesView: View {
                     .card(cornerRadius: Theme.radiusM)
                 }
 
-                HStack(spacing: 10) {
-                    enhanceButton(title: "Re-enhance", primary: false)
+                HStack(spacing: 8) {
+                    enhanceControls(title: "Re-enhance", primary: false)
                     if let error = app.enhancementError(for: meetingID) {
                         Text(error)
                             .font(.system(size: 12))
@@ -215,20 +215,112 @@ struct EnhancedNotesView: View {
     }
 
     @ViewBuilder
-    private func enhanceButton(title: String, primary: Bool) -> some View {
+    private func enhanceControls(title: String, primary: Bool) -> some View {
         let blocked = OverviewPresentation.enhanceDisabledReason(
             isEnhancing: isEnhancing,
             isProcessing: isProcessing,
             isRecordingThisMeeting: app.recorder.meetingID == meetingID)
+        HStack(spacing: 8) {
+            templatePicker(disabled: blocked != nil)
+            enhanceButton(title: title, primary: primary, blocked: blocked)
+            quickModelMenu(disabled: blocked != nil)
+        }
+    }
+
+    private var activeTemplate: MeetingTemplate? {
+        if let tid = meeting?.templateID,
+            let found = app.templates.first(where: { $0.id == tid })
+        {
+            return found
+        }
+        return app.templates.first ?? MeetingTemplate.builtins.first
+    }
+
+    private func templatePicker(disabled: Bool) -> some View {
+        let templates = app.templates.isEmpty ? MeetingTemplate.builtins : app.templates
+        let selected = activeTemplate
+        return Menu {
+            ForEach(templates) { tpl in
+                Button {
+                    app.setMeetingTemplate(meetingID: meetingID, templateID: tpl.id)
+                } label: {
+                    if selected?.id == tpl.id {
+                        Label(tpl.name, systemImage: "checkmark")
+                    } else {
+                        Text(tpl.name)
+                    }
+                }
+            }
+        } label: {
+            DropdownMenuChip(
+                title: selected?.name ?? "General",
+                icon: "doc.plaintext")
+        }
+        .neutralBorderlessMenu()
+        .fixedSize()
+        .disabled(disabled)
+        .help("Select note template")
+    }
+
+    private func quickModelMenu(disabled: Bool) -> some View {
+        Menu {
+            Section("Run with configured default") {
+                Button(AskPreferences.activeProviderSummary()) {
+                    triggerEnhance()
+                }
+            }
+            Divider()
+            ForEach(LLMProviders.all) { spec in
+                Menu(spec.displayName) {
+                    Button("Default (\(spec.id))") {
+                        triggerEnhance(options: NotesEnhanceOptions(providerID: spec.id))
+                    }
+                    if !spec.defaultModelPresets.isEmpty {
+                        Divider()
+                        ForEach(spec.defaultModelPresets, id: \.self) { preset in
+                            if spec.id == "codex", spec.supportsUltrafast(model: preset) {
+                                Button("\(preset) · Ultrafast") {
+                                    triggerEnhance(
+                                        options: NotesEnhanceOptions(
+                                            providerID: spec.id,
+                                            model: preset,
+                                            speedTier: .ultrafast))
+                                }
+                            }
+                            Button(preset) {
+                                triggerEnhance(
+                                    options: NotesEnhanceOptions(providerID: spec.id, model: preset))
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            DropdownMenuChip(
+                title: AskPreferences.activeProviderSummary(),
+                icon: "cpu")
+        }
+        .neutralBorderlessMenu()
+        .fixedSize()
+        .disabled(disabled)
+        .help("Generate notes with a specific provider or model")
+    }
+
+    private func triggerEnhance(options: NotesEnhanceOptions = .init()) {
+        onBeforeEnhance?()
+        Task { await app.enhanceNow(meetingID: meetingID, options: options) }
+    }
+
+    @ViewBuilder
+    private func enhanceButton(title: String, primary: Bool, blocked: String?) -> some View {
         let button = Button {
-            onBeforeEnhance?()
-            Task { await app.enhanceNow(meetingID: meetingID) }
+            triggerEnhance()
         } label: {
             Text(title)
                 .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
         }
         .disabled(blocked != nil)
-        .help(blocked ?? "Write the summary and notes from the transcript and your notes")
+        .help(blocked ?? "Write the summary and notes using \(AskPreferences.activeProviderSummary())")
 
         if primary {
             button.granipaPrimaryControl()
@@ -236,8 +328,6 @@ struct EnhancedNotesView: View {
             button.granipaSecondaryControl()
         }
     }
-
-    private func providerName() -> String { LLMProviders.currentDisplayName }
 }
 
 struct ActionItemRow: View {

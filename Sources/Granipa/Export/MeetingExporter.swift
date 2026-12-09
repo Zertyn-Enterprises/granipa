@@ -272,6 +272,29 @@ enum MeetingExporter {
         if let toast { ToastController.shared.show(toast) }
     }
 
+    /// Saves a generated Markdown deliverable (e.g. an Ask AI brief or proposal) to disk.
+    @MainActor
+    static func exportMarkdownDeliverable(suggestedTitle: String, markdown: String) {
+        let cleaned = suggestedTitle
+            .replacingOccurrences(of: #"[/\\:*?"<>|]"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stem = cleaned.isEmpty ? "Granipa-Brief" : String(cleaned.prefix(64))
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(stem).md"
+        if let type = UTType(filenameExtension: "md") {
+            panel.allowedContentTypes = [type]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let body = markdown.hasSuffix("\n") ? markdown : markdown + "\n"
+        do {
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            ToastController.shared.show("Saved \(url.lastPathComponent)")
+        } catch {
+            ToastController.shared.show(
+                "Save failed: \(error.localizedDescription)", style: .warning)
+        }
+    }
+
     @MainActor
     private static func exportTextViaSavePanel(
         meeting: Meeting,

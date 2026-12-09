@@ -166,8 +166,12 @@ struct MeetingOverviewView: View {
     }
 
     private func title(_ busy: OverviewPresentation.Busy) -> String {
-        busy == .processing
-            ? app.processingStage(for: meeting.id)?.title ?? busy.title : busy.title
+        switch busy {
+        case .processing:
+            app.processingStage(for: meeting.id)?.title ?? busy.title
+        case .enhancing:
+            "Writing notes with \(app.activeEnhanceLabel(for: meeting.id))…"
+        }
     }
 
     private func fullProgress(_ busy: OverviewPresentation.Busy) -> some View {
@@ -620,8 +624,12 @@ struct MeetingTranscriptView: View {
                                 isSelected: selectedID == segment.id,
                                 isContinuation: entry.isContinuation,
                                 highlightQuery: activeHighlight,
+                                playback: live == nil ? playback : nil,
                                 onPlay: canPlay ? { start(segment, play: true) } : nil,
                                 onSelect: { start(segment, play: false) },
+                                onSeekToSeconds: (live == nil && canPlay)
+                                    ? { secs in start(segment, at: secs, play: true) }
+                                    : nil,
                                 onRenameSpeaker: live == nil
                                     ? { onRename(segment.speaker) } : nil
                             )
@@ -725,19 +733,21 @@ struct MeetingTranscriptView: View {
         .background(Theme.statusFailed.opacity(0.08))
     }
 
-    /// Plays or cues a line from its own channel's file (or both together).
-    private func start(_ segment: TranscriptSegment, play: Bool) {
+    /// Plays or cues a line (or an exact word timestamp inside it) from its own
+    /// channel's file (or both together).
+    private func start(_ segment: TranscriptSegment, at customSeconds: Double? = nil, play: Bool) {
         selectedID = segment.id
         guard canPlay else { return }
+        let targetSeconds = customSeconds ?? segment.startSeconds
         let own: PlaybackSource = segment.channel == .mic ? .mic : .system
         if playback.source != .both, playback.source != own,
             playback.availableSources.contains(own)
         {
-            pendingStart = TranscriptPendingStart(seconds: segment.startSeconds, play: play)
+            pendingStart = TranscriptPendingStart(seconds: targetSeconds, play: play)
             playback.selectSource(own)
             return
         }
-        playback.seek(to: segment.startSeconds)
+        playback.seek(to: targetSeconds)
         if play { playback.play() }
     }
 

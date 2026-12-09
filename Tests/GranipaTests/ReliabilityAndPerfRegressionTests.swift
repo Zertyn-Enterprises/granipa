@@ -1132,4 +1132,185 @@ import Testing
         #expect(libPrompt.contains("Action items:"))
         #expect(libPrompt.contains("Draft EU funding brief"))
     }
+
+    @Test func aiNotesEnhanceInheritsManualControlsAndAcceptsOneShotOverrides() throws {
+        let suiteName = "granipa.test.enhanceprefs.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("codex", forKey: "llmProvider")
+        defaults.set(false, forKey: AskPreferences.manualControlsKey)
+        AskPreferences.setSavedModel("gpt-6.2-sol", for: "codex", defaults: defaults)
+        AskPreferences.setSavedEffort(.low, for: "codex", defaults: defaults)
+        AskPreferences.setSavedSpeedTier(.ultrafast, for: "codex", defaults: defaults)
+
+        // With manual controls OFF, default AI Notes enhance uses CLI defaults in fast mode.
+        let automatic = AskPreferences.resolvedEnhanceParameters(defaults: defaults)
+        #expect(automatic.providerID == "codex")
+        #expect(automatic.model == nil)
+        #expect(automatic.effort == nil)
+        #expect(automatic.speedTier == nil)
+        #expect(automatic.fast == true)
+        #expect(AskPreferences.activeProviderSummary(defaults: defaults) == "Codex")
+
+        // With manual controls ON, AI Notes inherits saved model, effort, and Ultrafast tier.
+        defaults.set(true, forKey: AskPreferences.manualControlsKey)
+        let inherited = AskPreferences.resolvedEnhanceParameters(defaults: defaults)
+        #expect(inherited.model == "gpt-6.2-sol")
+        #expect(inherited.effort == .low)
+        #expect(inherited.speedTier == .ultrafast)
+        #expect(inherited.timeout == 180)
+        #expect(
+            AskPreferences.activeProviderSummary(defaults: defaults)
+                == "Codex · gpt-6.2-sol · Low · Ultrafast")
+
+        // One-shot regenerate override wins cleanly and scales timeout for high-latency effort.
+        let oneShot = NotesEnhanceOptions(
+            providerID: "claude",
+            templateID: "1on1",
+            model: "opus",
+            effort: .max)
+        let overridden = AskPreferences.resolvedEnhanceParameters(options: oneShot, defaults: defaults)
+        #expect(overridden.providerID == "claude")
+        #expect(overridden.model == "opus")
+        #expect(overridden.effort == .max)
+        #expect(overridden.speedTier == nil)
+        #expect(overridden.timeout == 360)
+        #expect(
+            AskPreferences.activeProviderSummary(options: oneShot, defaults: defaults)
+                == "Claude · opus · Max")
+    }
+
+    @Test func libraryPinnedMeetingsAllocateExpandedTranscriptBudgetWithoutAutoSearch() throws {
+        let db = try AppDatabase(writer: try DatabaseQueue())
+        let unpinnedKeywordMatch = Meeting.new(title: "Pricing Keyword Match", language: "en-US")
+        let pinnedA = Meeting.new(title: "EU Horizon Kickoff", language: "es-ES")
+        let pinnedB = Meeting.new(title: "Consortium Follow-up", language: "es-ES")
+        for m in [unpinnedKeywordMatch, pinnedA, pinnedB] {
+            try db.save(m)
+        }
+
+        // Put a 30k-char transcript in pinnedA (> normal 8k unpinned cap, < 196k pinned slot).
+        let longChunk = String(repeating: "fondos europeos consorcio estrategia contactos ", count: 25)
+        var segsA: [TranscriptSegment] = []
+        for idx in 0..<28 {
+            let prefix = idx == 27 ? "PINNED_TAIL_MARKER " : ""
+            segsA.append(
+                TranscriptSegment.new(
+                    meetingID: pinnedA.id,
+                    channel: .system,
+                    speaker: "Lambros",
+                    text: prefix + longChunk,
+                    startSeconds: Double(idx * 20),
+                    endSeconds: Double(idx * 20 + 18),
+                    isFinal: true))
+        }
+        try db.saveSegments(segsA)
+        try db.saveSegments([
+            TranscriptSegment.new(
+                meetingID: unpinnedKeywordMatch.id,
+                channel: .mic,
+                speaker: "Me",
+                text: "Pricing tier enterprise discount",
+                startSeconds: 0,
+                endSeconds: 5,
+                isFinal: true),
+            TranscriptSegment.new(
+                meetingID: pinnedB.id,
+                channel: .mic,
+                speaker: "Me",
+                text: "PINNED_SECOND_MEETING_TEXT",
+                startSeconds: 0,
+                endSeconds: 6,
+                isFinal: true),
+        ])
+
+        let (selected, excerpts) = MeetingAskService.gatherLibraryContext(
+            question: "Pricing tier enterprise discount?",
+            scopedMeetings: [unpinnedKeywordMatch, pinnedA, pinnedB],
+            pinnedIDs: [pinnedA.id, pinnedB.id],
+            limit: 8,
+            full: true,
+            database: db)
+
+        #expect(selected.map(\.id) == [pinnedA.id, pinnedB.id])
+        #expect(excerpts[unpinnedKeywordMatch.id] == nil)
+        #expect(excerpts[pinnedA.id]?.contains("PINNED_TAIL_MARKER") == true)
+        #expect(excerpts[pinnedB.id]?.contains("PINNED_SECOND_MEETING_TEXT") == true)
+
+        let prompt = MeetingAskService.buildLibraryPrompt(
+            meetings: selected,
+            excerptsByMeeting: excerpts,
+            scopeTitle: "All meetings",
+            question: "Summarize both pinned meetings",
+            transcriptScope: .full,
+            pinned: true)
+        #expect(prompt.contains("PINNED_TAIL_MARKER"))
+        #expect(prompt.contains("PINNED_SECOND_MEETING_TEXT"))
+    }
+
+    @Test func askDeliverablesExtractCheckboxesBulletsOwnersAndStripCitations() {
+        let checkboxMarkdown = """
+            ## Action plan
+            - [ ] **Lambros**: Draft EU funding brief with partner capabilities [12:34]
+            - [x] Share company deck with consortium (Ana) [#1 04:15]
+            - Plain bullet ignored when checkboxes exist
+            """
+        let fromCheckboxes = AskDeliverables.extractActionItems(from: checkboxMarkdown)
+        #expect(fromCheckboxes.count == 2)
+        #expect(fromCheckboxes[0].owner == "Lambros")
+        #expect(fromCheckboxes[0].text == "Draft EU funding brief with partner capabilities")
+        #expect(fromCheckboxes[0].done == nil)
+        #expect(fromCheckboxes[1].owner == "Ana")
+        #expect(fromCheckboxes[1].text == "Share company deck with consortium")
+        #expect(fromCheckboxes[1].done == true)
+
+        let bulletMarkdown = """
+            Here are the follow-ups:
+            - Next steps:
+            1. Prepare Spain pilot budget before Friday (Brian) [08:10](granipa-cite://t/490)
+            2. Note: verify Horizon deadline in Q2
+            ```
+            - Should ignore code block lines
+            ```
+            """
+        let fromBullets = AskDeliverables.extractActionItems(from: bulletMarkdown)
+        #expect(fromBullets.count == 2)
+        #expect(fromBullets[0].owner == "Brian")
+        #expect(fromBullets[0].text == "Prepare Spain pilot budget before Friday")
+        // "Note" is a non-owner label, so it should not become an owner name.
+        #expect(fromBullets[1].owner == nil)
+        #expect(fromBullets[1].text == "Note: verify Horizon deadline in Q2")
+    }
+
+    @Test func transcriptWordLayoutMapsTimingsPreservesPunctuationAndBridgesCadence() throws {
+        let text = "¿Qué tal, equipo? Revisamos el piloto hoy."
+        let words: [TranscriptWord] = [
+            TranscriptWord(text: "¿Qué", start: 10.0, end: 10.3),
+            TranscriptWord(text: "tal,", start: 10.35, end: 10.7),
+            TranscriptWord(text: "equipo?", start: 10.8, end: 11.3),
+            TranscriptWord(text: "Revisamos", start: 12.0, end: 12.5),
+            TranscriptWord(text: "el", start: 12.55, end: 12.7),
+            TranscriptWord(text: "piloto", start: 12.75, end: 13.1),
+            TranscriptWord(text: "hoy.", start: 13.15, end: 13.5),
+        ]
+
+        let mapped = TranscriptWordLayout.mapWords(words, in: text)
+        #expect(mapped.count == 7)
+        #expect(mapped.map { String(text[$0.range]) } == [
+            "¿Qué", "tal,", "equipo?", "Revisamos", "el", "piloto", "hoy.",
+        ])
+
+        // Exact hit, short micro-gap bridge (10.72 is 20ms after "tal," before "equipo?" at 10.8),
+        // and real pause clearance (11.65 sits in a 0.7s pause between "equipo?" and "Revisamos").
+        #expect(TranscriptWordLayout.activeWordIndex(in: words, at: 10.15) == 0)
+        #expect(TranscriptWordLayout.activeWordIndex(in: words, at: 10.72) == 1)
+        #expect(TranscriptWordLayout.activeWordIndex(in: words, at: 11.65) == nil)
+        #expect(TranscriptWordLayout.activeWordIndex(in: words, at: 12.9) == 5)
+        #expect(TranscriptWordLayout.activeWordIndex(in: words, at: 20.0) == nil)
+
+        let url = try #require(TranscriptWordLayout.seekURL(seconds: 12.75))
+        #expect(url.absoluteString == "granipa-word://seek/12.750")
+        #expect(TranscriptWordLayout.parseSeekSeconds(url) == 12.75)
+    }
 }

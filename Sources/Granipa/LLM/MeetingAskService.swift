@@ -161,6 +161,9 @@ enum MeetingAskService {
     /// Cross-meeting (`Ask AI`) budgets.
     static let libraryPartContextCharacters = 24_000
     static let libraryFullContextCharacters = 160_000
+    /// Expanded cross-meeting budgets when the user pins specific meetings (`+ Meetings`).
+    static let libraryPinnedPartContextCharacters = 48_000
+    static let libraryPinnedFullContextCharacters = 400_000
     private static let stopWords: Set<String> = [
         "the", "and", "for", "with", "what", "were", "was", "are", "how", "why", "who", "when",
         "where", "which", "that", "this", "from", "have", "has", "had", "did", "does", "about",
@@ -283,12 +286,18 @@ enum MeetingAskService {
         question: String,
         vocabulary: [String] = [],
         fast: Bool = true,
-        transcriptScope: AskTranscriptScope? = nil
+        transcriptScope: AskTranscriptScope? = nil,
+        pinned: Bool = false
     ) -> String {
         let scope = transcriptScope ?? (fast ? .relevant : .full)
         let isFull = scope == .full
         let vocabSection = Glossary.promptSection(terms: vocabulary)
-        let totalBudget = isFull ? libraryFullContextCharacters : libraryPartContextCharacters
+        let totalBudget: Int
+        if pinned {
+            totalBudget = isFull ? libraryPinnedFullContextCharacters : libraryPinnedPartContextCharacters
+        } else {
+            totalBudget = isFull ? libraryFullContextCharacters : libraryPartContextCharacters
+        }
         let perMeetingBudget = max(1_200, totalBudget / max(1, meetings.count))
         var blocks: [String] = []
         blocks.reserveCapacity(meetings.count)
@@ -332,6 +341,71 @@ enum MeetingAskService {
             ## Question
             \(question)
             """
+    }
+
+    /// Selects and budgets cross-meeting context. When `pinnedIDs` is non-empty,
+    /// skips FTS5 auto-ranking and allocates the expanded pinned character budget
+    /// directly across the user's chosen meetings.
+    static func gatherLibraryContext(
+        question: String,
+        scopedMeetings: [Meeting],
+        pinnedIDs: Set<String> = [],
+        limit: Int,
+        full: Bool,
+        database: AppDatabase?
+    ) -> ([Meeting], [String: String]) {
+        if !pinnedIDs.isEmpty {
+            let ordered = scopedMeetings.filter { pinnedIDs.contains($0.id) }
+            let totalBudget = full ? libraryPinnedFullContextCharacters : libraryPinnedPartContextCharacters
+            let perMeetingSlot = totalBudget / max(1, ordered.count)
+            let transcriptBudget = max(4_000, perMeetingSlot - 4_000)
+            var excerpts: [String: String] = [:]
+            if let db = database {
+                for m in ordered {
+                    let finals = (try? db.fetchSegments(meetingID: m.id, finalOnly: true)) ?? []
+                    let segs = finals.isEmpty
+                        ? ((try? db.fetchSegments(meetingID: m.id, finalOnly: false)) ?? [])
+                        : finals
+                    if !segs.isEmpty {
+                        excerpts[m.id] = selectRelevantTranscript(
+                            segments: segs, question: question, limit: transcriptBudget)
+                    }
+                }
+            }
+            return (ordered, excerpts)
+        }
+
+        let allowedIDs = Set(scopedMeetings.map(\.id))
+        var ordered: [Meeting] = []
+        var seen = Set<String>()
+
+        if let db = database {
+            for kw in queryKeywords(from: question).prefix(4) {
+                guard let hits = try? db.searchMeetingHits(query: kw) else { continue }
+                for hit in hits where allowedIDs.contains(hit.meeting.id) && seen.insert(hit.meeting.id).inserted {
+                    ordered.append(hit.meeting)
+                    if ordered.count >= limit { break }
+                }
+                if ordered.count >= limit { break }
+            }
+        }
+        for meeting in scopedMeetings where ordered.count < limit && seen.insert(meeting.id).inserted {
+            ordered.append(meeting)
+        }
+
+        var excerpts: [String: String] = [:]
+        if let db = database {
+            for m in ordered {
+                let hasNotes = !(m.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                    || m.hasEnhancedNotes
+                let charBudget = hasNotes ? (full ? 4_000 : 1_200) : (full ? 8_000 : 2_400)
+                if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true), !segs.isEmpty {
+                    excerpts[m.id] = selectRelevantTranscript(
+                        segments: segs, question: question, limit: charBudget)
+                }
+            }
+        }
+        return (ordered, excerpts)
     }
 
     /// Selects the highest-signal transcript windows matching the question when
@@ -417,5 +491,150 @@ enum MeetingAskService {
         let headCount = Int(Double(limit) * 0.6)
         let tailCount = limit - headCount
         return "\(text.prefix(headCount))\n\n[… middle truncated …]\n\n\(text.suffix(tailCount))"
+    }
+}
+
+/// Converts Ask AI Markdown responses into actionable deliverables (extracted tasks, clean titles).
+enum AskDeliverables {
+    private static let nonOwnerLabels: Set<String> = [
+        "note", "nota", "notes", "notas", "summary", "resumen", "goal", "objetivo",
+        "deadline", "plazo", "risk", "riesgo", "decision", "context", "contexto",
+        "budget", "importe", "step", "paso", "action", "accion", "acción", "key", "clave",
+    ]
+
+    /// Extracts actionable checklist or bullet items from an Ask AI Markdown answer.
+    /// Prefers explicit `- [ ]` checkboxes when present; otherwise extracts concise
+    /// list items while skipping section headers and code blocks.
+    static func extractActionItems(from markdown: String) -> [ActionItem] {
+        var checkboxItems: [ActionItem] = []
+        var bulletItems: [ActionItem] = []
+        var inFence = false
+
+        for rawLine in markdown.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+                continue
+            }
+            guard !inFence, !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix(">") else {
+                continue
+            }
+
+            if let checkbox = parseCheckboxLine(trimmed) {
+                checkboxItems.append(checkbox)
+                continue
+            }
+            if let bullet = parseBulletLine(trimmed) {
+                bulletItems.append(bullet)
+            }
+        }
+
+        let source = checkboxItems.isEmpty ? bulletItems : checkboxItems
+        var seen = Set<String>()
+        var unique: [ActionItem] = []
+        for item in source {
+            let key = item.text.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            unique.append(item)
+            if unique.count >= 25 { break }
+        }
+        return unique
+    }
+
+    private static func parseCheckboxLine(_ line: String) -> ActionItem? {
+        for prefix in ["- [ ] ", "* [ ] ", "- [x] ", "* [x] ", "- [X] ", "* [X] "] {
+            if line.hasPrefix(prefix) {
+                let done = prefix.contains("x") || prefix.contains("X")
+                let body = String(line.dropFirst(prefix.count))
+                return buildItem(from: body, done: done ? true : nil)
+            }
+        }
+        return nil
+    }
+
+    private static func parseBulletLine(_ line: String) -> ActionItem? {
+        var rest: Substring?
+        for prefix in ["- ", "* ", "• "] where line.hasPrefix(prefix) {
+            rest = line.dropFirst(prefix.count)
+            break
+        }
+        if rest == nil {
+            // Numbered item: `1. Task` or `1) Task`
+            var idx = line.startIndex
+            while idx < line.endIndex, line[idx].isNumber {
+                idx = line.index(after: idx)
+            }
+            if idx > line.startIndex, idx < line.endIndex, line[idx] == "." || line[idx] == ")" {
+                let after = line.index(after: idx)
+                if after < line.endIndex, line[after].isWhitespace {
+                    rest = line[after...]
+                }
+            }
+        }
+        guard let rawBody = rest else { return nil }
+        let trimmed = rawBody.trimmingCharacters(in: .whitespaces)
+        // Skip category headers like `- Next steps:` or overly long prose paragraphs.
+        guard !trimmed.hasSuffix(":"), trimmed.count >= 6, trimmed.count <= 220 else { return nil }
+        return buildItem(from: trimmed, done: nil)
+    }
+
+    private static func buildItem(from raw: String, done: Bool?) -> ActionItem? {
+        // Strip `[12:34]` / `[#1 12:34]` citations and markdown links to granipa-cite.
+        var cleaned = raw
+            .replacingOccurrences(
+                of: #"\[([^\]]+)\]\(granipa-cite://[^)]+\)"#,
+                with: "",
+                options: .regularExpression)
+            .replacingOccurrences(
+                of: #"\[(?:#\d{1,2}\s*)?(?:\d{1,2}:)?\d{1,2}:\d{2}\]"#,
+                with: "",
+                options: .regularExpression)
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var owner: String?
+        // Leading `Owner: do X` or `Owner — do X`
+        for sep in [": ", " — ", " - "] {
+            if let range = cleaned.range(of: sep) {
+                let candidate = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let words = candidate.split(whereSeparator: \.isWhitespace)
+                if !candidate.isEmpty,
+                    candidate.count <= 26,
+                    words.count <= 3,
+                    !candidate.contains(where: \.isNumber),
+                    !nonOwnerLabels.contains(candidate.lowercased())
+                {
+                    let remainder = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    if remainder.count >= 6 {
+                        owner = candidate
+                        cleaned = remainder
+                        break
+                    }
+                }
+            }
+        }
+
+        // Trailing `do X (Owner)`
+        if owner == nil, cleaned.hasSuffix(")"), let open = cleaned.lastIndex(of: "(") {
+            let inside = String(cleaned[cleaned.index(after: open)..<cleaned.index(before: cleaned.endIndex)])
+                .trimmingCharacters(in: .whitespaces)
+            let words = inside.split(whereSeparator: \.isWhitespace)
+            if !inside.isEmpty,
+                inside.count <= 26,
+                words.count <= 3,
+                !inside.contains(where: \.isNumber),
+                !nonOwnerLabels.contains(inside.lowercased())
+            {
+                let before = String(cleaned[..<open]).trimmingCharacters(in: .whitespaces)
+                if before.count >= 6 {
+                    owner = inside
+                    cleaned = before
+                }
+            }
+        }
+
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " .;").union(.whitespacesAndNewlines))
+        guard cleaned.count >= 5 else { return nil }
+        return ActionItem(text: cleaned, owner: owner, done: done)
     }
 }

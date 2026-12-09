@@ -88,6 +88,10 @@ final class AppState {
         processor?.workStartedAt[meetingID]
     }
 
+    func activeEnhanceLabel(for meetingID: String) -> String {
+        processor?.activeEnhanceLabels[meetingID] ?? AskPreferences.activeProviderSummary()
+    }
+
     func cancelEnhancement(meetingID: String) {
         processor?.cancelEnhancement(meetingID: meetingID)
         ToastController.shared.show("Cancelled note generation")
@@ -789,8 +793,8 @@ final class AppState {
     }
 
     /// Enhance buttons: say why nothing happened instead of staying silent.
-    func enhanceNow(meetingID: String) async {
-        switch await processor?.regenerateNotes(meetingID: meetingID) {
+    func enhanceNow(meetingID: String, options: NotesEnhanceOptions = .init()) async {
+        switch await processor?.regenerateNotes(meetingID: meetingID, options: options) {
         case .nothingToEnhance:
             ToastController.shared.show("No transcript or notes to enhance", style: .warning)
         case .alreadyRunning:
@@ -798,6 +802,76 @@ final class AppState {
         case .ran, .failed, nil:
             break
         }
+    }
+
+    func setMeetingTemplate(meetingID: String, templateID: String) {
+        guard var current = (try? database?.fetchMeeting(id: meetingID))
+            ?? meetings.first(where: { $0.id == meetingID })
+        else { return }
+        guard current.templateID != templateID else { return }
+        current.templateID = templateID
+        update(current)
+    }
+
+    func appendToMeetingNotes(meetingID: String, heading: String, markdown: String) {
+        guard var current = (try? database?.fetchMeeting(id: meetingID))
+            ?? meetings.first(where: { $0.id == meetingID })
+        else { return }
+        let body = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let cleanHeading = heading.trimmingCharacters(in: .whitespacesAndNewlines)
+        let block = cleanHeading.isEmpty ? body : "## \(cleanHeading)\n\n\(body)"
+        let existing = current.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        current.notesMarkdown = existing.isEmpty ? block : "\(existing)\n\n---\n\n\(block)"
+        update(current)
+        ToastController.shared.show("Added to Notes")
+    }
+
+    func createNoteFromAsk(title: String, markdown: String) {
+        let body = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var note = Meeting.new(
+            title: cleanTitle.isEmpty ? "AI Brief" : String(cleanTitle.prefix(80)),
+            language: UserDefaults.standard.string(forKey: "meetingLanguage") ?? "es-ES")
+        note.folderID = selectedFolderID
+        note.notesMarkdown = body
+        guard let db = database else { return }
+        do {
+            try db.save(note)
+            meetings.insert(note, at: 0)
+            ToastController.shared.show("Saved as new note")
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func appendActionItems(_ newItems: [ActionItem], toMeetingID meetingID: String) -> Int {
+        guard !newItems.isEmpty,
+            var current = (try? database?.fetchMeeting(id: meetingID))
+                ?? meetings.first(where: { $0.id == meetingID })
+        else { return 0 }
+        var items = ActionItem.decodeList(from: current.actionItemsJSON)
+        var seen = Set(
+            items.map {
+                $0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            })
+        var added = 0
+        for candidate in newItems {
+            let key = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            items.append(candidate)
+            added += 1
+        }
+        guard added > 0 else {
+            ToastController.shared.show("Tasks already in Action Items")
+            return 0
+        }
+        current.actionItemsJSON = ActionItem.encodeList(items)
+        update(current)
+        ToastController.shared.show(added == 1 ? "Added 1 action item" : "Added \(added) action items")
+        return added
     }
 
     /// The meeting's recorded files when at least one is still on disk.

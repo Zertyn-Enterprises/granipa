@@ -55,12 +55,12 @@ struct AISettings: View {
             }
 
             SettingsGroup(
-                "Ask assistant",
-                footer: "Off keeps the simple Fast / Full toggle. Full sends the entire transcript (up to 400k chars, ~6.5h) along with summary, AI notes, manual notes, and action items."
+                "Ask & AI Notes controls",
+                footer: "Applies to both Ask chats and AI Notes generation. Off keeps the simple Fast / Full toggle; Full sends the entire transcript (up to 400k chars, ~6.5h) with summary, AI notes, manual notes, and action items."
             ) {
                 SettingsToggleRow(
-                    title: "Manual model & effort in Ask",
-                    subtitle: "Choose model, reasoning effort, and Full or Part transcript per chat.",
+                    title: "Manual model, effort & speed",
+                    subtitle: "Choose model, reasoning effort, Codex Ultrafast tier, and Full or Part transcript.",
                     isOn: $askManualControls)
                 if askManualControls, let activeSpec = LLMProviders.spec(id: llmProvider) {
                     SettingsDivider()
