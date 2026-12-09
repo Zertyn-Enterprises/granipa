@@ -26,6 +26,12 @@ Grañipa 可以录制你的会议（无需机器人加入通话）、在设备�
 <p align="center">
   <img src="docs/home.png" width="760" alt="Grañipa 主页 — 按日期组织的会议">
 </p>
+<p align="center">
+  <img src="docs/ask-ai.png" width="760" alt="Grañipa Ask AI — 时间戳引用、一键导出行动项与 Codex Ultrafast 模型控制">
+</p>
+<p align="center">
+  <img src="docs/transcript.png" width="760" alt="Grañipa 交互式转写 — 双音轨波形播放与逐词实时高亮跳转">
+</p>
 
 ## 功能
 
