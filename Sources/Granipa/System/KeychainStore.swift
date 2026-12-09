@@ -22,14 +22,32 @@ enum KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
-        if account == museAPIKeyAccount { museKeyCache.set(false) }
-        guard !value.isEmpty else { return true }
-        var add = query
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let ok = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-        if account == museAPIKeyAccount { museKeyCache.set(ok) }
+        if value.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            let ok = status == errSecSuccess || status == errSecItemNotFound
+            if ok, account == museAPIKeyAccount { museKeyCache.set(false) }
+            return ok
+        }
+        let data = Data(value.utf8)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        // Update atomically first so an error (e.g. locked keychain) never
+        // deletes the previously saved API key.
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let ok: Bool
+        if updateStatus == errSecSuccess {
+            ok = true
+        } else if updateStatus == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ok = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        } else {
+            ok = false
+        }
+        if ok, account == museAPIKeyAccount { museKeyCache.set(true) }
         return ok
     }
 

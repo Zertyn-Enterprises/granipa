@@ -28,9 +28,10 @@ enum MeetingApps {
 final class MeetingDetector {
     private(set) var detectedApp: String?
     private(set) var meetingAppActive = false
-    var onMeetingDetected: ((String) -> Void)?
-    private var pollTask: Task<Void, Never>?
-    private var lastActive = false
+    @ObservationIgnored var onMeetingDetected: ((String) -> Void)?
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var lastActive = false
+    @ObservationIgnored private var lastAppName: String?
 
     func start() {
         guard pollTask == nil else { return }
@@ -40,10 +41,10 @@ final class MeetingDetector {
                 // as a query property with no change notification, so polling
                 // is the only supported option. The CoreAudio reads run
                 // detached; only the state write hops back to the main actor.
-                let name = await Task.detached { Self.activeMeetingApp() }.value
+                let name = await Task.detached(priority: .utility) { Self.activeMeetingApp() }.value
                 guard !Task.isCancelled else { return }
                 apply(active: name)
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
             }
         }
     }
@@ -51,24 +52,33 @@ final class MeetingDetector {
     func stop() {
         pollTask?.cancel()
         pollTask = nil
-        detectedApp = nil
+        if meetingAppActive { meetingAppActive = false }
+        if detectedApp != nil { detectedApp = nil }
         lastActive = false
+        lastAppName = nil
     }
 
     func dismiss() {
-        detectedApp = nil
+        if detectedApp != nil { detectedApp = nil }
     }
 
     private func apply(active: String?) {
         let isActive = active != nil
-        meetingAppActive = isActive
-        if isActive, !lastActive, let name = active {
-            detectedApp = name
-            onMeetingDetected?(name)
-        } else if !isActive {
+        // Under @Observable, same-value writes still notify views; guard every
+        // assignment so idle polling does not invalidate MainWindow every 5 s.
+        if meetingAppActive != isActive {
+            meetingAppActive = isActive
+        }
+        if let name = active {
+            if !lastActive || lastAppName != name {
+                if detectedApp != name { detectedApp = name }
+                onMeetingDetected?(name)
+            }
+        } else if detectedApp != nil {
             detectedApp = nil
         }
         lastActive = isActive
+        lastAppName = active
     }
 
     private nonisolated static func activeMeetingApp() -> String? {
@@ -82,20 +92,23 @@ final class MeetingDetector {
             return nil
         }
         let count = Int(size) / MemoryLayout<AudioObjectID>.size
+        guard count > 0 else { return nil }
         var processes = [AudioObjectID](repeating: 0, count: count)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr
         else {
             return nil
         }
+        let actualCount = min(count, Int(size) / MemoryLayout<AudioObjectID>.size)
 
-        for process in processes {
+        // Check the cheap boolean `IsRunningInput` first so idle processes do
+        // not allocate CFString bundle IDs via CoreAudio HAL IPC every 5 s.
+        for process in processes.prefix(actualCount) {
+            guard boolProperty(process, kAudioProcessPropertyIsRunningInput) else { continue }
             guard
                 let bundleID = stringProperty(process, kAudioProcessPropertyBundleID),
                 let name = MeetingApps.displayName(forBundleID: bundleID)
             else { continue }
-            if boolProperty(process, kAudioProcessPropertyIsRunningInput) {
-                return name
-            }
+            return name
         }
         return nil
     }

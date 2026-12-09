@@ -5,72 +5,56 @@ struct FilesLibraryRow: View {
     let meeting: Meeting
     let fileStatuses: [String: RecordingFileStatus]
 
-    private var isLive: Bool { meeting.status == .recording }
-    private var folder: Folder? { app.folder(for: meeting) }
-    private var phase: MeetingPipelinePhase { app.pipelinePhase(for: meeting) }
-
     private var fileLines: [String] {
-        var lines: [String] = []
-        if let path = meeting.audioMicPath {
-            lines.append(
-                MeetingLibrary.fileLabel(
-                    path: path, channel: "Me", status: fileStatuses[path]))
-        }
-        if let path = meeting.audioSystemPath {
-            lines.append(
-                MeetingLibrary.fileLabel(
-                    path: path, channel: "Them", status: fileStatuses[path]))
-        }
-        return lines
+        [
+            meeting.audioMicPath.map {
+                MeetingLibrary.fileLabel(path: $0, channel: "Me", status: fileStatuses[$0])
+            },
+            meeting.audioSystemPath.map {
+                MeetingLibrary.fileLabel(path: $0, channel: "Them", status: fileStatuses[$0])
+            },
+        ].compactMap { $0 }
     }
 
     var body: some View {
-        Button {
-            app.selectedMeetingID = meeting.id
-        } label: {
-            HStack(alignment: .top, spacing: 14) {
-                AvatarView(letterSource: meeting.title, fallbackIcon: "waveform", size: 42)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(meeting.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    if isLive {
+        let isLive = meeting.status == .recording
+        let phase = app.pipelinePhase(for: meeting)
+        let lines = fileLines
+        MeetingRowShell(
+            meeting: meeting,
+            fallbackIcon: "waveform",
+            onOpen: { app.selectedMeetingID = meeting.id },
+            middle: {
+                if isLive {
+                    HStack(spacing: 6) {
+                        Circle().fill(Theme.statusListening).frame(width: 5.5, height: 5.5)
                         Text("Recording…")
-                            .font(.system(size: 13))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(Theme.statusListening)
-                    } else if !fileLines.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(fileLines.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                            }
-                        }
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textSecondary)
                     }
-                    LibraryMetaRow(
-                        status: isLive ? nil : (phase.isLive ? phase.label : nil),
-                        folder: folder?.name,
-                        duration: MeetingLibrary.durationLabel(
-                            from: meeting.startedAt, to: meeting.endedAt),
-                        date: meeting.createdAt)
+                } else if !lines.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(lines.indices, id: \.self) { index in
+                            let line = lines[index]
+                            let isMissing = line.contains("missing")
+                            HStack(spacing: 5) {
+                                if isMissing {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .font(.system(size: 10.5))
+                                }
+                                Text(line).lineLimit(1)
+                            }
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(isMissing ? Theme.statusFailed : Theme.textSecondary)
+                        }
+                    }
                 }
-                Spacer(minLength: 8)
-                Text(meeting.createdAt, format: .dateTime.hour().minute())
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .monospacedDigit()
-            }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressFadeButtonStyle())
-        .card(cornerRadius: Theme.radiusM)
-        .hoverHighlight(cornerRadius: Theme.radiusM)
-        .contextMenu {
-            MeetingRowContextMenu(meeting: meeting)
-        }
+            },
+            meta: LibraryMetaRow(
+                status: isLive ? nil : (phase.isLive ? phase.label : nil),
+                statusColor: phase.color,
+                folder: app.folder(for: meeting)?.name,
+                duration: MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)))
         .accessibilityLabel(isLive ? "\(meeting.title), Recording" : meeting.title)
     }
 }

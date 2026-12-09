@@ -26,6 +26,12 @@ struct Meeting: Codable, Identifiable, Hashable, Sendable, FetchableRecord, Pers
     var audioSystemPath: String?
     var folderID: String?
 
+    var hasAudio: Bool { audioMicPath != nil || audioSystemPath != nil }
+
+    var hasEnhancedNotes: Bool {
+        enhancedNotesMarkdown?.contains(where: { !$0.isWhitespace }) == true
+    }
+
     static func new(title: String, language: String) -> Meeting {
         Meeting(
             id: UUID().uuidString,

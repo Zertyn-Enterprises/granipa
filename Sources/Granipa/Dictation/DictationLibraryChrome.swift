@@ -55,8 +55,7 @@ struct DictationDestinationHeader: View {
 
     var body: some View {
         DestinationChrome(
-            title: "Dictation",
-            subtitle: "Capture your voice. We'll handle the rest."
+            title: "Dictation"
         ) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -81,10 +80,10 @@ struct DictationDestinationHeader: View {
         } label: {
             if labeled {
                 Label("Quick note", systemImage: "plus")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
             } else {
                 Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
             }
         }
         .granipaSecondaryControl()
@@ -98,10 +97,10 @@ struct DictationDestinationHeader: View {
         } label: {
             if labeled {
                 Label(action.title, systemImage: action.systemImage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
             } else {
                 Image(systemName: action.systemImage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
             }
         }
         .granipaPrimaryControl()
@@ -123,6 +122,7 @@ struct DictationDestinationHeader: View {
 enum DictationLibraryFormat {
     /// Compact `m:ss` / `h:mm:ss` label from a duration in seconds.
     static func duration(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "0:00" }
         let total = max(0, Int(seconds.rounded()))
         let hours = total / 3600
         let minutes = (total % 3600) / 60
@@ -137,7 +137,8 @@ enum DictationLibraryFormat {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return (title: text, snippet: "") }
         let lines = trimmed.split(whereSeparator: \.isNewline)
-        let title = String(lines[0]).trimmingCharacters(in: .whitespaces)
+        guard let firstLine = lines.first else { return (title: trimmed, snippet: "") }
+        let title = String(firstLine).trimmingCharacters(in: .whitespaces)
         let snippet = lines.dropFirst()
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -159,12 +160,7 @@ enum DictationLibraryFormat {
     static func dayGroups(
         from entries: [DictationEntry]
     ) -> [(day: Date, entries: [DictationEntry])] {
-        let grouped = Dictionary(grouping: entries) {
-            Calendar.current.startOfDay(for: $0.createdAt)
-        }
-        return grouped
-            .sorted { $0.key > $1.key }
-            .map { (day: $0.key, entries: $0.value.sorted { $0.createdAt > $1.createdAt }) }
+        entries.groupedByDayDescending(date: \.createdAt).map { (day: $0.day, entries: $0.items) }
     }
 }
 
@@ -211,30 +207,21 @@ struct DictationStatCard: View {
     var help: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .semibold))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Theme.accent)
-            Text(value)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundStyle(Theme.textPrimary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+        VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11.5))
                 .foregroundStyle(Theme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+            Text(value)
+                .font(.system(size: 22, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .background(
-            Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+        .padding(.vertical, 12)
+        .card(cornerRadius: Theme.radiusM)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value), \(label)")
         .modifier(OptionalHelp(help: help))
@@ -253,60 +240,49 @@ private struct OptionalHelp: ViewModifier {
     }
 }
 
-/// The four real history metrics as separate cards. The time-saved figure is
-/// an estimate — its label carries the qualifier and its help states the
-/// 40 wpm basis.
+/// The four real history metrics in a calm responsive strip.
 struct DictationStatsGrid: View {
     let stats: DictationStats
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            row
+            HStack(spacing: 10) {
+                wpmCard
+                wordsCard
+                savedCard
+                appsCard
+            }
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
-                    card(
-                        value: "\(stats.averageWPM)", label: "Words per minute",
-                        systemImage: "gauge")
-                    card(
-                        value: stats.words.formatted(), label: "Words",
-                        systemImage: "text.word.spacing")
+                    wpmCard
+                    wordsCard
                 }
                 HStack(spacing: 10) {
-                    card(
-                        value: stats.savedLabel(), label: "Est. time saved",
-                        systemImage: "clock",
-                        help: "Typing time for these words at 40 words per minute.")
-                    card(
-                        value: "\(stats.apps)", label: "Apps used",
-                        systemImage: "app")
+                    savedCard
+                    appsCard
                 }
             }
         }
     }
 
-    private var row: some View {
-        HStack(spacing: 10) {
-            card(
-                value: "\(stats.averageWPM)", label: "Words per minute",
-                systemImage: "gauge")
-            card(
-                value: stats.words.formatted(), label: "Words",
-                systemImage: "text.word.spacing")
-            card(
-                value: stats.savedLabel(), label: "Est. time saved",
-                systemImage: "clock",
-                help: "Typing time for these words at 40 words per minute.")
-            card(
-                value: "\(stats.apps)", label: "Apps used",
-                systemImage: "app")
-        }
+    private var wpmCard: some View {
+        DictationStatCard(
+            value: "\(stats.averageWPM)", label: "Words / min", systemImage: "gauge")
     }
 
-    private func card(value: String, label: String, systemImage: String, help: String? = nil)
-        -> some View
-    {
+    private var wordsCard: some View {
         DictationStatCard(
-            value: value, label: label, systemImage: systemImage, help: help)
+            value: stats.words.formatted(), label: "Words", systemImage: "text.word.spacing")
+    }
+
+    private var savedCard: some View {
+        DictationStatCard(
+            value: stats.savedLabel(), label: "Est. time saved", systemImage: "clock",
+            help: "Typing time for these words at 40 words per minute.")
+    }
+
+    private var appsCard: some View {
+        DictationStatCard(value: "\(stats.apps)", label: "Apps", systemImage: "app")
     }
 }
 
@@ -317,103 +293,97 @@ struct DictationEntryCard: View {
     let onPaste: () -> Void
     let onDelete: () -> Void
 
-    private var parts: (title: String?, excerpt: String) {
-        DictationLibraryFormat.displayParts(entry.text)
+    @State private var hovering = false
+
+    private var metaLine: String {
+        var parts: [String] = []
+        if let appName = entry.sourceApp, !appName.isEmpty {
+            parts.append(appName)
+        }
+        parts.append(DictationLibraryFormat.duration(entry.durationSeconds))
+        parts.append(entry.wordCount == 1 ? "1 word" : "\(entry.wordCount) words")
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let title = parts.title {
-                    Text(title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
+        let parts = DictationLibraryFormat.displayParts(entry.text)
+        let a11yTitle = parts.title ?? entry.text.replacingOccurrences(of: "\n", with: " ")
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let title = parts.title {
+                        Text(title)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text(parts.excerpt)
+                        .font(.system(size: 13.5))
+                        .lineSpacing(3)
+                        .foregroundStyle(
+                            parts.title == nil ? Theme.textPrimary.opacity(0.9) : Theme.textSecondary
+                        )
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 8)
-                Text(entry.createdAt, format: .dateTime.hour().minute())
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .monospacedDigit()
+
+                HoverTimestampSwap(
+                    timestamp: entry.createdAt.formatted(.dateTime.hour().minute()),
+                    hovering: hovering,
+                    height: 24
+                ) {
+                    HStack(spacing: 2) {
+                        StatefulCopyButton(help: "Copy", iconSize: 11, size: 24, action: onCopy)
+                        if !tapCopies {
+                            IconActionButton(
+                                systemImage: "doc.on.clipboard",
+                                help: "Paste to frontmost app",
+                                size: 24,
+                                iconSize: 11,
+                                action: onPaste)
+                        }
+                        overflowMenu
+                    }
+                    .accessibilityHidden(!hovering)
+                }
             }
 
-            Text(parts.excerpt)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(2)
-
-            HStack(spacing: 8) {
-                if let appName = entry.sourceApp {
-                    MetadataBadge(text: appName)
-                }
-                Text(DictationLibraryFormat.duration(entry.durationSeconds))
-                Text("\(entry.wordCount) words")
-                Spacer(minLength: 8)
-                Button(action: onCopy) {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.textTertiary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressFadeButtonStyle())
-                .help("Copy")
-                .accessibilityLabel("Copy")
-                Button(action: onPaste) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.textTertiary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(PressFadeButtonStyle())
-                .help("Paste to frontmost app")
-                .accessibilityLabel("Paste")
-                overflowMenu
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.textTertiary)
+            Text(metaLine)
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-        .background(
-            Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
-        .hoverHighlight(cornerRadius: Theme.radiusM)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .hoverHighlight(cornerRadius: 0)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .onTapGesture { tapCopies ? onCopy() : onPaste() }
-        .contextMenu {
-            Button("Copy") { onCopy() }
-            Button("Paste") { onPaste() }
-            Button("Delete", role: .destructive) { onDelete() }
-        }
+        .contextMenu { entryMenuItems }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(accessibilityTitle), \(entry.wordCount) words")
+        .accessibilityLabel("\(a11yTitle), \(entry.wordCount) words")
     }
 
-    private var accessibilityTitle: String {
-        parts.title ?? entry.text.replacingOccurrences(of: "\n", with: " ")
+    @ViewBuilder
+    private var entryMenuItems: some View {
+        Button("Copy") { onCopy() }
+        if !tapCopies { Button("Paste") { onPaste() } }
+        Divider()
+        Button("Delete", role: .destructive) { onDelete() }
     }
 
     private var overflowMenu: some View {
         Menu {
-            Button("Copy") { onCopy() }
-            Button("Paste") { onPaste() }
-            Divider()
-            Button("Delete", role: .destructive) { onDelete() }
+            entryMenuItems
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.textTertiary)
-                .frame(width: 22, height: 22)
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .neutralBorderlessMenu()
         .fixedSize()
-        .buttonStyle(.plain)
         .help("More actions")
         .accessibilityLabel("More actions")
     }

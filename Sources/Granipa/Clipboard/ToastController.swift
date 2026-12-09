@@ -20,10 +20,17 @@ final class ToastController {
 
     // Top-center: the bottom strip belongs to the dictation and captions overlays.
     func show(_ message: String, style: ToastStyle = .success) {
-        panel?.orderOut(nil)
+        if let previous = panel {
+            PanelMotion.forget(previous)
+            previous.orderOut(nil)
+        }
 
         let host = NSHostingView(rootView: ToastView(message: message, style: style))
         let size = host.fittingSize
+        // Measure once, then disable ongoing window extrema constraint passes during `PanelMotion`.
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: size)
+        host.autoresizingMask = [.width, .height]
         let toast = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -59,19 +66,30 @@ private struct ToastView: View {
     let message: String
     let style: ToastController.ToastStyle
 
+    private var iconName: String {
+        switch style {
+        case .success: "checkmark.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(style.color)
-                .frame(width: 7, height: 7)
+            Image(systemName: iconName)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(style.color)
             Text(message)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(style.color)
+                .foregroundStyle(Theme.textPrimary)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 15)
         .padding(.vertical, 9)
-        .background(Theme.card, in: Capsule())
-        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+        .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+        .background(Theme.card.opacity(0.72), in: Capsule(style: .continuous))
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(style.color.opacity(0.32), lineWidth: 1))
+        .preferredColorScheme(.dark)
         .padding(6)
     }
 }

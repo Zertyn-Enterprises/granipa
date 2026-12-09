@@ -41,6 +41,12 @@ enum PasteService {
         return true
     }
 
+    /// Preserves the original pre-dictation clipboard across back-to-back
+    /// dictations within the 1.5 s restore window so dictation #2 does not
+    /// snapshot and later restore dictation #1's transient text.
+    private static var pendingRestore: (snapshot: ClipboardSnapshot, writtenChangeCount: Int)?
+    private static var restoreTask: Task<Void, Never>?
+
     /// Pastes `text` with ⌘V, then puts back what the user had copied.
     /// Returns false (clipboard untouched) when it cannot auto-paste.
     static func pastePreservingClipboard(_ text: String) -> Bool {
@@ -49,7 +55,13 @@ enum PasteService {
             return false
         }
         let pasteboard = NSPasteboard.general
-        let saved = ClipboardSnapshot(pasteboard)
+        let saved: ClipboardSnapshot
+        if let pending = pendingRestore, pasteboard.changeCount == pending.writtenChangeCount {
+            saved = pending.snapshot
+        } else {
+            saved = ClipboardSnapshot(pasteboard)
+        }
+        restoreTask?.cancel()
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         // Keeps the momentary text out of clipboard history (ClipboardMonitor skips it).
@@ -57,12 +69,18 @@ enum PasteService {
         let written = pasteboard.changeCount
         guard pasteToFrontmostApp() else {
             saved.restore(to: pasteboard, ifUnchangedSince: written)
+            pendingRestore = nil
             return false
         }
-        Task {
+        pendingRestore = (saved, written)
+        restoreTask = Task {
             // The target app reads the pasteboard when it handles ⌘V, not when it is posted.
             try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
             saved.restore(to: pasteboard, ifUnchangedSince: written)
+            if pendingRestore?.writtenChangeCount == written {
+                pendingRestore = nil
+            }
         }
         return true
     }

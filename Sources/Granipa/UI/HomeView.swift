@@ -73,6 +73,13 @@ enum LibraryCopy {
                     : "Record a meeting to capture mic and system audio files here.",
                 showsQuickNote: false,
                 showsRecord: true)
+        case .tasks:
+            return EmptyCopy(
+                icon: "checkmark.circle",
+                title: inFolder ? "No tasks in this folder" : "No action items yet",
+                message: "Action items extracted from your meetings will appear here.",
+                showsQuickNote: false,
+                showsRecord: false)
         }
     }
 
@@ -140,44 +147,70 @@ struct LibraryPendingSearch: View {
     }
 }
 
+/// Quiet inline metadata line (no rainbow pill clutter).
 struct LibraryMetaRow: View {
     var status: String? = nil
+    var statusColor: Color = Theme.statusListening
     var folder: String? = nil
+    var hasAINotes = false
+    var hasAudio = false
+    var openActionItems = 0
     var duration: String? = nil
-    let date: Date
 
     var body: some View {
         HStack(spacing: 6) {
             if let status, !status.isEmpty {
-                Text(status)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.statusListening)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(status)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(statusColor)
+                        .lineLimit(1)
+                }
+                if !inlineParts.isEmpty {
+                    Text("·")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+            if !inlineParts.isEmpty {
+                Text(inlineParts.joined(separator: " · "))
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
+                    .monospacedDigit()
             }
-            if let folder, !folder.isEmpty {
-                MetadataBadge(text: folder)
-            }
-            Text(trailingParts.joined(separator: " · "))
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
-                .monospacedDigit()
         }
     }
 
-    private var trailingParts: [String] {
+    private var inlineParts: [String] {
         var parts: [String] = []
         if let duration, !duration.isEmpty { parts.append(duration) }
-        parts.append(LibraryCopy.dateLabel(date))
+        if let folder, !folder.isEmpty { parts.append(folder) }
+        if hasAINotes {
+            parts.append("AI notes")
+        } else if hasAudio {
+            parts.append("Audio")
+        }
+        if openActionItems > 0 {
+            parts.append(openActionItems == 1 ? "1 task" : "\(openActionItems) tasks")
+        }
         return parts
     }
 }
 
 struct HomeView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.openAISettings) private var openAISettings
     @State private var searchResults: [Meeting] = []
+    @State private var searchHitsByMeeting: [String: MeetingSearchHit] = [:]
     @State private var searchInFlight = false
     @State private var fileStatuses: [String: RecordingFileStatus] = [:]
+    @State private var segmentMeetingIDs: Set<String> = []
+    @State private var showCompletedTasks = false
+    @State private var showLibraryAsk = false
     @State private var deletingMeetingID: String?
 
     private var isSearching: Bool { MeetingLibrary.isSearching(app.searchQuery) }
@@ -192,132 +225,195 @@ struct HomeView: View {
         app.selectedFolderID.flatMap { id in app.folders.first { $0.id == id } }
     }
 
-    private var shownMeetings: [Meeting] {
-        MeetingLibrary.shown(
-            in: MeetingLibrary.libraryBase(
-                meetings: app.meetings,
-                searchResults: searchResults,
-                isSearching: isSearching),
-            filter: selectedFilter,
-            folderID: app.selectedFolderID)
-    }
-
-    private var headerTitle: String {
-        LibraryCopy.homeTitle(
-            isSearching: isSearching,
-            folderName: activeFolder?.name)
-    }
-
-    private var nextEvent: CalendarMeeting? {
-        app.calendar.upcoming.first { $0.end > .now }
-    }
-
-    private var dayGroups: [(day: Date, meetings: [Meeting])] {
-        MeetingLibrary.dayGroups(from: shownMeetings)
-    }
-
-    private var listPhase: LibraryListPhase {
-        LibraryListPhase.resolve(
-            isEmpty: shownMeetings.isEmpty,
-            isSearching: isSearching,
-            searchInFlight: searchInFlight)
-    }
-
-    private var empty: LibraryCopy.EmptyCopy {
-        LibraryCopy.emptyCopy(
-            isSearching: isSearching,
-            query: app.searchQuery,
-            filter: selectedFilter,
-            folderName: activeFolder?.name)
-    }
-
-    private var fileStatusTaskID: [String] {
-        selectedFilter == .recordings
-            ? MeetingLibrary.recordingPaths(in: shownMeetings) : []
+    private var upcomingEvents: [CalendarMeeting] {
+        app.calendar.upcoming.filter { $0.end > .now }
     }
 
     var body: some View {
+        let searching = isSearching
+        let filter = selectedFilter
+        let folder = activeFolder
+        let base = MeetingLibrary.libraryBase(
+            meetings: app.meetings,
+            searchResults: searchResults,
+            isSearching: searching)
+        let scoped: [Meeting] =
+            if let folderID = app.selectedFolderID {
+                base.filter { $0.folderID == folderID }
+            } else {
+                base
+            }
+        let counts = HomeFilterCounts.compute(from: scoped)
+        let shown = MeetingLibrary.shown(
+            in: base,
+            filter: filter,
+            folderID: app.selectedFolderID)
+        let phase = LibraryListPhase.resolve(
+            isEmpty: shown.isEmpty,
+            isSearching: searching,
+            searchInFlight: searchInFlight)
+        let groups = phase == .rows ? MeetingLibrary.dayGroups(from: shown) : []
+        let paths = filter == .recordings ? MeetingLibrary.recordingPaths(in: shown) : []
+        let title = LibraryCopy.homeTitle(isSearching: searching, folderName: folder?.name)
+        let events = upcomingEvents
+        let pendingEnhanceIDs: [String] =
+            scoped
+            .filter { m in
+                m.status == .ready
+                    && !(m.enhancedNotesMarkdown?.contains(where: { !$0.isWhitespace }) == true)
+                    && segmentMeetingIDs.contains(m.id)
+                    && !app.enhancingMeetingIDs.contains(m.id)
+                    && app.processingMeetingID != m.id
+            }
+            .map(\.id)
+        let statusSignature = "\(app.meetings.count)|\(app.processingMeetingID ?? "")|\(app.enhancingMeetingIDs.count)"
+
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: Theme.spaceM) {
-                    DestinationHeader(title: headerTitle)
-                    HomeLibraryFilterStrip(selection: selectedFilter, onSelect: selectFilter)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                DestinationHeader(
+                    title: title,
+                    onAsk: !scoped.isEmpty && !searching ? { showLibraryAsk = true } : nil
+                )
+                .padding(.bottom, 18)
+
+                HomeLibraryFilterStrip(
+                    selection: filter,
+                    counts: counts,
+                    onSelect: selectFilter)
+                .padding(.bottom, 20)
+
+                if let issue = app.aiProviderIssue, !app.dismissedProviderIssue {
+                    aiAuthNoticeBanner(issue)
+                        .padding(.bottom, 16)
+                } else if !searching, filter != .tasks,
+                    let progress = app.batchEnhanceProgress
+                {
+                    batchEnhanceProgressBanner(current: progress.current, total: progress.total)
+                        .padding(.bottom, 16)
+                } else if !searching, filter != .tasks, !pendingEnhanceIDs.isEmpty {
+                    pendingEnhanceBanner(ids: pendingEnhanceIDs)
+                        .padding(.bottom, 16)
                 }
 
                 if AppNavigation.showsHomeCalendarCard(
-                    filter: selectedFilter,
-                    isSearching: isSearching,
+                    filter: filter,
+                    isSearching: searching,
                     hasFolder: app.selectedFolderID != nil),
-                    let event = nextEvent
+                    let event = events.first
                 {
-                    HeroEventCard(event: event)
+                    HeroEventCard(event: event, remainingTodayCount: max(0, events.count - 1))
+                        .padding(.bottom, 22)
                 }
 
-                switch listPhase {
+                switch phase {
                 case .pending:
                     LibraryPendingSearch()
                 case .empty:
-                    emptyState
+                    let copy = LibraryCopy.emptyCopy(
+                        isSearching: searching,
+                        query: app.searchQuery,
+                        filter: filter,
+                        folderName: folder?.name)
+                    emptyState(copy)
                         .frame(maxWidth: .infinity)
-                        .padding(.top, 48)
+                        .padding(.top, 56)
                 case .rows:
-                    ForEach(dayGroups, id: \.day) { group in
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            Text(Theme.dayHeader(group.day))
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
-                                .padding(.bottom, 2)
-                            ForEach(group.meetings) { meeting in
-                                switch selectedFilter {
-                                case .all:
-                                    HomeMeetingRow(meeting: meeting)
-                                case .notes:
-                                    NotesLibraryRow(meeting: meeting)
-                                case .recordings:
-                                    FilesLibraryRow(
-                                        meeting: meeting, fileStatuses: fileStatuses)
+                    if filter == .tasks {
+                        HomeTasksView(
+                            meetings: shown,
+                            showCompleted: $showCompletedTasks)
+                    } else {
+                        ForEach(groups, id: \.day) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                DaySectionHeader(
+                                    title: Theme.dayHeader(group.day),
+                                    count: group.meetings.count)
+                                VStack(spacing: 0) {
+                                    ForEach(Array(group.meetings.enumerated()), id: \.element.id) {
+                                        index, meeting in
+                                        switch filter {
+                                        case .all:
+                                            HomeMeetingRow(
+                                                meeting: meeting,
+                                                searchHit: searching
+                                                    ? searchHitsByMeeting[meeting.id] : nil,
+                                                searchQuery: searching ? app.searchQuery : "")
+                                        case .notes:
+                                            NotesLibraryRow(meeting: meeting)
+                                        case .recordings:
+                                            FilesLibraryRow(
+                                                meeting: meeting, fileStatuses: fileStatuses)
+                                        case .tasks:
+                                            EmptyView()
+                                        }
+                                        if index < group.meetings.count - 1 {
+                                            Rectangle()
+                                                .fill(Theme.borderSubtle)
+                                                .frame(height: 1)
+                                                .padding(.leading, 62)
+                                        }
+                                    }
                                 }
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+                                .card(cornerRadius: Theme.radiusM)
                             }
+                            .padding(.top, group.day == groups.first?.day ? 0 : 22)
                         }
-                        .padding(.bottom, 8)
                     }
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 24)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.top, 28)
+            .padding(.bottom, 44)
+            .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .background(Theme.canvasBg)
+        .sheet(isPresented: $showLibraryAsk) {
+            LibraryAskSheet(
+                scopeTitle: folder?.name ?? "All meetings",
+                folderID: folder?.id,
+                meetings: scoped)
+        }
+        .task(id: statusSignature) {
+            guard let db = app.database else { return }
+            let ids = await Task.detached(priority: .utility) {
+                (try? db.meetingIDsWithFinalSegments()) ?? []
+            }.value
+            guard !Task.isCancelled else { return }
+            segmentMeetingIDs = ids
         }
         .task(id: app.searchQuery) {
             let query = app.searchQuery
             guard MeetingLibrary.isSearching(query), let db = app.database else {
                 searchResults = []
+                searchHitsByMeeting = [:]
                 searchInFlight = false
                 return
             }
             searchInFlight = true
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled else { return }
-            let results = await Task.detached(priority: .userInitiated) {
-                (try? db.searchMeetings(query: query)) ?? []
-            }.value
+            let hits = await TaskSupport.runDetached(priority: .userInitiated) {
+                (try? db.searchMeetingHits(query: query)) ?? []
+            }
             guard MeetingLibrary.acceptSearch(
                 finishedQuery: query,
                 currentQuery: app.searchQuery,
                 cancelled: Task.isCancelled)
             else { return }
-            searchResults = results
+            searchResults = hits.map(\.meeting)
+            searchHitsByMeeting = Dictionary(uniqueKeysWithValues: hits.map { ($0.meeting.id, $0) })
             searchInFlight = false
         }
-        .task(id: fileStatusTaskID) {
-            let paths = fileStatusTaskID
+        .task(id: paths) {
             guard !paths.isEmpty else {
                 fileStatuses = [:]
                 return
             }
-            let resolved = await Task.detached(priority: .utility) {
+            let resolved = await TaskSupport.runDetached(priority: .utility) {
                 MeetingLibrary.fileStatuses(for: paths)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             fileStatuses = resolved
         }
@@ -332,17 +428,69 @@ struct HomeView: View {
         app.homeLibraryFilter = next.filter
     }
 
-    private var emptyState: some View {
+    private func aiAuthNoticeBanner(_ message: String) -> some View {
+        InlineNoticeBanner(
+            tone: .warning,
+            icon: "exclamationmark.triangle",
+            text: message,
+            actionTitle: openAISettings == nil ? nil : "AI Settings",
+            onAction: openAISettings,
+            onDismiss: { app.dismissedProviderIssue = true })
+    }
+
+    private func pendingEnhanceBanner(ids: [String]) -> some View {
+        let label =
+            ids.count == 1
+            ? "1 recording without AI notes"
+            : "\(ids.count) recordings without AI notes"
+        return HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .monospacedDigit()
+            Spacer(minLength: 8)
+            Button(ids.count == 1 ? "Enhance" : "Enhance all") {
+                app.enhancePendingMeetings(ids)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .granipaSecondaryControl()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .card(cornerRadius: Theme.radiusS)
+    }
+
+    private func batchEnhanceProgressBanner(current: Int, total: Int) -> some View {
+        let ratio = CGFloat(max(0, current)) / CGFloat(max(1, total))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 9) {
+                PixelGridLoader(variant: .drive, cellSize: 2.8, gap: 1.1, color: Theme.accentLight)
+                ThinkingShimmer(text: "Writing AI notes (\(current) of \(total))…", fontSize: 12)
+                Spacer()
+                Button("Stop") { app.cancelBatchEnhance() }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .buttonStyle(.plain)
+                    .hoverHighlight(cornerRadius: 5)
+            }
+            ThinProgressBar(progress: Double(ratio), height: 2.5)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .card(cornerRadius: Theme.radiusS)
+    }
+
+    private func emptyState(_ empty: LibraryCopy.EmptyCopy) -> some View {
         VStack(spacing: 14) {
             EmptyStateView(icon: empty.icon, title: empty.title, message: empty.message)
             if empty.showsQuickNote || empty.showsRecord {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     if empty.showsQuickNote {
                         Button {
                             app.createMeeting()
                         } label: {
                             Label("Quick note", systemImage: "plus")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                         }
                         .granipaSecondaryControl()
                         .accessibilityLabel("Quick note")
@@ -352,170 +500,569 @@ struct HomeView: View {
                             app.startRecording()
                         } label: {
                             Label("Record", systemImage: "record.circle")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                         }
                         .granipaPrimaryControl()
                         .disabled(app.recorder.isBusy)
                         .accessibilityLabel("Record")
                     }
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
             }
         }
+    }
+}
+
+private struct HomeFilterCounts {
+    let all: Int
+    let notes: Int
+    let recordings: Int
+    let openTasks: Int
+
+    func value(for filter: HomeLibraryFilter) -> Int {
+        switch filter {
+        case .all: all
+        case .notes: notes
+        case .recordings: recordings
+        case .tasks: openTasks
+        }
+    }
+
+    static func compute(from meetings: [Meeting]) -> HomeFilterCounts {
+        var notesCount = 0
+        var recordingsCount = 0
+        var openTasksCount = 0
+        for m in meetings {
+            let hasAudio = m.audioMicPath != nil || m.audioSystemPath != nil
+            if m.status == .recording || hasAudio {
+                recordingsCount += 1
+            }
+            if m.notesMarkdown.contains(where: { !$0.isWhitespace })
+                || (!hasAudio && m.status != .recording)
+            {
+                notesCount += 1
+            }
+            if let json = m.actionItemsJSON, json.count > 2 {
+                openTasksCount += ActionItem.decodeList(from: json).count { $0.done != true }
+            }
+        }
+        return HomeFilterCounts(
+            all: meetings.count,
+            notes: notesCount,
+            recordings: recordingsCount,
+            openTasks: openTasksCount)
     }
 }
 
 private struct HomeLibraryFilterStrip: View {
     let selection: HomeLibraryFilter
+    let counts: HomeFilterCounts
     let onSelect: (HomeLibraryFilter) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(HomeLibraryFilter.allCases) { item in
-                let isSelected = selection == item
-                Button {
-                    onSelect(item)
-                } label: {
-                    Text(item.title)
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 28)
-                        .background(
-                            isSelected ? Theme.accent.opacity(0.14) : Color.clear,
-                            in: Capsule(style: .continuous)
-                        )
-                }
-                .buttonStyle(PressFadeButtonStyle())
-                .accessibilityLabel(item.title)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-            Spacer(minLength: 0)
-        }
+        UnderlinedTabStrip(
+            items: HomeLibraryFilter.allCases.map {
+                UnderlinedTabItem(id: $0, title: $0.title, count: counts.value(for: $0))
+            },
+            selection: selection,
+            underlineColor: Theme.textPrimary,
+            underlineID: "filter-underline",
+            onSelect: onSelect
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Library filter")
     }
 }
 
-private struct HeroEventCard: View {
+/// Global open action items grouped by meeting, checkable inline.
+private struct HomeTasksView: View {
     @Environment(AppState.self) private var app
-    let event: CalendarMeeting
+    let meetings: [Meeting]
+    @Binding var showCompleted: Bool
+
+    private struct GroupEntry: Identifiable {
+        let meeting: Meeting
+        let items: [(index: Int, item: ActionItem)]
+        var id: String { meeting.id }
+    }
 
     var body: some View {
-        HStack(spacing: 18) {
-            VStack(spacing: 2) {
-                Text(event.start, format: .dateTime.day())
-                    .font(.system(size: 44, weight: .bold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(event.start, format: .dateTime.month(.wide))
-                    .font(Theme.fontCaption)
-                    .foregroundStyle(Theme.textSecondary)
-                Text(event.start, format: .dateTime.weekday(.wide))
-                    .font(Theme.fontSmall)
-                    .foregroundStyle(Theme.textTertiary)
-            }
-            .frame(minWidth: 76)
-
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Theme.accent)
-                .frame(width: 3, height: 64)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(event.title)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text("\(event.start, format: .dateTime.hour().minute()) – \(event.end, format: .dateTime.hour().minute())")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.textSecondary)
-            }
-
-            Spacer()
-
-            if let url = event.joinURL {
-                Link(destination: url) {
-                    Label("Join", systemImage: "video")
-                        .font(.system(size: 15, weight: .medium))
-                }
-                .granipaSecondaryControl()
-            }
-            Button {
-                app.startRecording(fromEvent: event)
-            } label: {
-                Label("Record", systemImage: "record.circle")
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .granipaPrimaryControl()
-            .disabled(app.recorder.isBusy)
-            .accessibilityLabel("Record")
+        let allPairs: [(meeting: Meeting, items: [ActionItem])] = meetings.compactMap { m in
+            let list = ActionItem.decodeList(from: m.actionItemsJSON)
+            return list.isEmpty ? nil : (m, list)
         }
-        .padding(Theme.spaceXL)
-        .card(cornerRadius: Theme.radiusL)
+        let openTotal = allPairs.reduce(0) { $0 + $1.items.count { $0.done != true } }
+        let completedTotal = allPairs.reduce(0) { $0 + $1.items.count { $0.done == true } }
+        let visibleGroups: [GroupEntry] = allPairs.compactMap { pair in
+            let filtered = pair.items.enumerated()
+                .filter { showCompleted || $0.element.done != true }
+                .map { (index: $0.offset, item: $0.element) }
+            return filtered.isEmpty ? nil : GroupEntry(meeting: pair.meeting, items: filtered)
+        }
+
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Text(openTotal == 1 ? "1 open task" : "\(openTotal) open tasks")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+                if completedTotal > 0 {
+                    Text("· \(completedTotal) completed")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                if completedTotal > 0 {
+                    Toggle("Show completed", isOn: $showCompleted)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+
+            if visibleGroups.isEmpty {
+                EmptyStateView(
+                    icon: "checkmark.circle",
+                    title: "All caught up",
+                    message: "No open action items left across these meetings.")
+                .padding(.top, 44)
+            } else {
+                ForEach(visibleGroups) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            app.selectedMeetingID = group.meeting.id
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(group.meeting.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
+                                Text("· \(LibraryCopy.dateLabel(group.meeting.createdAt))")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Theme.textTertiary)
+                                Spacer(minLength: 6)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(group.items.enumerated()), id: \.element.index) { pos, pair in
+                                ActionItemRow(item: pair.item) {
+                                    app.toggleActionItem(
+                                        meetingID: group.meeting.id, index: pair.index)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .hoverHighlight(cornerRadius: 0)
+                                if pos < group.items.count - 1 {
+                                    Rectangle()
+                                        .fill(Theme.borderSubtle)
+                                        .frame(height: 1)
+                                        .padding(.leading, 40)
+                                }
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+                        .card(cornerRadius: Theme.radiusM)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct HeroEventCard: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let event: CalendarMeeting
+    var remainingTodayCount = 0
+    @State private var showBrief = false
+
+    private var isHappeningNow: Bool {
+        let now = Date.now
+        return event.start <= now && event.end > now
+    }
+
+    private var timingLabel: String {
+        if isHappeningNow { return "Now" }
+        let minutes = Int(event.start.timeIntervalSinceNow / 60)
+        if minutes > 0, minutes < 60 { return "In \(minutes) min" }
+        return "Up next"
+    }
+
+    var body: some View {
+        let brief = PreMeetingBrief.match(for: event, in: app.meetings)
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                VStack(alignment: .center, spacing: 0) {
+                    Text(event.start, format: .dateTime.month(.abbreviated))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textTertiary)
+                        .textCase(.uppercase)
+                    Text(event.start, format: .dateTime.day())
+                        .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.border, lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(isHappeningNow ? Theme.statusDone : Theme.accent)
+                            .frame(width: 6, height: 6)
+                        Text(timingLabel)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isHappeningNow ? Theme.statusDone : Theme.textSecondary)
+                        Text("·")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.textTertiary)
+                        Text(
+                            "\(event.start, format: .dateTime.hour().minute()) – \(event.end, format: .dateTime.hour().minute())"
+                        )
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(Theme.textTertiary)
+                        if remainingTodayCount > 0 {
+                            Text("· +\(remainingTodayCount) later")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                    }
+                    Text(event.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 8) {
+                    if let url = event.joinURL {
+                        Link(destination: url) {
+                            Text("Join")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .granipaSecondaryControl()
+                    }
+                    Button {
+                        app.startRecording(fromEvent: event)
+                    } label: {
+                        Label("Record", systemImage: "record.circle")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .granipaPrimaryControl()
+                    .disabled(app.recorder.isBusy)
+                    .accessibilityLabel("Record")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+
+            if let brief {
+                Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+                preMeetingBriefStrip(brief)
+            }
+        }
+        .card(cornerRadius: Theme.radiusM)
+    }
+
+    private func preMeetingBriefStrip(_ brief: PreMeetingBrief) -> some View {
+        let taskCount = brief.openTasks.count
+        let dateStr = brief.meeting.createdAt.formatted(.dateTime.month(.abbreviated).day())
+        let meta = taskCount == 0
+            ? "Last: \(dateStr)"
+            : "Last: \(dateStr) · \(taskCount == 1 ? "1 open task" : "\(taskCount) open tasks")"
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    if reduceMotion {
+                        showBrief.toggle()
+                    } else {
+                        withAnimation(Theme.easeOutCurve) { showBrief.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .rotationEffect(.degrees(showBrief ? 90 : 0))
+                        Text(meta)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.textSecondary)
+                        if !showBrief, let preview = brief.preview {
+                            Text("— \(preview)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button("Open") {
+                    app.selectedMeetingID = brief.meeting.id
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .buttonStyle(.plain)
+                .hoverHighlight(cornerRadius: 5)
+            }
+
+            if showBrief {
+                if let preview = brief.preview {
+                    Text(preview)
+                        .font(.system(size: 12.5))
+                        .lineSpacing(2.5)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(3)
+                }
+                if !brief.openTasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(brief.openTasks.prefix(4)) { entry in
+                            ActionItemRow(item: entry.item) {
+                                app.toggleActionItem(meetingID: brief.meeting.id, index: entry.index)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9.5)
+        .background(Color.white.opacity(0.018))
+    }
+}
+
+private struct HomeRowQuickActions: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.requestMeetingDeletion) private var requestDeletion
+    let meeting: Meeting
+    let folder: Folder?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            IconActionButton(systemImage: "doc.on.doc", help: "Copy transcript", size: 24) {
+                if let db = app.database {
+                    MeetingExporter.copyTranscript(meeting: meeting, database: db)
+                }
+            }
+            IconActionButton(systemImage: "square.and.arrow.up", help: "Export Markdown", size: 24) {
+                if let db = app.database {
+                    MeetingExporter.exportViaSavePanel(
+                        meeting: meeting, database: db, folder: folder)
+                }
+            }
+            if let requestDeletion {
+                IconActionButton(systemImage: "trash", help: "Delete", size: 24, destructive: true) {
+                    requestDeletion(meeting.id)
+                }
+            }
+        }
+    }
+}
+
+/// Unified row container shared by `HomeMeetingRow`, `NotesLibraryRow`, and `FilesLibraryRow`.
+struct MeetingRowShell<Middle: View>: View {
+    @Environment(AppState.self) private var app
+    let meeting: Meeting
+    let fallbackIcon: String
+    var liveIndicatorColor: Color? = nil
+    var showQuickActions = false
+    let onOpen: () -> Void
+    @ViewBuilder var middle: () -> Middle
+    let meta: LibraryMetaRow
+    @State private var hovering = false
+
+    var body: some View {
+        let folder = app.folder(for: meeting)
+        let timeLabel = meeting.createdAt.formatted(.dateTime.hour().minute())
+        Button(action: onOpen) {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    AvatarView(letterSource: meeting.title, fallbackIcon: fallbackIcon, size: 34)
+                    if let liveIndicatorColor {
+                        Circle()
+                            .fill(liveIndicatorColor)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Theme.surfaceCard, lineWidth: 1.5))
+                            .offset(x: 2, y: 2)
+                    }
+                }
+                .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(meeting.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        if showQuickActions {
+                            HoverTimestampSwap(timestamp: timeLabel, hovering: hovering, height: 20) {
+                                HomeRowQuickActions(meeting: meeting, folder: folder)
+                                    .accessibilityHidden(!hovering)
+                            }
+                        } else {
+                            Text(timeLabel)
+                                .font(.system(size: 12).monospacedDigit())
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                    }
+                    .frame(height: 20)
+
+                    middle()
+
+                    meta.padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 13)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: 0)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            MeetingRowContextMenu(meeting: meeting)
+        }
     }
 }
 
 private struct HomeMeetingRow: View {
     @Environment(AppState.self) private var app
     let meeting: Meeting
+    var searchHit: MeetingSearchHit? = nil
+    var searchQuery: String = ""
 
-    private var folder: Folder? { app.folder(for: meeting) }
-    private var phase: MeetingPipelinePhase { app.pipelinePhase(for: meeting) }
-    private var excerpt: String? {
-        LibraryCopy.excerpt(
+    var body: some View {
+        let folder = app.folder(for: meeting)
+        let phase = app.pipelinePhase(for: meeting)
+        let openTasks = meeting.actionItemsJSON.map { json in
+            json.count > 2 ? ActionItem.decodeList(from: json).count { $0.done != true } : 0
+        } ?? 0
+        let excerpt = LibraryCopy.excerpt(
             summary: meeting.summary,
             enhancedNotesMarkdown: meeting.enhancedNotesMarkdown,
             notesMarkdown: meeting.notesMarkdown)
-    }
-    private var duration: String? {
-        MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)
-    }
 
-    var body: some View {
-        Button {
-            app.selectedMeetingID = meeting.id
-        } label: {
-            HStack(alignment: .top, spacing: 14) {
-                AvatarView(
-                    letterSource: meeting.title,
-                    fallbackIcon: meeting.audioMicPath != nil || meeting.audioSystemPath != nil
-                        ? "waveform" : "square.and.pencil",
-                    size: 42)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(meeting.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    if let excerpt {
-                        Text(excerpt)
-                            .font(.system(size: 13))
+        MeetingRowShell(
+            meeting: meeting,
+            fallbackIcon: meeting.hasAudio ? "waveform" : "square.and.pencil",
+            liveIndicatorColor: phase.isLive ? phase.color : nil,
+            showQuickActions: true,
+            onOpen: {
+                if let segID = searchHit?.matchedSegmentID {
+                    app.openMeeting(
+                        meeting.id,
+                        jumpingTo: TranscriptJump(
+                            meetingID: meeting.id,
+                            segmentID: segID,
+                            seconds: searchHit?.matchedStartSeconds,
+                            highlightQuery: searchQuery))
+                } else {
+                    app.selectedMeetingID = meeting.id
+                }
+            },
+            middle: {
+                if let snippet = searchHit?.matchedSnippet,
+                    let start = searchHit?.matchedStartSeconds
+                {
+                    let stamp = LiveStageFormat.elapsed(
+                        start.isFinite && start > 0 ? Int(start.rounded(.down)) : 0)
+                    let speaker = searchHit?.matchedSpeaker ?? ""
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(speaker.isEmpty ? stamp : "\(stamp) · \(speaker)")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Theme.accent.opacity(0.9))
+                        Text("“\(snippet)”")
+                            .font(.system(size: 12.5))
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(2)
                     }
-                    LibraryMetaRow(
-                        status: phase.isLive ? phase.label : nil,
-                        folder: folder?.name,
-                        duration: duration,
-                        date: meeting.createdAt)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let excerpt {
+                    Text(excerpt)
+                        .font(.system(size: 13))
+                        .lineSpacing(2)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            },
+            meta: LibraryMetaRow(
+                status: phase.isLive ? phase.label : nil,
+                statusColor: phase.color,
+                folder: folder?.name,
+                hasAINotes: meeting.hasEnhancedNotes,
+                hasAudio: meeting.hasAudio,
+                openActionItems: openTasks,
+                duration: MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)))
+    }
+}
 
-                Spacer(minLength: 8)
+/// Shared export & formatted-copy menu items reused in context menus and detail overflow.
+struct MeetingExportMenuItems: View {
+    let meeting: Meeting
+    let database: AppDatabase?
+    let folder: Folder?
+    var beforeExport: () -> Void = {}
 
-                Text(meeting.createdAt, format: .dateTime.hour().minute())
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .monospacedDigit()
+    var body: some View {
+        Button("Export as Markdown…") {
+            beforeExport()
+            if let database {
+                MeetingExporter.exportViaSavePanel(meeting: meeting, database: database, folder: folder)
             }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 14)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PressFadeButtonStyle())
-        .card(cornerRadius: Theme.radiusM)
-        .hoverHighlight(cornerRadius: Theme.radiusM)
-        .contextMenu {
-            MeetingRowContextMenu(meeting: meeting)
+        .accessibilityLabel("Export as Markdown")
+        Menu("Export more…") {
+            Button("Subtitles (.srt)…") {
+                if let database {
+                    MeetingExporter.exportSubtitlesViaSavePanel(
+                        meeting: meeting, database: database, format: "srt")
+                }
+            }
+            Button("Subtitles (.vtt)…") {
+                if let database {
+                    MeetingExporter.exportSubtitlesViaSavePanel(
+                        meeting: meeting, database: database, format: "vtt")
+                }
+            }
+            if meeting.hasAudio {
+                Divider()
+                Button("Mixed audio (.m4a)…") {
+                    MeetingExporter.exportAudioViaSavePanel(meeting: meeting)
+                }
+            }
+        }
+        Button("Copy transcript") {
+            if let database {
+                MeetingExporter.copyTranscript(meeting: meeting, database: database)
+            }
+        }
+        Menu("Copy for…") {
+            Button("Slack") {
+                beforeExport()
+                MeetingExporter.copyForSlack(meeting: meeting, folder: folder)
+            }
+            Button("Notion") {
+                beforeExport()
+                if let database {
+                    MeetingExporter.copyForNotion(meeting: meeting, database: database, folder: folder)
+                }
+            }
         }
     }
 }
@@ -524,8 +1071,6 @@ struct MeetingRowContextMenu: View {
     @Environment(AppState.self) private var app
     @Environment(\.requestMeetingDeletion) private var requestDeletion
     let meeting: Meeting
-
-    private var folder: Folder? { app.folder(for: meeting) }
 
     var body: some View {
         Menu("Move to folder") {
@@ -538,17 +1083,7 @@ struct MeetingRowContextMenu: View {
                 }
             }
         }
-        Button("Export as Markdown…") {
-            if let db = app.database {
-                MeetingExporter.exportViaSavePanel(
-                    meeting: meeting, database: db, folder: folder)
-            }
-        }
-        Button("Copy transcript") {
-            if let db = app.database {
-                MeetingExporter.copyTranscript(meeting: meeting, database: db)
-            }
-        }
+        MeetingExportMenuItems(meeting: meeting, database: app.database, folder: app.folder(for: meeting))
         if let requestDeletion {
             Button("Delete", role: .destructive) {
                 requestDeletion(meeting.id)

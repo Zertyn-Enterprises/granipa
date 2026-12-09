@@ -5,7 +5,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    /// Single source for the pane Settings opens on (the old first tab).
+    /// Single source for the pane Settings opens on.
     static let initialSelection = SettingsSection.general
 
     var title: String {
@@ -39,7 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: "Hotkeys and window actions"
         case .permissions: "Access and system permissions"
         case .ai: "Providers and note templates"
-        case .extras: "Clipboard, windows and battery"
+        case .extras: "Clipboard and window snapping"
         case .integrations: "Local API and webhooks"
         }
     }
@@ -47,7 +47,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var subPages: [SettingsSubPage] {
         switch self {
         case .ai: [.providers, .templates]
-        case .extras: [.clipboardAndOCR, .windows, .battery]
+        case .extras: [.clipboardAndOCR, .windows]
         case .integrations: [.api, .webhooks]
         case .general, .dictation, .shortcuts, .permissions: []
         }
@@ -56,7 +56,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 
 enum SettingsSubPage: String, Hashable, Identifiable {
     case providers, templates
-    case clipboardAndOCR, windows, battery
+    case clipboardAndOCR, windows
     case api, webhooks
 
     var id: String { rawValue }
@@ -67,7 +67,6 @@ enum SettingsSubPage: String, Hashable, Identifiable {
         case .templates: "Templates"
         case .clipboardAndOCR: "Clipboard & OCR"
         case .windows: "Windows"
-        case .battery: "Battery"
         case .api: "API"
         case .webhooks: "Webhooks"
         }
@@ -75,12 +74,9 @@ enum SettingsSubPage: String, Hashable, Identifiable {
 }
 
 enum SettingsLayout {
-    /// Readable column for form sections. Permissions fill the remaining width.
+    /// Pinned by SettingsShellTests.
     static let contentMaxWidth: CGFloat = 760
 }
-
-/// Drafts and section selection for the embedded Settings screen. Owned by
-/// MainWindow so leaving Settings unmounts panes but keeps unsaved edits.
 
 struct SettingsSession {
     var section = SettingsSection.initialSelection
@@ -92,9 +88,6 @@ struct SettingsSession {
     var templateDrafts = EditorDrafts<MeetingTemplate>()
 }
 
-/// Unsaved Dictation credential drafts, hoisted above the section switch so
-/// navigating away and back keeps what was typed (main-window lifetime only).
-
 struct DictationKeyDrafts {
     var museKey = ""
     var keySaved: Bool?
@@ -104,7 +97,6 @@ struct DictationKeyDrafts {
     var customKeySaved: Bool?
     private var loadedFromKeychain = false
 
-    /// Seeds drafts from the keychain once per main-window lifetime; remounts keep edits.
     mutating func loadOnce(_ read: (String) -> String?) {
         guard !loadedFromKeychain else { return }
         museKey = read(KeychainStore.museAPIKeyAccount) ?? ""
@@ -114,10 +106,6 @@ struct DictationKeyDrafts {
     }
 }
 
-/// Unsaved editor drafts keyed by item id, hoisted above the pane switches so
-/// section/subpage navigation keeps edits for the lifetime of the main window.
-/// Reads fall back to the persisted item until the user edits.
-
 struct EditorDrafts<Item: Identifiable> {
     private var drafts: [Item.ID: Item] = [:]
 
@@ -125,55 +113,70 @@ struct EditorDrafts<Item: Identifiable> {
         get { drafts[item.id] ?? item }
         set { drafts[item.id] = newValue }
     }
+
+    mutating func remove(id: Item.ID) {
+        drafts.removeValue(forKey: id)
+    }
+}
+
+@MainActor
+@Observable
+final class SettingsSessionStore {
+    var section = SettingsSection.initialSelection
+    var aiPane = SettingsSubPage.providers
+    var extrasPane = SettingsSubPage.clipboardAndOCR
+    var integrationsPane = SettingsSubPage.api
+    var dictationKeyDrafts = DictationKeyDrafts()
+    var webhookDrafts = EditorDrafts<Webhook>()
+    var templateDrafts = EditorDrafts<MeetingTemplate>()
 }
 
 struct SettingsView: View {
-    @Binding var session: SettingsSession
+    @Bindable var session: SettingsSessionStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         page
             .animation(
-                reduceMotion ? nil : .easeOut(duration: Theme.motionNormal),
+                reduceMotion ? nil : .easeOut(duration: Theme.motionFast),
                 value: session.section)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.bg)
+            .background(Theme.canvasBg)
     }
 
-    // switch keeps only the selected pane instantiated
     @ViewBuilder
     private var page: some View {
         switch session.section {
         case .general:
             SettingsPage(
                 title: "General",
-                subtitle: "Meeting language, detection, recording and startup."
+                subtitle: "Language, transcription, call detection, and storage."
             ) {
                 GeneralSettings()
             }
         case .dictation:
             SettingsPage(
                 title: "Dictation",
-                subtitle: "Hold-to-talk dictation: shortcut, language, engine and instant rewrite."
+                subtitle: "Hold-to-talk shortcut, recognition engine, and cleanup."
             ) {
                 DictationSettings(drafts: $session.dictationKeyDrafts)
             }
         case .shortcuts:
             SettingsPage(
                 title: "Shortcuts",
-                subtitle: "Rebind the macro key and every productivity or window shortcut."
+                subtitle: "Macro key and global bindings for tools and windows."
             ) {
                 ShortcutsSettings()
             }
         case .permissions:
             PermissionsSettings()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(Theme.bg)
+                .background(Theme.canvasBg)
                 .transition(.opacity)
         case .ai:
             SettingsPage(
                 title: "AI",
-                subtitle: "Notes providers, speaker identification and note templates."
+                subtitle: "CLI notes providers, speaker labels, and templates."
             ) {
                 SettingsSubNav(pages: SettingsSection.ai.subPages, selection: $session.aiPane)
                 if session.aiPane == .templates {
@@ -185,13 +188,13 @@ struct SettingsView: View {
         case .extras:
             SettingsPage(
                 title: "Extras",
-                subtitle: "Clipboard history, text capture, window snapping and battery."
+                subtitle: "Clipboard history, OCR, and window snapping."
             ) {
-                SettingsSubNav(pages: SettingsSection.extras.subPages, selection: $session.extrasPane)
+                SettingsSubNav(
+                    pages: SettingsSection.extras.subPages,
+                    selection: $session.extrasPane)
                 if session.extrasPane == .windows {
                     WindowSettings()
-                } else if session.extrasPane == .battery {
-                    BatterySettings()
                 } else {
                     ProductivitySettings()
                 }
@@ -222,41 +225,37 @@ struct SettingsSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 34)
+            Color.clear.frame(height: 32)
 
             Button(action: onBack) {
-                Label("Back to app", systemImage: "chevron.left")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.vertical, 7)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Back")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .hoverHighlight(cornerRadius: 10)
+            .hoverHighlight(cornerRadius: Theme.radiusS)
             .help("Back to app")
             .accessibilityLabel("Back to app")
-            .padding(.bottom, 8)
+            .padding(.bottom, 10)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Settings")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text("Customize how Grañipa works for you.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            Text("Settings")
+                .font(.system(size: 14.5, weight: .semibold))
+                .tracking(-0.2)
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 9)
+                .padding(.bottom, 10)
+                .accessibilityAddTraits(.isHeader)
 
             ForEach(SettingsSection.allCases) { section in
                 SettingsNavItem(
                     title: section.title,
-                    caption: section.caption,
                     icon: section.icon,
                     isActive: selection == section
                 ) {
@@ -269,26 +268,26 @@ struct SettingsSidebar: View {
 
             if isRecording {
                 HStack(spacing: 7) {
-                    Circle().fill(Theme.statusListening).frame(width: 7, height: 7)
+                    Circle().fill(Theme.statusListening).frame(width: 6, height: 6)
                     Text("Recording")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                     Spacer()
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.bottom, 6)
             }
 
             Text(versionLabel)
-                .font(.system(size: 10.5))
+                .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
-                .padding(.leading, 8)
+                .padding(.leading, 9)
                 .padding(.bottom, 6)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 11)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.bgSidebar)
+        .background(Theme.sidebarBg)
     }
 
     private var versionLabel: String {
@@ -300,49 +299,35 @@ struct SettingsSidebar: View {
 
 private struct SettingsNavItem: View {
     let title: String
-    let caption: String
     let icon: String
     let isActive: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(Theme.fontCaption.weight(.semibold))
-                    .foregroundStyle(isActive ? Theme.accent : Theme.textSecondary)
-                    .frame(width: 16)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                        .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
-                        .lineLimit(1)
-                    Text(caption)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                }
+                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
+                    .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
+                    .frame(width: 20, height: 18)
+                Text(title)
+                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
+                    .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .padding(.horizontal, 9)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressFadeButtonStyle())
         .background {
             if isActive {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.accent.opacity(0.10))
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
             }
         }
-        .overlay(alignment: .leading) {
-            if isActive {
-                Capsule()
-                    .fill(Theme.accent)
-                    .frame(width: 3, height: 16)
-            }
-        }
-        .hoverHighlight(cornerRadius: 10)
+        .hoverHighlight(cornerRadius: Theme.radiusS)
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
     }
 }
@@ -359,13 +344,14 @@ struct SettingsPage<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(Theme.pageTitleFont)
+                    .tracking(-0.4)
                     .foregroundStyle(Theme.textPrimary)
                 Text(subtitle)
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -374,10 +360,12 @@ struct SettingsPage<Content: View>: View {
             content
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
+        .padding(.horizontal, 28)
+        .padding(.top, 26)
+        .padding(.bottom, 12)
         .frame(maxWidth: SettingsLayout.contentMaxWidth, alignment: .leading)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.bg)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Theme.canvasBg)
         .transition(.opacity)
     }
 }
@@ -387,12 +375,215 @@ private struct SettingsSubNav: View {
     @Binding var selection: SettingsSubPage
 
     var body: some View {
-        Picker("Section", selection: $selection) {
-            ForEach(pages) { page in
-                Text(page.title).tag(page)
+        UnderlinedTabStrip(
+            items: pages.map { UnderlinedTabItem(id: $0, title: $0.title) },
+            selection: selection,
+            underlineColor: Theme.accent,
+            underlineID: "settings-sub",
+            onSelect: { selection = $0 })
+    }
+}
+
+// MARK: - Shared responsive Settings primitives
+
+struct SettingsScrollBody<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                content()
+            }
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollIndicators(.automatic)
+    }
+}
+
+struct SettingsGroup<HeaderAccessory: View, Content: View>: View {
+    let title: String
+    var footer: String? = nil
+    @ViewBuilder var accessory: () -> HeaderAccessory
+    @ViewBuilder var content: () -> Content
+
+    init(
+        _ title: String,
+        footer: String? = nil,
+        @ViewBuilder accessory: @escaping () -> HeaderAccessory,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.footer = footer
+        self.accessory = accessory
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 8)
+                accessory()
+            }
+            .padding(.horizontal, 2)
+
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(cornerRadius: Theme.radiusM)
+
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.system(size: 11.5))
+                    .lineSpacing(2)
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
+    }
+}
+
+extension SettingsGroup where HeaderAccessory == EmptyView {
+    init(
+        _ title: String,
+        footer: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(title, footer: footer, accessory: { EmptyView() }, content: content)
+    }
+}
+
+struct SettingsDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.borderSubtle)
+            .frame(height: 1)
+            .padding(.horizontal, 16)
+    }
+}
+
+/// Responsive row: places `trailing` beside labels when room allows, and wraps
+/// neatly underneath on narrow windows so controls never clip.
+struct SettingsRow<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var disabled = false
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 16) {
+                labelStack
+                    .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+                trailing()
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                labelStack
+                trailing()
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(disabled ? 0.5 : 1)
+    }
+
+    private var labelStack: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .lineSpacing(2)
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+struct SettingsToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+    var disabled = false
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .lineSpacing(2)
+                        .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(disabled)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .opacity(disabled ? 0.5 : 1)
+    }
+}
+
+struct SettingsMenuLabel: View {
+    let title: String
+    var body: some View { DropdownMenuChip(title: title) }
+}
+
+struct SettingsNotice: View {
+    enum Tone { case neutral, warning, success }
+    var tone: Tone = .warning
+    var icon: String = "exclamationmark.triangle"
+    let text: String
+
+    var body: some View {
+        InlineNoticeBanner(
+            tone: {
+                switch tone {
+                case .neutral: .neutral
+                case .warning: .warning
+                case .success: .success
+                }
+            }(),
+            icon: icon,
+            text: text)
+    }
+}
+
+struct SettingsInputContainer<Content: View>: View {
+    var focused = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(minHeight: Theme.controlHeight)
+            .background(
+                Theme.surfaceInput,
+                in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .stroke(focused ? Theme.borderFocus : Theme.border, lineWidth: 1))
     }
 }

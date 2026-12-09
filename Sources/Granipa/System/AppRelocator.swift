@@ -38,12 +38,27 @@ enum AppRelocator {
         }
 
         do {
-            let destination = URL(fileURLWithPath: "/Applications/")
-                .appendingPathComponent(bundleURL.lastPathComponent)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+            let appsDir = URL(fileURLWithPath: "/Applications", isDirectory: true)
+            let destination = appsDir.appendingPathComponent(bundleURL.lastPathComponent)
+            // Copy to a sibling staging path first so a failed copy (disk full,
+            // permission error) never deletes the user's previous /Applications copy.
+            let staging = appsDir.appendingPathComponent(
+                ".\(bundleURL.lastPathComponent).staging-\(UUID().uuidString)")
+            defer {
+                if FileManager.default.fileExists(atPath: staging.path) {
+                    try? FileManager.default.removeItem(at: staging)
+                }
             }
-            try FileManager.default.copyItem(at: bundleURL, to: destination)
+            try FileManager.default.copyItem(at: bundleURL, to: staging)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(
+                    destination,
+                    withItemAt: staging,
+                    backupItemName: nil,
+                    options: [.usingNewMetadataOnly])
+            } else {
+                try FileManager.default.moveItem(at: staging, to: destination)
+            }
             // The translocated mount hides the original path, so only clean up
             // the Downloads copy when we can actually see it.
             if !translocated {
@@ -61,11 +76,11 @@ enum AppRelocator {
 
     @MainActor
     private static func relaunch(at url: URL) {
-        // A detached shell outlives this process; relaunching directly would
-        // race our own termination.
+        // A detached shell outlives this process; pass the path as positional
+        // parameter $1 so special characters in bundle names are never interpreted.
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep 0.5; /usr/bin/open \"\(url.path)\""]
+        process.arguments = ["-c", "sleep 0.5; exec /usr/bin/open \"$1\"", "_", url.path]
         try? process.run()
         NSApp.terminate(nil)
     }

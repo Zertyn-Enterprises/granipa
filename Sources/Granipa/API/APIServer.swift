@@ -52,14 +52,24 @@ actor APIServer {
         listener = nil
     }
 
+    private static let connectionQueue = DispatchQueue(
+        label: "com.zertyn.granipa.api.conn", qos: .utility, attributes: .concurrent)
+
     private static func handle(
         connection: NWConnection,
         token: String,
         database: AppDatabase,
         enhanceTrigger: @escaping @Sendable (String) -> Void
     ) {
-        connection.start(queue: DispatchQueue(label: "com.zertyn.granipa.api.conn"))
-        receive(connection: connection, buffer: Data()) { request in
+        connection.start(queue: connectionQueue)
+        let timer = DispatchSource.makeTimerSource(queue: connectionQueue)
+        timer.schedule(deadline: .now() + .seconds(15))
+        timer.setEventHandler { [weak connection] in
+            connection?.cancel()
+        }
+        timer.resume()
+        receive(connection: connection, buffer: Data(), cachedHeader: nil) { request in
+            timer.cancel()
             let response: HTTPResponse
             if let request {
                 response = APIRouter.route(
@@ -78,6 +88,7 @@ actor APIServer {
     private static func receive(
         connection: NWConnection,
         buffer: Data,
+        cachedHeader: (bodyOffset: Int, contentLength: Int)?,
         completion: @escaping @Sendable (HTTPRequest?) -> Void
     ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) {
@@ -90,11 +101,18 @@ actor APIServer {
                 completion(nil)
                 return
             }
-            if let headerEnd = HTTPRequest.headerEndRange(in: buffer) {
-                let expectedBody = HTTPRequest.contentLength(
-                    fromHeaderData: buffer[buffer.startIndex..<headerEnd.lowerBound])
-                let received = buffer.distance(from: headerEnd.upperBound, to: buffer.endIndex)
-                if received >= expectedBody {
+            var header = cachedHeader
+            if header == nil, let headerEnd = HTTPRequest.headerEndRange(in: buffer) {
+                let expectedBody = max(
+                    0,
+                    HTTPRequest.contentLength(
+                        fromHeaderData: buffer[buffer.startIndex..<headerEnd.lowerBound]))
+                let bodyOffset = buffer.distance(from: buffer.startIndex, to: headerEnd.upperBound)
+                header = (bodyOffset, expectedBody)
+            }
+            if let header {
+                let received = buffer.count - header.bodyOffset
+                if received >= header.contentLength {
                     completion(HTTPRequest.parse(buffer))
                     return
                 }
@@ -103,7 +121,9 @@ actor APIServer {
                 completion(HTTPRequest.parse(buffer))
                 return
             }
-            receive(connection: connection, buffer: buffer, completion: completion)
+            receive(
+                connection: connection, buffer: buffer, cachedHeader: header,
+                completion: completion)
         }
     }
 }

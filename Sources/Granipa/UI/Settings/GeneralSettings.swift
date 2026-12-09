@@ -15,6 +15,10 @@ struct GeneralSettings: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var supportedLocales: [Locale] = []
     @State private var notificationsDenied = false
+    @State private var storageSummary: AudioStorageSummary?
+    @State private var pendingPurgeDays: Int?
+    @State private var showPurgeConfirm = false
+    @State private var isPurgingAudio = false
 
     private var probeSelection: [String] {
         probeLocalesRaw.split(separator: ",")
@@ -23,8 +27,251 @@ struct GeneralSettings: View {
     }
 
     var body: some View {
-        Form {
-            Toggle("Launch at login", isOn: $launchAtLogin)
+        SettingsScrollBody {
+            SettingsGroup(
+                "Language",
+                footer: defaultLocale == "auto"
+                    ? "Grañipa probes both microphone and computer audio to pick the right language. Each model downloads once on device."
+                    : nil
+            ) {
+                SettingsRow(
+                    title: "Meeting language",
+                    subtitle: "Used when starting a new recording."
+                ) {
+                    Menu {
+                        Button("Auto-detect") { defaultLocale = "auto" }
+                        if !supportedLocales.isEmpty {
+                            Divider()
+                            ForEach(supportedLocales, id: \.identifier) { locale in
+                                let id = locale.identifier(.bcp47)
+                                Button(LanguageDetection.displayName(id)) {
+                                    defaultLocale = id
+                                }
+                            }
+                        }
+                    } label: {
+                        SettingsMenuLabel(
+                            title: defaultLocale == "auto"
+                                ? "Auto-detect" : LanguageDetection.displayName(defaultLocale))
+                    }
+                    .neutralBorderlessMenu()
+                }
+
+                if defaultLocale == "auto" {
+                    let selectedProbes = probeSelection
+                    let atLimit = selectedProbes.count >= LanguageDetection.maxProbeLocales
+                    SettingsDivider()
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Languages to detect")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Text("\(selectedProbes.count) of \(LanguageDetection.maxProbeLocales)")
+                                .font(.system(size: 11.5).monospacedDigit())
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        if supportedLocales.isEmpty {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text("Loading available languages…")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            .padding(.vertical, 4)
+                        } else {
+                            LazyVGrid(
+                                columns: [GridItem(.adaptive(minimum: 116), spacing: 6)],
+                                alignment: .leading,
+                                spacing: 6
+                            ) {
+                                ForEach(supportedLocales, id: \.identifier) { locale in
+                                    let id = locale.identifier(.bcp47)
+                                    let included = LanguageDetection.probeIncludesLanguage(
+                                        selectedProbes, of: id)
+                                    let canDisable = selectedProbes.count > 1
+                                    let disabled = (!included && atLimit) || (included && !canDisable)
+                                    Button {
+                                        let next = LanguageDetection.toggleProbeLanguage(
+                                            selectedProbes, localeID: id, enabled: !included)
+                                        if !next.isEmpty {
+                                            probeLocalesRaw = next.joined(separator: ",")
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if included {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .foregroundStyle(Theme.accent)
+                                            }
+                                            Text(LanguageDetection.displayName(id))
+                                                .font(.system(size: 12, weight: included ? .medium : .regular))
+                                                .foregroundStyle(
+                                                    included ? Theme.textPrimary : Theme.textSecondary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            included
+                                                ? Color.white.opacity(0.09)
+                                                : Theme.surfaceInput,
+                                            in: RoundedRectangle(
+                                                cornerRadius: 7, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .stroke(
+                                                    included ? Theme.borderHover : Theme.borderSubtle,
+                                                    lineWidth: 1))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(disabled)
+                                    .opacity(!included && atLimit ? 0.38 : 1)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+            }
+
+            SettingsGroup("Transcription") {
+                SettingsToggleRow(
+                    title: "Live transcription",
+                    subtitle: "Streams speech during recording. Off by default to keep CPU low; meetings transcribe right after you stop.",
+                    isOn: $liveMeetingASR)
+                .onChange(of: liveMeetingASR) { syncLiveCaptionsOverlay() }
+
+                SettingsDivider()
+
+                SettingsToggleRow(
+                    title: "Live captions overlay",
+                    subtitle: liveMeetingASR
+                        ? "Floating captions while recording. Stays on this Mac."
+                        : "Requires live transcription.",
+                    isOn: $meetingCaptions,
+                    disabled: !liveMeetingASR)
+                .onChange(of: meetingCaptions) { syncLiveCaptionsOverlay() }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "Remote audio engine",
+                    subtitle: computerAudioHelp,
+                    disabled: !liveMeetingASR
+                ) {
+                    Menu {
+                        Button("On-device (Apple)") { meetingSystemEngine = "local" }
+                        Button("Muse (remote audio only)") { meetingSystemEngine = "muse" }
+                    } label: {
+                        SettingsMenuLabel(
+                            title: meetingSystemEngine == "muse"
+                                ? "Muse (cloud)" : "On-device (Apple)")
+                    }
+                    .neutralBorderlessMenu()
+                    .disabled(!liveMeetingASR)
+                }
+
+                if meetingSystemEngine == "muse", !KeychainStore.hasMuseKey() {
+                    SettingsNotice(
+                        text: "No Muse API key saved. Remote audio stays on this Mac until you add one in Settings → Dictation."
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+            }
+
+            SettingsGroup("Meeting detection") {
+                SettingsToggleRow(
+                    title: "Detect calls automatically",
+                    subtitle: "Watches for meeting apps using your microphone.",
+                    isOn: $meetingDetection)
+                .onChange(of: meetingDetection) {
+                    meetingDetection ? app.detector.start() : app.detector.stop()
+                }
+
+                if meetingDetection, notificationsDenied {
+                    SettingsNotice(
+                        icon: "bell.slash",
+                        text: "Notifications are off, so detection only shows an in-app banner. Enable them in System Settings → Notifications → Grañipa."
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "When call ends",
+                    subtitle: meetingDetection
+                        ? "Action once the meeting app releases the microphone."
+                        : "Requires automatic call detection.",
+                    disabled: !meetingDetection
+                ) {
+                    Menu {
+                        Button("Do nothing") { autoStopMode = "off" }
+                        Button("Ask to stop") { autoStopMode = "ask" }
+                        Button("Stop automatically") { autoStopMode = "auto" }
+                    } label: {
+                        SettingsMenuLabel(title: autoStopLabel)
+                    }
+                    .neutralBorderlessMenu()
+                    .disabled(!meetingDetection)
+                }
+            }
+
+            SettingsGroup("Storage & startup") {
+                SettingsRow(
+                    title: "Keep audio files",
+                    subtitle: "Transcripts and notes stay forever. Only deletes m4a recordings (~30 MB/hr)."
+                ) {
+                    Menu {
+                        Button("Forever") { audioRetentionDays = 0 }
+                        Button("7 days") { audioRetentionDays = 7 }
+                        Button("30 days") { audioRetentionDays = 30 }
+                        Button("90 days") { audioRetentionDays = 90 }
+                    } label: {
+                        SettingsMenuLabel(title: retentionLabel)
+                    }
+                    .neutralBorderlessMenu()
+                }
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title: "Saved audio on disk",
+                    subtitle: storageSummary?.descriptionText ?? "Calculating…"
+                ) {
+                    Menu {
+                        Button("Older than 30 days") {
+                            pendingPurgeDays = 30
+                            showPurgeConfirm = true
+                        }
+                        Button("Older than 90 days") {
+                            pendingPurgeDays = 90
+                            showPurgeConfirm = true
+                        }
+                        Divider()
+                        Button("All saved audio", role: .destructive) {
+                            pendingPurgeDays = nil
+                            showPurgeConfirm = true
+                        }
+                    } label: {
+                        SettingsMenuLabel(title: isPurgingAudio ? "Cleaning…" : "Free space")
+                    }
+                    .neutralBorderlessMenu()
+                    .disabled(isPurgingAudio || (storageSummary?.fileCount ?? 0) == 0)
+                }
+
+                SettingsDivider()
+
+                SettingsToggleRow(
+                    title: "Launch at login",
+                    subtitle: "Start Grañipa automatically when you sign in to macOS.",
+                    isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) {
                     do {
                         if launchAtLogin {
@@ -36,118 +283,89 @@ struct GeneralSettings: View {
                         launchAtLogin = SMAppService.mainApp.status == .enabled
                     }
                 }
-            Picker("Meeting language", selection: $defaultLocale) {
-                Text("Automatic detection").tag("auto")
-                ForEach(supportedLocales, id: \.identifier) { locale in
-                    let id = locale.identifier(.bcp47)
-                    Text(LanguageDetection.displayName(id)).tag(id)
-                }
             }
-            if defaultLocale == "auto" {
-                Section("Languages to detect (up to \(LanguageDetection.maxProbeLocales))") {
-                    if supportedLocales.isEmpty {
-                        Text("Loading available languages…")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(supportedLocales, id: \.identifier) { locale in
-                        let id = locale.identifier(.bcp47)
-                        Toggle(LanguageDetection.displayName(id), isOn: probeBinding(id))
-                            .disabled(
-                                !LanguageDetection.probeIncludesLanguage(probeSelection, of: id)
-                                    && probeSelection.count >= LanguageDetection.maxProbeLocales)
-                    }
-                    Text("Each recording probes these languages for the first seconds and keeps the best match. Each language downloads its on-device model once.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Toggle("Live transcription during meetings", isOn: $liveMeetingASR)
-                .onChange(of: liveMeetingASR) { syncLiveCaptionsOverlay() }
-            Text("Streams speech while you record. Uses significant CPU and applies from the next recording. Off by default — meetings still transcribe after you stop.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Toggle("Live captions during meetings", isOn: $meetingCaptions)
-                .disabled(!liveMeetingASR)
-                .onChange(of: meetingCaptions) { syncLiveCaptionsOverlay() }
-            Text(
-                liveMeetingASR
-                    ? "Floating overlay of what's being said. Stays on this Mac."
-                    : "Needs live transcription. The overlay has nothing to show until then."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Picker("Them (computer audio)", selection: $meetingSystemEngine) {
-                Text("On-device (Apple)").tag("local")
-                Text("Muse (computer audio only)").tag("muse")
-            }
-            .disabled(!liveMeetingASR)
-            Text(computerAudioHelp)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            if meetingSystemEngine == "muse", !KeychainStore.hasMuseKey() {
-                Label(
-                    "No Muse API key saved, so meetings transcribe computer audio on this Mac. Add the key in Settings → Dictation → Muse.",
-                    systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            Toggle("Detect meetings automatically", isOn: $meetingDetection)
-                .onChange(of: meetingDetection) {
-                    meetingDetection ? app.detector.start() : app.detector.stop()
-                }
-            if meetingDetection, notificationsDenied {
-                Label(
-                    "Notifications are off, so detection only shows a banner inside Grañipa. Enable them in System Settings → Notifications → Grañipa.",
-                    systemImage: "bell.slash")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            Picker("When the meeting app hangs up", selection: $autoStopMode) {
-                Text("Do nothing").tag("off")
-                Text("Ask to stop recording").tag("ask")
-                Text("Stop recording automatically").tag("auto")
-            }
-            .disabled(!meetingDetection)
-            if !meetingDetection {
-                Text("Needs meeting detection: without it Grañipa cannot tell when the meeting app hangs up.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Picker("Keep meeting audio files", selection: $audioRetentionDays) {
-                Text("Forever").tag(0)
-                Text("7 days").tag(7)
-                Text("30 days").tag(30)
-                Text("90 days").tag(90)
-            }
-            Text("Transcripts and notes are always kept; this only removes the m4a recordings (~30 MB per hour).")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
         .task {
             notificationsDenied = await NotificationManager.authorizationDenied()
+            async let storageTask = inspectAudioStorage()
             let locales = await SpeechTranscriber.supportedLocales
             supportedLocales = dedupeByLanguage(locales).sorted {
                 LanguageDetection.displayName($0.identifier(.bcp47))
                     < LanguageDetection.displayName($1.identifier(.bcp47))
             }
+            storageSummary = await storageTask
         }
+        .confirmationDialog(
+            purgeDialogTitle,
+            isPresented: $showPurgeConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Delete audio files", role: .destructive) {
+                let days = pendingPurgeDays
+                isPurgingAudio = true
+                Task {
+                    let result = await app.purgeSavedAudio(olderThanDays: days)
+                    storageSummary = await inspectAudioStorage()
+                    isPurgingAudio = false
+                    if result.count == 0 {
+                        ToastController.shared.show("No matching audio files to remove")
+                    } else {
+                        let freed = AudioStorage.formatBytes(result.freedBytes)
+                        let label = result.count == 1 ? "1 recording" : "\(result.count) recordings"
+                        ToastController.shared.show("Freed \(freed) from \(label)")
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Transcripts, AI notes, and action items stay untouched. Only .m4a audio files are deleted.")
+        }
+    }
+
+    private var autoStopLabel: String {
+        switch autoStopMode {
+        case "off": "Do nothing"
+        case "auto": "Stop automatically"
+        default: "Ask to stop"
+        }
+    }
+
+    private var retentionLabel: String {
+        switch audioRetentionDays {
+        case 7: "7 days"
+        case 30: "30 days"
+        case 90: "90 days"
+        default: "Forever"
+        }
+    }
+
+    private var purgeDialogTitle: String {
+        if let days = pendingPurgeDays {
+            return "Delete audio older than \(days) days?"
+        }
+        return "Delete all saved audio?"
+    }
+
+    private func inspectAudioStorage() async -> AudioStorageSummary {
+        await Task.detached(priority: .utility) {
+            guard let root = try? AppPaths.audioRootURL() else { return .empty }
+            return AudioStorage.inspect(rootDirectory: root)
+        }.value
     }
 
     private var computerAudioHelp: String {
         if !liveMeetingASR {
-            return "Computer-audio engine applies only while live transcription is on. After Stop, both channels transcribe on this Mac."
+            return "Applies only during live transcription. After Stop, both channels run on device."
         }
         return meetingSystemEngine == "muse"
-            ? "Only the other participants' audio is sent to Meta. Your microphone stays on this Mac. Needs a Muse API key in Settings → Dictation."
-            : "Both channels transcribe on this Mac."
+            ? "Sends remote participants' audio to Meta. Your mic always stays on this Mac."
+            : "Both channels transcribe locally on this Mac."
     }
 
     private func syncLiveCaptionsOverlay() {
         CaptionsOverlayController.shared.setVisible(app.recorder.isRecording)
     }
 
-    // One entry per language; regional variants are an implementation detail.
     private func dedupeByLanguage(_ locales: [Locale]) -> [Locale] {
         let preferredRegion: [String: String] = [
             "en": "US", "es": "ES", "zh": "CN", "yue": "CN", "pt": "BR",
@@ -170,17 +388,5 @@ struct GeneralSettings: View {
             }
             return variants.sorted { $0.identifier < $1.identifier }[0]
         }
-    }
-
-    private func probeBinding(_ id: String) -> Binding<Bool> {
-        Binding(
-            get: { LanguageDetection.probeIncludesLanguage(probeSelection, of: id) },
-            set: { enabled in
-                let selection = LanguageDetection.toggleProbeLanguage(
-                    probeSelection, localeID: id, enabled: enabled)
-                if !selection.isEmpty {
-                    probeLocalesRaw = selection.joined(separator: ",")
-                }
-            })
     }
 }

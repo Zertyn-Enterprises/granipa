@@ -9,6 +9,7 @@ import os
 @Observable
 final class DictationController {
     static let shared = DictationController()
+    private static let log = Logger(subsystem: "com.zertyn.granipa", category: "dictation")
 
     private(set) var phase: DictationPhase = .idle
     private(set) var preview = ""
@@ -18,24 +19,26 @@ final class DictationController {
     private(set) var isToggle = false
     private(set) var isRewriting = false
     private(set) var lastFailureRetryable = false
+    /// Whether the most recent `.done` dictation actually auto-pasted (vs copied).
+    private(set) var lastCommitWasPasted = true
     var meetingIsRecording = false
-    var onCommitted: (@MainActor (String, TimeInterval, String?) -> Void)?
+    @ObservationIgnored var onCommitted: (@MainActor (String, TimeInterval, String?) -> Void)?
 
-    private var pressStartedAt: Date?
-    private var stoppedAt: Date?
-    private var pasteTarget: pid_t?
-    private var pressEventTimestamp: TimeInterval?
-    private var sourceApp: String?
-    private var sessionGeneration = 0
-    private var captureGeneration = 0
-    private var reachedListening = false
-    private var chunkContinuation: AsyncStream<AudioChunk>.Continuation?
-    private var transcribeTask: Task<Void, Never>?
-    private var hideTask: Task<Void, Never>?
-    private var stallTask: Task<Void, Never>?
-    private var mic: MicRecorder?
-    private let appleEngine = AppleDictationEngine()
-    private let museEngine = MuseDictationEngine()
+    @ObservationIgnored private var pressStartedAt: Date?
+    @ObservationIgnored private var stoppedAt: Date?
+    @ObservationIgnored private var pasteTarget: pid_t?
+    @ObservationIgnored private var pressEventTimestamp: TimeInterval?
+    @ObservationIgnored private var sourceApp: String?
+    @ObservationIgnored private var sessionGeneration = 0
+    @ObservationIgnored private var captureGeneration = 0
+    @ObservationIgnored private var reachedListening = false
+    @ObservationIgnored private var chunkContinuation: AsyncStream<AudioChunk>.Continuation?
+    @ObservationIgnored private var transcribeTask: Task<Void, Never>?
+    @ObservationIgnored private var hideTask: Task<Void, Never>?
+    @ObservationIgnored private var stallTask: Task<Void, Never>?
+    @ObservationIgnored private var mic: MicRecorder?
+    @ObservationIgnored private let appleEngine = AppleDictationEngine()
+    @ObservationIgnored private let museEngine = MuseDictationEngine()
     @ObservationIgnored private let waveformGate = LevelGate(minInterval: 0.08)
     /// Last mic buffer arrival. A device change (AirPods in/out) stops the
     /// engine without an error, so silence from the tap is the only signal.
@@ -69,10 +72,13 @@ final class DictationController {
     }
 
     func handlePress(at timestamp: TimeInterval) {
+        Self.log.info("press t=\(timestamp, privacy: .public) phase=\(String(describing: self.phase), privacy: .public) toggle=\(self.isToggle)")
         switch phase {
         case .preparing:
+            Self.log.info("stop: press while preparing")
             Task { await stop() }
         case .listening where isToggle:
+            Self.log.info("stop: second press of a toggle")
             Task { await stop() }
         case .idle, .done, .failed:
             pressEventTimestamp = timestamp
@@ -85,7 +91,11 @@ final class DictationController {
     func handleRelease(at timestamp: TimeInterval) {
         guard phase == .listening || phase == .preparing, !isToggle else { return }
         guard let pressed = pressEventTimestamp else { return }
-        switch DictationTrigger.actionOnRelease(press: pressed, release: timestamp) {
+        let heardSpeech = !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let action = DictationTrigger.actionOnRelease(
+            press: pressed, release: timestamp, heardSpeech: heardSpeech)
+        Self.log.info("release held=\(timestamp - pressed, privacy: .public)s phase=\(String(describing: self.phase), privacy: .public) -> \(String(describing: action), privacy: .public)")
+        switch action {
         case .keepAsToggle:
             isToggle = true
         case .stop:
@@ -103,7 +113,9 @@ final class DictationController {
     }
 
     func toggleFromMenu() {
-        if phase.isActive {
+        if phase == .processing {
+            cancel()
+        } else if phase.isActive {
             Task { await stop() }
         } else {
             start(latched: true)
@@ -228,7 +240,10 @@ final class DictationController {
         case .local:
             try await SpeechModels.ensureInstalled(locale: Self.preferredLocale())
         case .muse:
-            guard KeychainStore.hasMuseKey() else {
+            let hasKey = await Task.detached(priority: .userInitiated) {
+                KeychainStore.hasMuseKey()
+            }.value
+            guard hasKey else {
                 throw DictationError.museFailed(
                     "Add a Meta API key in Settings → Dictation to use Muse.")
             }
@@ -264,9 +279,11 @@ final class DictationController {
                 return stream
             }
         #endif
+        // Cap buffered PCM (~60 s of 48 kHz mono @ 4096 frames ≈ 700 chunks,
+        // ~12 MB) so a slow first-run speech-model download cannot exhaust RAM.
         let (stream, continuation) = AsyncStream.makeStream(
             of: AudioChunk.self,
-            bufferingPolicy: .unbounded)
+            bufferingPolicy: .bufferingNewest(768))
         chunkContinuation = continuation
         do {
             let recorder = MicRecorder()
@@ -288,6 +305,7 @@ final class DictationController {
             return stream
         } catch {
             continuation.finish()
+            chunkContinuation = nil
             if meetingIsRecording { throw DictationError.micBusy }
             throw error
         }
@@ -343,7 +361,10 @@ final class DictationController {
                     }
                 })
         case .muse:
-            guard let apiKey = KeychainStore.get(account: KeychainStore.museAPIKeyAccount) else {
+            let apiKey = await Task.detached(priority: .userInitiated) {
+                KeychainStore.get(account: KeychainStore.museAPIKeyAccount)
+            }.value
+            guard let apiKey else {
                 throw DictationError.museFailed(
                     "Add a Meta API key in Settings → Dictation to use Muse.")
             }
@@ -421,13 +442,17 @@ final class DictationController {
         guard generation == sessionGeneration else { return }
         unregisterEscape()
         if shouldPaste {
-            paste(rewritten, into: target)
+            lastCommitWasPasted = paste(rewritten, into: target)
+        } else {
+            lastCommitWasPasted = false
         }
         preview = rewritten
         phase = .done
         onCommitted?(rewritten, duration, sourceApp)
         isRewriting = false
-        DictationOverlayController.shared.setClickThrough(true)
+        if presentsChrome {
+            DictationOverlayController.shared.setClickThrough(true)
+        }
         scheduleHide()
     }
 
@@ -450,11 +475,12 @@ final class DictationController {
 
     /// Auto-pastes only into the app that was frontmost when dictation stopped;
     /// the rewrite can take seconds, and the user may have switched apps meanwhile.
-    private func paste(_ text: String, into target: pid_t?) {
+    /// Returns true when the text was auto-pasted, false when only copied.
+    private func paste(_ text: String, into target: pid_t?) -> Bool {
         let autoPaste = UserDefaults.standard.object(forKey: "dictationAutoPaste") as? Bool ?? true
         let sameApp = NSWorkspace.shared.frontmostApplication?.processIdentifier == target
         if autoPaste, sameApp, PasteService.pastePreservingClipboard(text) {
-            return
+            return true
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -467,9 +493,11 @@ final class DictationController {
             ToastController.shared.show(
                 "Copied — grant Accessibility to auto-paste", style: .warning)
         }
+        return false
     }
 
     private func fail(_ error: Error) {
+        Self.log.error("fail: \(error.localizedDescription, privacy: .public) listened=\(self.reachedListening)")
         finishMic()
         if case .micBusy? = error as? DictationError {
             // The meeting owns the mic until it ends; an overlay offering
@@ -484,13 +512,17 @@ final class DictationController {
             error is MicrophoneChanged || ((error as? DictationError)?.isRetryable ?? false)
         lastFailureRetryable = retryable
         phase = .failed(error.localizedDescription)
-        restoreCaptionsIfRecording()
-        // Esc stays registered until the overlay hides, so a failure always has a way out.
-        DictationOverlayController.shared.setClickThrough(!retryable)
+        if presentsChrome {
+            restoreCaptionsIfRecording()
+            // Esc stays registered until the overlay hides, so a failure always has a way out.
+            DictationOverlayController.shared.setClickThrough(!retryable)
+        }
         scheduleHide()
     }
 
     private func finishMic() {
+        stallTask?.cancel()
+        stallTask = nil
         chunkContinuation?.finish()
         chunkContinuation = nil
         mic?.stop()
@@ -503,6 +535,8 @@ final class DictationController {
     }
 
     private func resetToIdle() {
+        hideTask?.cancel()
+        hideTask = nil
         finishMic()
         unregisterEscape()
         preview = ""
@@ -512,8 +546,10 @@ final class DictationController {
         isRewriting = false
         lastFailureRetryable = false
         reachedListening = false
-        DictationOverlayController.shared.setVisible(false)
-        restoreCaptionsIfRecording()
+        if presentsChrome {
+            DictationOverlayController.shared.setVisible(false)
+            restoreCaptionsIfRecording()
+        }
     }
 
     private func publishPreview(_ text: String, generation: Int) {
@@ -581,7 +617,9 @@ final class DictationController {
         if meeting != "auto" { return Locale(identifier: meeting) }
         let probes = LanguageDetection.parseProbeLocales(defaults.string(forKey: "probeLocales"))
         let current = Locale.current.language.languageCode?.identifier ?? ""
-        if let match = probes.first(where: { $0.hasPrefix(current) }) {
+        if !current.isEmpty,
+            let match = probes.first(where: { LanguageDetection.languageCode(of: $0) == current })
+        {
             return Locale(identifier: match)
         }
         return Locale(identifier: probes.first ?? "en-US")

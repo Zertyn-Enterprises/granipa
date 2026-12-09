@@ -32,14 +32,29 @@ enum MuseSystemTranscriber {
         try await session.connect()
 
         let converter = BufferConverter()
-        var newestStart: Double = 0
+        var clockAnchor: (wall: ContinuousClock.Instant, audio: Double)?
         var degradedReported = false
         for await chunk in chunks {
-            if let start = chunk.startSeconds {
-                if start > newestStart { newestStart = start }
-                // Backlog accumulated during a reconnect: too old for Muse's
-                // send-ahead budget, and the gap is silence-padded in the m4a.
-                if newestStart - start > staleChunkThreshold { continue }
+            try Task.checkCancellation()
+            // Once the reconnect budget is exhausted and the session is dead,
+            // stop resampling and encoding PCM for the remainder of the meeting.
+            if await session.isPermanentlyDead {
+                continue
+            }
+            if let start = chunk.startSeconds, start.isFinite {
+                let now = ContinuousClock.now
+                if let anchor = clockAnchor {
+                    let wallDelta = Self.seconds(now - anchor.wall)
+                    let expectedAudio = anchor.audio + wallDelta
+                    // Backlog accumulated during a reconnect/rotation lags wall time;
+                    // drop chunks older than Muse's send-ahead cap (m4a keeps all audio).
+                    if expectedAudio - start > staleChunkThreshold { continue }
+                    if start > expectedAudio {
+                        clockAnchor = (now, start)
+                    }
+                } else {
+                    clockAnchor = (now, start)
+                }
                 clock.advance(to: start)
             }
             guard
@@ -56,12 +71,13 @@ enum MuseSystemTranscriber {
                     degradedReported = true
                     onStatus("Them transcription stopped — Muse connection lost.")
                 } else if revived, degradedReported {
-                    // A reconnect succeeded after the user was warned.
+                    // A reconnect succeeded after the user was warned; re-arm
+                    // so a later permanent failure still notifies the user.
+                    degradedReported = false
                     onStatus(nil)
                 }
             }
-            let sessionDead = await session.isDead
-            if !sessionDead {
+            if !(await session.isDead) {
                 await session.send(pcm)
             }
         }
@@ -73,6 +89,11 @@ enum MuseSystemTranscriber {
         } else {
             await session.finishAndDrain()
         }
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
     }
 
     fileprivate static func receiveJSON(from socket: URLSessionWebSocketTask) async throws -> String {
@@ -112,6 +133,9 @@ private actor Session {
     }
 
     var isDead: Bool { dead }
+    var isPermanentlyDead: Bool {
+        dead && reconnectsUsed >= MuseSystemTranscriber.maxErrorReconnects
+    }
 
     func isExpired(now: Date = .now) -> Bool {
         !dead && now.timeIntervalSince(startedAt) >= MuseSystemTranscriber.sessionRotateInterval
@@ -137,6 +161,7 @@ private actor Session {
             try await connectFresh()
             return true
         } catch {
+            closeSocket()
             return false
         }
     }
@@ -180,15 +205,11 @@ private actor Session {
         socket.cancel(with: .normalClosure, reason: nil)
         self.socket = nil
         drainTask = nil
+        clock.setSpeaker("")
     }
 
     private func connectFresh() async throws {
-        if let socket {
-            socket.cancel(with: .goingAway, reason: nil)
-            self.socket = nil
-        }
-        drainTask?.cancel()
-        drainTask = nil
+        closeSocket()
 
         let sessionID = UUID().uuidString
         guard let url = URL(string: "wss://api.meta.ai/v1/asr/realtime?sessionId=\(sessionID)")
@@ -199,41 +220,60 @@ private actor Session {
         socket.resume()
         self.socket = socket
 
-        var handshake: [String: Any] = [
-            "authorization": ["accessToken": "Bearer \(configuration.apiKey)"],
-            "audioEncoding": "PCM_24KHZ",
-            "model": MuseDictationEngine.modelID,
-            "mode": "DIARIZATION",
-            "partialMode": "CUMULATIVE",
-            "emitAudioProgress": false,
-            "zdrOverride": true,
-        ]
-        if !configuration.languageBias.isEmpty {
-            handshake["languageBias"] = configuration.languageBias
-        }
-        if !configuration.keywords.isEmpty {
-            handshake["keywords"] = configuration.keywords
-        }
-        let handshakeData = try JSONSerialization.data(withJSONObject: handshake)
-        guard let handshakeJSON = String(data: handshakeData, encoding: .utf8) else {
-            throw DictationError.museConnect
-        }
-        try await socket.send(.string(handshakeJSON))
+        do {
+            var handshake: [String: Any] = [
+                "authorization": ["accessToken": "Bearer \(configuration.apiKey)"],
+                "audioEncoding": "PCM_24KHZ",
+                "model": MuseDictationEngine.modelID,
+                "mode": "DIARIZATION",
+                "partialMode": "CUMULATIVE",
+                "emitAudioProgress": false,
+                "zdrOverride": true,
+            ]
+            if !configuration.languageBias.isEmpty {
+                handshake["languageBias"] = configuration.languageBias
+            }
+            if !configuration.keywords.isEmpty {
+                handshake["keywords"] = configuration.keywords
+            }
+            let handshakeData = try JSONSerialization.data(withJSONObject: handshake)
+            guard let handshakeJSON = String(data: handshakeData, encoding: .utf8) else {
+                throw DictationError.museConnect
+            }
 
-        let ack = try await MuseSystemTranscriber.receiveJSON(from: socket)
-        switch MuseEventParser.parse(ack) {
-        case .handshake:
-            break
-        case .error(let message):
-            throw DictationError.museFailed(message)
-        default:
-            throw DictationError.museConnect
+            let ackBox = AckBox()
+            let completed = try await AsyncDeadline.wait(
+                seconds: 10,
+                onTimeout: { socket.cancel(with: .goingAway, reason: nil) },
+                operation: {
+                    try await socket.send(.string(handshakeJSON))
+                    let ack = try await MuseSystemTranscriber.receiveJSON(from: socket)
+                    ackBox.set(ack)
+                })
+            guard completed else {
+                throw DictationError.museConnect
+            }
+            switch MuseEventParser.parse(ackBox.get()) {
+            case .handshake:
+                break
+            case .error(let message):
+                throw DictationError.museFailed(message)
+            default:
+                throw DictationError.museConnect
+            }
+        } catch {
+            socket.cancel(with: .goingAway, reason: nil)
+            if self.socket === socket {
+                self.socket = nil
+            }
+            throw error
         }
 
         dead = false
         startedAt = .now
-        // Speaker labels are per-session; the previous session's last label
-        // may not exist in the new one, but timestamps continue from the clock.
+        // Speaker labels are per-session; reset so the prior session's last
+        // label cannot bleed onto the new session's opening utterance.
+        clock.setSpeaker("")
         drainTask = Task {
             await runReceiver(on: socket)
         }
@@ -243,6 +283,7 @@ private actor Session {
         do {
             while !Task.isCancelled {
                 let json = try await MuseSystemTranscriber.receiveJSON(from: socket)
+                guard self.socket === socket else { return }
                 let now = clock.seconds()
                 switch MuseEventParser.parse(json) {
                 case .speechStart:
@@ -252,9 +293,13 @@ private actor Session {
                 case .transcript(let text, let isFinal):
                     emit(text: text, isFinal: isFinal, at: now)
                 case .speechComplete(let text):
-                    emit(text: text, isFinal: true, at: now)
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        emit(text: text, isFinal: true, at: now)
+                    }
                 case .error:
-                    markDead()
+                    if self.socket === socket {
+                        markDead()
+                    }
                     return
                 case .handshake, .ignored:
                     break
@@ -279,11 +324,33 @@ private actor Session {
                 speaker: clock.speakerName()))
     }
 
-    private func markDead() {
-        guard !dead else { return }
-        dead = true
+    private func closeSocket() {
         drainTask?.cancel()
+        drainTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
+    private func markDead() {
+        dead = true
+        closeSocket()
+    }
+}
+
+private final class AckBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = ""
+
+    func set(_ newValue: String) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
 

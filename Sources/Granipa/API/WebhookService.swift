@@ -32,24 +32,43 @@ enum WebhookService {
     }
 
     private static func deliverDuePass(database: AppDatabase) async {
-        guard let due = try? database.dueDeliveries() else { return }
-        for (delivery, webhook) in due {
-            var updated = delivery
-            updated.attempts += 1
-            let success = await send(delivery: delivery, webhook: webhook)
-            if success {
-                updated.status = "delivered"
-            } else if updated.attempts >= maxAttempts {
-                updated.status = "failed"
-            } else {
-                updated.nextAttemptAt = Date(timeIntervalSinceNow: backoff(attempts: updated.attempts))
+        for _ in 0..<5 {
+            guard !Task.isCancelled else { return }
+            guard let due = try? database.dueDeliveries(), !due.isEmpty else { break }
+            await withTaskGroup(of: (WebhookDelivery, Bool?).self) { group in
+                for (delivery, webhook) in due {
+                    group.addTask {
+                        let outcome = await send(delivery: delivery, webhook: webhook)
+                        return (delivery, outcome)
+                    }
+                }
+                for await (delivery, outcome) in group {
+                    // Task cancellation must not consume a retry attempt.
+                    guard let success = outcome else { continue }
+                    var updated = delivery
+                    updated.attempts += 1
+                    if success {
+                        updated.status = "delivered"
+                    } else if updated.attempts >= maxAttempts {
+                        updated.status = "failed"
+                    } else {
+                        updated.nextAttemptAt = Date(
+                            timeIntervalSinceNow: backoff(attempts: updated.attempts))
+                    }
+                    try? database.updateDelivery(updated)
+                }
             }
-            try? database.updateDelivery(updated)
+            if due.count < 20 { break }
         }
+        try? database.pruneCompletedDeliveries()
     }
 
-    private static func send(delivery: WebhookDelivery, webhook: Webhook) async -> Bool {
-        guard let url = URL(string: webhook.url), url.scheme?.hasPrefix("http") == true else {
+    private static func send(delivery: WebhookDelivery, webhook: Webhook) async -> Bool? {
+        guard let url = URL(string: webhook.url),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
+        else {
             return false
         }
         let body = Data(delivery.payload.utf8)
@@ -63,12 +82,17 @@ enum WebhookService {
             signature(payload: body, secret: webhook.secret),
             forHTTPHeaderField: "X-Granipa-Signature")
 
-        guard let (_, response) = try? await URLSession.shared.data(for: request),
-            let http = response as? HTTPURLResponse
-        else {
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return false }
+            return (200..<300).contains(http.statusCode)
+        } catch is CancellationError {
+            return nil
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return nil
+        } catch {
             return false
         }
-        return (200..<300).contains(http.statusCode)
     }
 }
 

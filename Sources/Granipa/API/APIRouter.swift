@@ -121,11 +121,13 @@ enum APIRouter {
         }
 
         do {
-            let foldersByID = Dictionary(
-                uniqueKeysWithValues: try database.fetchFolders().map { ($0.id, $0) })
+            func loadFoldersByID() throws -> [String: Folder] {
+                Dictionary(uniqueKeysWithValues: try database.fetchFolders().map { ($0.id, $0) })
+            }
 
             switch (request.method, parts[1], parts.count) {
             case ("GET", "folders", 2):
+                let foldersByID = try loadFoldersByID()
                 let counts = try database.folderMeetingCounts()
                 let folders = foldersByID.values
                     .sorted { ($0.team ?? "", $0.name) < ($1.team ?? "", $1.name) }
@@ -137,6 +139,7 @@ enum APIRouter {
                 return .json(200, folders)
 
             case ("GET", "meetings", 2):
+                let foldersByID = try loadFoldersByID()
                 let limit = request.query["limit"].flatMap(Int.init) ?? 50
                 var meetings = try database.fetchMeetings()
                 if let folderFilter = request.query["folder"] {
@@ -152,9 +155,8 @@ enum APIRouter {
                 guard let meeting = try database.fetchMeeting(id: parts[2]) else {
                     return .error(404, "Meeting not found.")
                 }
-                return .json(
-                    200,
-                    MeetingDetailDTO(meeting, folder: meeting.folderID.flatMap { foldersByID[$0] }))
+                let folder = try meeting.folderID.flatMap { id in try loadFoldersByID()[id] }
+                return .json(200, MeetingDetailDTO(meeting, folder: folder))
 
             case ("GET", "meetings", 4) where parts[3] == "transcript":
                 guard let meeting = try database.fetchMeeting(id: parts[2]) else {
@@ -167,9 +169,8 @@ enum APIRouter {
                 guard let meeting = try database.fetchMeeting(id: parts[2]) else {
                     return .error(404, "Meeting not found.")
                 }
-                return .json(
-                    200,
-                    MeetingDetailDTO(meeting, folder: meeting.folderID.flatMap { foldersByID[$0] }))
+                let folder = try meeting.folderID.flatMap { id in try loadFoldersByID()[id] }
+                return .json(200, MeetingDetailDTO(meeting, folder: folder))
 
             case ("POST", "meetings", 4) where parts[3] == "enhance":
                 guard let meeting = try database.fetchMeeting(id: parts[2]) else {

@@ -15,58 +15,62 @@ struct SidebarView: View {
             selectedFolderID: app.selectedFolderID)
     }
 
-    private var folderCounts: [String: Int] {
-        MeetingLibrary.folderCounts(from: app.meetings)
-    }
-
     var body: some View {
         @Bindable var app = app
-        VStack(alignment: .leading, spacing: 4) {
-            Color.clear.frame(height: 34)
+        let currentHighlight = highlight
+        let counts = MeetingLibrary.folderCounts(from: app.meetings)
+        let folderGroups = groupedFolders
+        VStack(alignment: .leading, spacing: 2) {
+            Color.clear.frame(height: 32)
 
             brand
                 .padding(.bottom, 12)
 
             searchField
+                .padding(.bottom, 6)
+
+            askSidebarButton
                 .padding(.bottom, 10)
 
             ForEach(SidebarDestination.appDestinations, id: \.self) { destination in
                 SideItem(
                     title: destination.title,
                     icon: destination.icon,
-                    isActive: highlight == .destination(destination)
+                    isActive: currentHighlight == .destination(destination),
+                    accessory: destination == .home && !app.meetings.isEmpty
+                        ? "\(app.meetings.count)" : nil
                 ) {
                     app.reveal(destination)
                 }
                 .accessibilityLabel(destination.title)
             }
 
-            collectionsHeader
-                .padding(.top, 18)
+            foldersHeader
+                .padding(.top, 20)
                 .padding(.bottom, 4)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(groupedFolders, id: \.team) { group in
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(folderGroups, id: \.team) { group in
                         if let team = group.team {
-                            HStack(spacing: 7) {
-                                AvatarView(letterSource: team, size: 18)
-                                Text(team)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Theme.textSecondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.top, 8)
-                            .padding(.bottom, 2)
+                            Text(team)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.top, 10)
+                                .padding(.bottom, 2)
                         }
                         ForEach(group.folders) { folder in
                             SideItem(
                                 title: folder.name,
                                 icon: "folder",
-                                isActive: highlight == .folder(folder.id),
+                                isActive: currentHighlight == .folder(folder.id),
                                 indented: group.team != nil,
                                 quiet: true,
-                                accessory: "\(folderCounts[folder.id, default: 0])"
+                                dotColor: Theme.avatarColor(for: folder.name),
+                                accessory: counts[folder.id, default: 0] > 0
+                                    ? "\(counts[folder.id, default: 0])" : nil
                             ) {
                                 app.revealFolder(id: folder.id)
                             }
@@ -82,69 +86,97 @@ struct SidebarView: View {
                             }
                         }
                     }
-                    SideItem(title: "Add folder", icon: "folder.badge.plus", isActive: false, dimmed: true) {
-                        showNewFolder = true
+                    if app.folders.isEmpty {
+                        SideItem(
+                            title: "New folder",
+                            icon: "plus",
+                            isActive: false,
+                            dimmed: true
+                        ) {
+                            showNewFolder = true
+                        }
+                        .accessibilityLabel("Add folder")
                     }
-                    .accessibilityLabel("Add folder")
-                    .padding(.top, 4)
                 }
             }
+            .scrollIndicators(.hidden)
 
             Spacer(minLength: 8)
 
             if app.recorder.isRecording {
-                HStack(spacing: 7) {
-                    Circle().fill(Theme.statusListening).frame(width: 7, height: 7)
-                    Text("Recording")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 6)
+                liveRecordingPill
+                    .padding(.bottom, 8)
+            } else if app.processingMeetingID != nil || !app.enhancingMeetingIDs.isEmpty {
+                processingPill
+                    .padding(.bottom, 8)
             }
+
+            Rectangle()
+                .fill(Theme.borderSubtle)
+                .frame(height: 1)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 6)
 
             Button {
                 app.sidebarDestination = .settings
             } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 15, weight: .semibold))
-                        .symbolRenderingMode(.hierarchical)
-                        .frame(width: 22, height: 18)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .frame(width: 20, height: 18)
                     Text("Settings")
-                        .font(.system(size: 13))
+                        .font(.system(size: 13, weight: .regular))
                     Spacer()
+                    KeycapBadge(label: "⌘,")
                 }
                 .foregroundStyle(Theme.textSecondary)
-                .padding(.vertical, 8)
-                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .padding(.horizontal, 9)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressFadeButtonStyle())
-            .hoverHighlight(cornerRadius: 10)
-            .help("Settings")
+            .hoverHighlight(cornerRadius: Theme.radiusS)
+            .help("Settings (⌘,)")
             .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 11)
         .padding(.bottom, 10)
+        .onChange(of: app.searchQuery) { _, newValue in
+            guard MeetingLibrary.isSearching(newValue) else { return }
+            if app.selectedMeetingID != nil {
+                app.selectedMeetingID = nil
+            }
+            if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+                app.sidebarDestination = .home
+            }
+        }
         .alert("New folder", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
             TextField("Team (optional)", text: $newFolderTeam)
             Button("Create") {
                 app.createFolder(
                     name: newFolderName,
-                    team: newFolderTeam.isEmpty ? nil : newFolderTeam)
+                    team: newFolderTeam.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? nil : newFolderTeam)
                 newFolderName = ""
                 newFolderTeam = ""
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) {
+                newFolderName = ""
+                newFolderTeam = ""
+            }
         }
-        .alert("Rename folder", isPresented: .constant(renamingFolder != nil)) {
+        .alert(
+            "Rename folder",
+            isPresented: Binding(
+                get: { renamingFolder != nil },
+                set: { if !$0 { renamingFolder = nil } })
+        ) {
             TextField("Name", text: $renameText)
             Button("Rename") {
-                if let folder = renamingFolder {
-                    app.renameFolder(id: folder.id, name: renameText)
+                let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let folder = renamingFolder, !trimmed.isEmpty {
+                    app.renameFolder(id: folder.id, name: trimmed)
                 }
                 renamingFolder = nil
             }
@@ -152,12 +184,150 @@ struct SidebarView: View {
         }
     }
 
+    private var liveRecordingPill: some View {
+        let hasWarning = app.recorder.captureWarningText != nil
+        let color = hasWarning ? Theme.statusFailed : Theme.statusListening
+        return Button {
+            if let id = app.recorder.meetingID {
+                app.sidebarDestination = .home
+                app.selectedMeetingID = id
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6.5, height: 6.5)
+                Text(hasWarning ? "Check audio" : "Recording")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let started = app.recorder.startedAt {
+                    RecordingTimer(startedAt: started)
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                color.opacity(0.10),
+                in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .stroke(color.opacity(0.26), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: Theme.radiusS)
+        .help(app.recorder.captureWarningText ?? "Return to live recording")
+    }
+
+    private var askSidebarButton: some View {
+        let disabled = app.meetings.isEmpty
+        return Button {
+            app.showGlobalAsk = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.accentLight)
+                Text("Ask AI")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.textPrimary)
+                Spacer(minLength: 4)
+                KeycapBadge(label: "⌘J")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: Theme.controlHeight)
+            .background(Theme.surfaceCard, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .stroke(
+                        disabled ? Theme.borderSubtle : Theme.accent.opacity(0.28),
+                        lineWidth: 1)
+                    .allowsHitTesting(false))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: Theme.radiusS, strokeOnHover: !disabled)
+        .disabled(disabled)
+        .keyboardShortcut("j", modifiers: .command)
+        .help("Ask across all meetings (⌘J)")
+        .accessibilityLabel("Ask AI")
+    }
+
+    private var processingPill: some View {
+        let activeID = app.processingMeetingID ?? app.enhancingMeetingIDs.first
+        let progress = app.processingMeetingID.flatMap { app.processingProgress(for: $0) }
+        let started = activeID.flatMap { app.workStartedAt(for: $0) }
+        let canCancel = activeID.map { app.enhancingMeetingIDs.contains($0) } ?? false
+        let stageTitle = app.processingMeetingID.flatMap { app.processingStage(for: $0)?.title }
+            ?? "Writing notes…"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Button {
+                    if let id = activeID {
+                        app.sidebarDestination = .home
+                        app.selectedMeetingID = id
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        PixelGridLoader(variant: .drive, cellSize: 2.6, gap: 1.0, color: Theme.accentLight)
+                        ThinkingShimmer(text: stageTitle, fontSize: 11.5)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if let progress, progress > 0 {
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                                .foregroundStyle(Theme.textTertiary)
+                        } else if let started {
+                            ElapsedClockText(since: started, fontSize: 10.5)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if canCancel, let activeID {
+                    IconActionButton(
+                        systemImage: "stop.fill",
+                        help: "Stop writing notes",
+                        size: 18,
+                        iconSize: 7.5,
+                        destructive: true
+                    ) {
+                        app.cancelEnhancement(meetingID: activeID)
+                    }
+                }
+            }
+            if let progress {
+                ThinProgressBar(
+                    progress: progress,
+                    trackColor: Color.white.opacity(0.08),
+                    height: 2,
+                    minWidth: 3)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            Theme.surfaceCard,
+            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+                .allowsHitTesting(false))
+    }
+
     private var brand: some View {
         HStack(spacing: 8) {
             GranipaBrandMark()
             Text("Grañipa")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
+                .tracking(-0.2)
                 .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
         .accessibilityElement(children: .combine)
@@ -165,71 +335,40 @@ struct SidebarView: View {
         .accessibilityLabel("Grañipa")
     }
 
-    private var collectionsHeader: some View {
-        HStack(spacing: 8) {
-            Text("COLLECTIONS")
-                .font(.system(size: 10.5, weight: .semibold))
+    private var foldersHeader: some View {
+        HStack(spacing: 6) {
+            Text("Folders")
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
-                .tracking(0.8)
             Spacer(minLength: 0)
-            Button {
+            IconActionButton(systemImage: "plus", help: "Add folder", size: 20, iconSize: 11) {
                 showNewFolder = true
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Add folder")
-            .accessibilityLabel("Add folder")
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 4)
+        .padding(.leading, 9)
+        .padding(.trailing, 3)
     }
 
     private var searchField: some View {
         @Bindable var app = app
-        return HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textTertiary)
-            TextField("Search", text: $app.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textPrimary)
-                .focused($searchFocused)
-                .accessibilityLabel("Search Grañipa")
-            if !app.searchQuery.isEmpty {
-                Button {
-                    app.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            } else if !searchFocused {
-                Text("⌘K")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 10)
-        .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+        return SearchFieldBar(
+            placeholder: "Search",
+            text: $app.searchQuery,
+            shortcut: "⌘K",
+            focus: $searchFocused
+        )
         .background {
-            Button("Search Grañipa") { searchFocused = true }
-                .keyboardShortcut("k", modifiers: .command)
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .accessibilityHidden(true)
+            Button("Search Grañipa") {
+                searchFocused = true
+                if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+                    app.sidebarDestination = .home
+                }
+                app.selectedMeetingID = nil
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
         }
     }
 
@@ -243,13 +382,16 @@ struct SidebarView: View {
 
 private struct GranipaBrandMark: View {
     var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            Capsule().fill(Theme.accent).frame(width: 2.5, height: 7)
-            Capsule().fill(Theme.accent).frame(width: 2.5, height: 13)
-            Capsule().fill(Theme.accent).frame(width: 2.5, height: 9)
-            Capsule().fill(Theme.accent).frame(width: 2.5, height: 15)
+        HStack(alignment: .center, spacing: 1.8) {
+            Capsule().fill(.white.opacity(0.95)).frame(width: 1.8, height: 5.5)
+            Capsule().fill(.white.opacity(0.95)).frame(width: 1.8, height: 10)
+            Capsule().fill(.white.opacity(0.95)).frame(width: 1.8, height: 6.5)
+            Capsule().fill(.white.opacity(0.95)).frame(width: 1.8, height: 11.5)
         }
-        .frame(width: 20, height: 16)
+        .frame(width: 22, height: 22)
+        .background(
+            Theme.accent,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .accessibilityHidden(true)
     }
 }
@@ -261,57 +403,54 @@ private struct SideItem: View {
     var indented = false
     var dimmed = false
     var quiet = false
+    var dotColor: Color? = nil
     var accessory: String? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(iconColor)
-                    .frame(width: 22, height: 18)
+            HStack(spacing: 9) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor.opacity(isActive ? 0.95 : 0.7))
+                        .frame(width: 6, height: 6)
+                        .frame(width: 20, height: 18)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 13.5, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(iconColor)
+                        .frame(width: 20, height: 18)
+                }
                 Text(title)
-                    .font(isActive ? Theme.fontBody.weight(.semibold) : Theme.fontBody)
+                    .font(.system(size: 13, weight: isActive ? .medium : .regular))
                     .foregroundStyle(textColor)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let accessory {
                     Text(accessory)
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(isActive ? Theme.textSecondary : Theme.textTertiary)
-                        .monospacedDigit()
                 }
             }
-            .padding(.vertical, 9)
-            .padding(.horizontal, 10)
-            .padding(.leading, indented ? 14 : 0)
+            .padding(.vertical, 6.5)
+            .padding(.horizontal, 9)
+            .padding(.leading, indented ? 12 : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFadeButtonStyle())
         .background {
             if isActive {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.accent.opacity(0.14))
+                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
             }
         }
-        .overlay(alignment: .leading) {
-            if isActive {
-                Capsule()
-                    .fill(Theme.accent)
-                    .frame(width: 3)
-                    .padding(.vertical, 6)
-                    .padding(.leading, 1)
-            }
-        }
-        .hoverHighlight(cornerRadius: 10)
+        .hoverHighlight(cornerRadius: Theme.radiusS)
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var iconColor: Color {
         if dimmed || (quiet && !isActive) { return Theme.textTertiary }
-        return isActive ? Theme.accent : Theme.textSecondary
+        return isActive ? Theme.textPrimary : Theme.textSecondary
     }
 
     private var textColor: Color {

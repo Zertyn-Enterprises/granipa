@@ -23,32 +23,27 @@ struct InspectorPane: View {
             .padding(Theme.spaceL)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Theme.bgSidebar)
+        .background(Theme.inspectorBg)
     }
 }
 
-/// One grouped block of the inspector: a card with a small title row and
-/// hairline-separated content. The pane keeps the only ScrollView.
+/// One grouped block of the inspector: lightweight header and hairline-separated rows.
 private struct InspectorCard<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.textSecondary)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
             VStack(alignment: .leading, spacing: 0) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
-        .background(
-            Theme.card, in: RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous)
-                .stroke(Theme.border, lineWidth: 1))
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+        }
     }
 }
 
@@ -97,26 +92,9 @@ private struct InspectorStatusDot: View {
     }
 }
 
-private struct PulsingDot: View {
-    let color: Color
-    @State private var dimmed = false
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 8, height: 8)
-            .opacity(dimmed ? 0.35 : 1)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    dimmed = true
-                }
-            }
-    }
-}
-
 private struct InspectorHairline: View {
     var body: some View {
-        Rectangle().fill(Theme.border).frame(height: 1)
+        Rectangle().fill(Theme.borderSubtle).frame(height: 1)
     }
 }
 
@@ -170,22 +148,20 @@ enum DictationLiveTicker {
 }
 
 private struct DictationInspectorView: View {
+    @AppStorage("dictationEngine") private var configuredEngine = "local"
+    @AppStorage("dictationLocale") private var configuredLocale = "auto"
+    @AppStorage("lastSpeechLocale") private var lastSpeechLocale = ""
+    @AppStorage("defaultLocale") private var defaultLocale = "auto"
+    @AppStorage("dictationKeyCode") private var dictationKeyCode = 0
+    @AppStorage("dictationModifiers") private var dictationModifiers = 0
     @Bindable var dictation: DictationController
     let isLive: Bool
-    @State private var now = Date.now
 
     var body: some View {
         Group {
             if isLive {
                 liveContent
                     .task { DictationSessionClock.shared.beginObserving() }
-                    .task(id: dictation.phase) {
-                        while dictation.phase == .preparing || dictation.phase == .listening {
-                            now = .now
-                            guard await DictationLiveTicker.wait(interval: .milliseconds(500))
-                            else { break }
-                        }
-                    }
             } else {
                 idleContent
             }
@@ -194,7 +170,8 @@ private struct DictationInspectorView: View {
     }
 
     private var idleContent: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceL) {
+        let _ = (dictationKeyCode, dictationModifiers, configuredLocale, lastSpeechLocale, defaultLocale)
+        return VStack(alignment: .leading, spacing: Theme.spaceL) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Ready to dictate")
                     .font(Theme.sectionFont)
@@ -203,6 +180,7 @@ private struct DictationInspectorView: View {
                     "Tap \(DictationController.shortcutLabel) to start and stop, or hold it and speak — release to finish."
                 )
                 .font(.system(size: 13))
+                .lineSpacing(2)
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -251,22 +229,16 @@ private struct DictationInspectorView: View {
             .accessibilityLabel("\(headline), \(engineLabel)")
 
             if showsWaveform {
-                InspectorWaveform(
-                    samples: dictation.waveform, active: dictation.phase == .listening
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    Theme.fillSubtle,
-                    in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+                DictationLiveWaveform(dictation: dictation)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        Theme.fillSubtle,
+                        in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
             }
 
-            if let elapsed = elapsedLabel {
-                Text(elapsed)
-                    .font(.system(size: 24, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textPrimary)
-                    .accessibilityLabel("Elapsed \(elapsed)")
+            if dictation.phase == .preparing || dictation.phase == .listening {
+                DictationLiveElapsedText(phase: dictation.phase)
             }
 
             HStack(alignment: .top, spacing: 3) {
@@ -300,8 +272,7 @@ private struct DictationInspectorView: View {
 
             if case .failed = dictation.phase, dictation.lastFailureRetryable {
                 Button("Retry") { dictation.retry() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.accent)
+                    .granipaPrimaryControl()
             }
         }
         .accessibilityElement(children: .contain)
@@ -315,19 +286,13 @@ private struct DictationInspectorView: View {
         }
     }
 
-    private var elapsedLabel: String? {
-        guard dictation.phase == .preparing || dictation.phase == .listening else { return nil }
-        return DictationSessionClock.elapsedLabel(
-            startedAt: DictationSessionClock.shared.sessionStartedAt, now: now)
-    }
-
     private var languageLabel: String {
         InspectorFormat.languageLabel(
             forIdentifier: DictationController.preferredLocale().identifier)
     }
 
     private var idleEngine: DictationIdleEngine {
-        DictationIdleEngine(configuredRaw: UserDefaults.standard.string(forKey: "dictationEngine"))
+        DictationIdleEngine(configuredRaw: configuredEngine)
     }
 
     private var idleEngineLabel: String {
@@ -339,7 +304,7 @@ private struct DictationInspectorView: View {
         case .preparing: "Preparing"
         case .listening: "Listening"
         case .processing: dictation.isRewriting ? "Rewriting" : "Processing"
-        case .done: "Pasted"
+        case .done: dictation.lastCommitWasPasted ? "Pasted" : "Copied"
         case .failed: "Needs attention"
         case .idle: "Dictation off"
         }
@@ -383,9 +348,7 @@ private struct DictationInspectorView: View {
 private struct MeetingInspectorView: View {
     @Environment(AppState.self) private var app
     let meeting: Meeting
-    @State private var segments: [TranscriptSegment] = []
-    // Derived once per fetch, not on every body evaluation — hover and other
-    // local state changes must not re-walk the whole transcript.
+    // Derived off MainActor once per fetch, not on every body evaluation.
     @State private var talk = SpeakerTalkTime.report(segments: [])
     @State private var deletingMeetingID: String?
 
@@ -457,31 +420,52 @@ private struct MeetingInspectorView: View {
 
             if !talk.rows.isEmpty {
                 InspectorCard(title: "Speakers") {
-                    HStack(spacing: 8) {
+                    stackedBar
+                        .padding(.top, 2)
+                        .padding(.bottom, 10)
+                    VStack(alignment: .leading, spacing: 9) {
                         ForEach(talk.rows, id: \.speaker) { row in
-                            HStack(spacing: 5) {
-                                AvatarView(letterSource: row.speaker, size: 16)
-                                Text(row.speaker)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .lineLimit(1)
-                                Text(percent(row.share))
-                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(Theme.textTertiary)
+                            let barColor = Theme.avatarColor(for: row.speaker)
+                            let safeShare = row.share.isFinite ? max(0, min(1, row.share)) : 0
+                            let secs = row.seconds.isFinite && row.seconds > 0
+                                ? Int(row.seconds.rounded(.down)) : 0
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(barColor)
+                                        .frame(width: 6, height: 6)
+                                    Text(row.speaker)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(Theme.textPrimary.opacity(0.88))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 6)
+                                    Text(LiveStageFormat.elapsed(secs))
+                                        .font(.system(size: 11).monospacedDigit())
+                                        .foregroundStyle(Theme.textTertiary)
+                                    Text(percent(row.share))
+                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(Theme.textSecondary)
+                                        .frame(minWidth: 28, alignment: .trailing)
+                                }
+                                ThinProgressBar(
+                                    progress: safeShare,
+                                    tint: barColor.opacity(0.85),
+                                    trackColor: Color.white.opacity(0.055),
+                                    height: 3,
+                                    minWidth: 3)
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(row.speaker) \(percent(row.share))")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 7)
-                    stackedBar
-                        .padding(.bottom, 4)
+                    .padding(.bottom, 4)
                     if talk.hasOverlap {
                         Text("Overlapping speech is counted for each speaker.")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.textTertiary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 4)
                     }
                 }
             }
@@ -499,12 +483,20 @@ private struct MeetingInspectorView: View {
                         MeetingExporter.copyTranscript(meeting: meeting, database: db)
                     }
                 }
+                InspectorHairline()
+                actionRow("Copy for Slack", systemImage: "number") {
+                    MeetingExporter.copyForSlack(meeting: meeting, folder: folder)
+                }
+                if meeting.hasAudio {
+                    InspectorHairline()
+                    actionRow("Export audio (.m4a)", systemImage: "waveform") {
+                        MeetingExporter.exportAudioViaSavePanel(meeting: meeting)
+                    }
+                }
                 if let draft = meeting.emailDraft, !draft.isEmpty {
                     InspectorHairline()
                     actionRow("Copy email", systemImage: "envelope") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(draft, forType: .string)
-                        ToastController.shared.show("Email copied")
+                        MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
                     }
                 }
                 InspectorHairline()
@@ -514,19 +506,19 @@ private struct MeetingInspectorView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Status too: the transcript and speakers change when processing ends.
-        .task(id: "\(meeting.id)|\(meeting.status.rawValue)") {
+        // Status and speakerRenameRevision too: reload after processing ends or rename.
+        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.speakerRenameRevision)") {
             guard let db = app.database else {
-                segments = []
                 talk = SpeakerTalkTime.report(segments: [])
                 return
             }
             let meetingID = meeting.id
-            let fetched = await Task.detached(priority: .utility) {
-                (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+            let report = await Task.detached(priority: .utility) {
+                let fetched = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+                return SpeakerTalkTime.report(segments: fetched)
             }.value
-            segments = fetched
-            talk = SpeakerTalkTime.report(segments: fetched)
+            guard !Task.isCancelled else { return }
+            talk = report
         }
         .meetingDeletionConfirmation($deletingMeetingID)
     }
@@ -555,11 +547,12 @@ private struct MeetingInspectorView: View {
 
     private var stackedBar: some View {
         GeometryReader { geo in
+            let usable = max(0, geo.size.width - CGFloat(max(0, talk.rows.count - 1)))
             HStack(spacing: 1) {
                 ForEach(talk.rows, id: \.speaker) { row in
                     Rectangle()
                         .fill(Theme.avatarColor(for: row.speaker))
-                        .frame(width: max(2, geo.size.width * row.share))
+                        .frame(width: max(0, usable * CGFloat(max(0, row.share))))
                 }
             }
         }
@@ -569,7 +562,45 @@ private struct MeetingInspectorView: View {
     }
 
     private func percent(_ share: Double) -> String {
-        "\(Int((share * 100).rounded()))%"
+        guard share.isFinite else { return "0%" }
+        return "\(Int((max(0, share) * 100).rounded()))%"
+    }
+}
+
+/// Isolated 12.5 Hz waveform reader so `DictationInspectorView` chrome doesn't rebuild.
+private struct DictationLiveWaveform: View {
+    let dictation: DictationController
+
+    var body: some View {
+        InspectorWaveform(
+            samples: dictation.waveform,
+            active: dictation.phase == .listening)
+    }
+}
+
+/// Isolated 500 ms elapsed clock reader so `DictationInspectorView` stays static.
+private struct DictationLiveElapsedText: View {
+    let phase: DictationPhase
+    @State private var now = Date.now
+
+    var body: some View {
+        Group {
+            if let elapsed = DictationSessionClock.elapsedLabel(
+                startedAt: DictationSessionClock.shared.sessionStartedAt, now: now)
+            {
+                Text(elapsed)
+                    .font(.system(size: 22, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityLabel("Elapsed \(elapsed)")
+            }
+        }
+        .task(id: phase) {
+            while phase == .preparing || phase == .listening {
+                now = .now
+                guard await DictationLiveTicker.wait(interval: .milliseconds(500))
+                else { break }
+            }
+        }
     }
 }
 
@@ -583,9 +614,11 @@ private struct InspectorWaveform: View {
         Canvas { context, size in
             let bars = DictationController.waveformBars
             let step = size.width / CGFloat(bars)
-            let barWidth = step * 0.55
+            let barWidth = max(1.2, step * 0.55)
+            let radius = barWidth / 2
             let center = size.height / 2
             let values = samples.isEmpty ? [Float.zero] : samples
+            var path = Path()
             for index in 0..<bars {
                 let progress = CGFloat(index) / CGFloat(bars - 1)
                 let position = progress * CGFloat(values.count - 1)
@@ -601,10 +634,9 @@ private struct InspectorWaveform: View {
                     y: center - amplitude,
                     width: barWidth,
                     height: amplitude * 2)
-                context.fill(
-                    Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                    with: .color(Theme.accent.opacity(active ? 0.92 : 0.38)))
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
             }
+            context.fill(path, with: .color(Theme.accent.opacity(active ? 0.92 : 0.38)))
         }
         .frame(height: 34)
         .accessibilityHidden(true)

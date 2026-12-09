@@ -54,38 +54,52 @@ final class MuseDictationEngine: Sendable {
         let socket = URLSession.shared.webSocketTask(with: url)
         socket.resume()
 
-        var handshake: [String: Any] = [
-            "authorization": ["accessToken": "Bearer \(configuration.apiKey)"],
-            "audioEncoding": "PCM_24KHZ",
-            "model": Self.modelID,
-            "mode": "PUSH_TO_TALK",
-            "partialMode": "CUMULATIVE",
-            "emitAudioProgress": false,
-            "zdrOverride": true,
-        ]
-        if !configuration.languageBias.isEmpty {
-            handshake["languageBias"] = configuration.languageBias
-        }
-        if !configuration.keywords.isEmpty {
-            handshake["keywords"] = configuration.keywords
-        }
-        let handshakeData = try JSONSerialization.data(withJSONObject: handshake)
-        guard let handshakeJSON = String(data: handshakeData, encoding: .utf8) else {
-            socket.cancel(with: .goingAway, reason: nil)
-            throw DictationError.museConnect
-        }
-        try await socket.send(.string(handshakeJSON))
+        do {
+            var handshake: [String: Any] = [
+                "authorization": ["accessToken": "Bearer \(configuration.apiKey)"],
+                "audioEncoding": "PCM_24KHZ",
+                "model": Self.modelID,
+                "mode": "PUSH_TO_TALK",
+                "partialMode": "CUMULATIVE",
+                "emitAudioProgress": false,
+                "zdrOverride": true,
+            ]
+            if !configuration.languageBias.isEmpty {
+                handshake["languageBias"] = configuration.languageBias
+            }
+            if !configuration.keywords.isEmpty {
+                handshake["keywords"] = configuration.keywords
+            }
+            let handshakeData = try JSONSerialization.data(withJSONObject: handshake)
+            guard let handshakeJSON = String(data: handshakeData, encoding: .utf8) else {
+                throw DictationError.museConnect
+            }
 
-        let ack = try await receiveJSON(from: socket)
-        if case .error(let message) = MuseEventParser.parse(ack) {
+            let ackBox = FinalTextBox()
+            let completed = try await AsyncDeadline.wait(
+                seconds: 10,
+                onTimeout: { socket.cancel(with: .goingAway, reason: nil) },
+                operation: {
+                    try await socket.send(.string(handshakeJSON))
+                    let ack = try await self.receiveJSON(from: socket)
+                    ackBox.replace(ack)
+                })
+            guard completed else {
+                throw DictationError.museConnect
+            }
+            let ack = ackBox.current()
+            switch MuseEventParser.parse(ack) {
+            case .handshake:
+                return socket
+            case .error(let message):
+                throw DictationError.museFailed(message)
+            default:
+                throw DictationError.museConnect
+            }
+        } catch {
             socket.cancel(with: .goingAway, reason: nil)
-            throw DictationError.museFailed(message)
+            throw error
         }
-        guard case .handshake = MuseEventParser.parse(ack) else {
-            socket.cancel(with: .goingAway, reason: nil)
-            throw DictationError.museConnect
-        }
-        return socket
     }
 
     private func startReceiver(
@@ -102,8 +116,11 @@ final class MuseDictationEngine: Sendable {
                         finals.replace(text)
                         onPartial(text)
                     case .speechComplete(let text):
-                        finals.replace(text)
-                        onPartial(text)
+                        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            finals.replace(text)
+                            onPartial(text)
+                        }
                     case .error(let message):
                         throw DictationError.museFailed(message)
                     default:
@@ -130,6 +147,7 @@ final class MuseDictationEngine: Sendable {
     ) async throws {
         let converter = BufferConverter()
         for await chunk in chunks {
+            try Task.checkCancellation()
             guard let converted = try? converter.convert(chunk.buffer, to: targetFormat),
                 let pcm = PCM16Encoder.data(from: converted), !pcm.isEmpty
             else { continue }

@@ -30,6 +30,11 @@ enum WindowHyperKey: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The code the event tap sees: Caps Lock arrives remapped to F18.
+    var tapKeyCode: UInt32? {
+        self == .capsLock ? CapsLockRemap.f18KeyCode : keyCode
+    }
+
     var glyph: String {
         switch self {
         case .off: "⌃⌥"
@@ -95,8 +100,10 @@ enum ExtraShortcut: String, CaseIterable, Identifiable, Sendable {
     }
 
     static func keyCode(for item: ExtraShortcut) -> UInt32 {
-        if let stored = UserDefaults.standard.object(forKey: defaultsKey(item)) as? Int {
-            return UInt32(stored)
+        if let stored = UserDefaults.standard.object(forKey: defaultsKey(item)) as? Int,
+            let value = UInt32(exactly: stored)
+        {
+            return value
         }
         return item.defaultKeyCode
     }
@@ -110,8 +117,10 @@ enum ExtraShortcut: String, CaseIterable, Identifiable, Sendable {
     }
 
     static func modifiers(for item: ExtraShortcut) -> UInt32 {
-        if let stored = UserDefaults.standard.object(forKey: modifiersKey(item)) as? Int {
-            return UInt32(stored)
+        if let stored = UserDefaults.standard.object(forKey: modifiersKey(item)) as? Int,
+            let value = UInt32(exactly: stored)
+        {
+            return value
         }
         return item.fallbackModifiers
     }
@@ -143,12 +152,15 @@ enum WindowShortcuts {
         case .centerThird: UInt32(kVK_ANSI_F)
         case .lastThird: UInt32(kVK_ANSI_G)
         case .restore: UInt32(kVK_Delete)
+        case .tileAppWindows: UInt32(kVK_ANSI_A)
         }
     }
 
     static func keyCode(for action: WindowAction) -> UInt32 {
-        if let stored = UserDefaults.standard.object(forKey: defaultsKey(for: action)) as? Int {
-            return UInt32(stored)
+        if let stored = UserDefaults.standard.object(forKey: defaultsKey(for: action)) as? Int,
+            let value = UInt32(exactly: stored)
+        {
+            return value
         }
         return defaultKeyCode(for: action)
     }
@@ -166,8 +178,10 @@ enum WindowShortcuts {
     }
 
     static func modifiers(for action: WindowAction) -> UInt32 {
-        if let stored = UserDefaults.standard.object(forKey: modifiersKey(for: action)) as? Int {
-            return UInt32(stored)
+        if let stored = UserDefaults.standard.object(forKey: modifiersKey(for: action)) as? Int,
+            let value = UInt32(exactly: stored)
+        {
+            return value
         }
         return defaultModifiers(for: action)
     }

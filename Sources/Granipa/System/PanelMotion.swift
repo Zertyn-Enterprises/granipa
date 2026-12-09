@@ -54,10 +54,16 @@ import QuartzCore
         }
     }
 
+    static func forget(_ panel: NSPanel) {
+        generations[ObjectIdentifier(panel)] = nil
+    }
+
     static func disappear(
         _ panel: NSPanel, then: (@MainActor @Sendable () -> Void)? = nil
     ) {
         if reduceMotion {
+            _ = bump(panel)
+            generations[ObjectIdentifier(panel)] = nil
             panel.alphaValue = 0
             panel.orderOut(nil)
             then?()
@@ -74,10 +80,9 @@ import QuartzCore
             },
             completionHandler: {
                 Task { @MainActor in
-                    if generations[ObjectIdentifier(panel)] == token {
-                        generations[ObjectIdentifier(panel)] = nil
-                        panel.orderOut(nil)
-                    }
+                    guard generations[ObjectIdentifier(panel)] == token else { return }
+                    generations[ObjectIdentifier(panel)] = nil
+                    panel.orderOut(nil)
                     then?()
                 }
             })

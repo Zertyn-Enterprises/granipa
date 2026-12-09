@@ -21,7 +21,7 @@ Grañipa 可以录制你的会议（无需机器人加入通话）、在设备�
 
 > 这是 Granola（每月 14 美元）、Raycast 剪贴板历史、TextSniper 和 Rectangle 的个人自建替代品 — 集成在一个原生应用里。
 
-> 当前公开版本是 **[2.0.0](../../releases/tag/v2.0.0)**（已公证）。完整功能说明以 [English README](README.md) 为准。发现问题？[提交 issue](../../issues)。
+> 当前公开版本是 **[2.1.0](../../releases/tag/v2.1.0)**（已签名公证，支持 Sparkle 自动更新）。完整最新功能说明与更新记录请参阅 [English README](README.md) 与 [CHANGELOG.md](CHANGELOG.md)。发现问题？[提交 issue](../../issues)。
 
 <p align="center">
   <img src="docs/home.png" width="760" alt="Grañipa 主页 — 按日期组织的会议">

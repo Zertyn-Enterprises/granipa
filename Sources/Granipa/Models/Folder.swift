@@ -8,10 +8,11 @@ struct Folder: Codable, Identifiable, Hashable, Sendable, FetchableRecord, Persi
     var position: Int
 
     static func new(name: String, team: String?) -> Folder {
-        Folder(
+        let trimmedTeam = team?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Folder(
             id: UUID().uuidString,
-            name: name,
-            team: team?.trimmingCharacters(in: .whitespaces).isEmpty == false ? team : nil,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            team: trimmedTeam?.isEmpty == false ? trimmedTeam : nil,
             position: 0)
     }
 }

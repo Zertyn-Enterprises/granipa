@@ -8,10 +8,11 @@ struct DestinationChrome<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 16) {
                 Text(title)
                     .font(Theme.titleFont)
+                    .tracking(-0.6)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -31,24 +32,45 @@ struct DestinationChrome<Actions: View>: View {
 struct DestinationHeader: View {
     @Environment(AppState.self) private var app
     let title: String
+    var onAsk: (() -> Void)? = nil
 
     var body: some View {
         DestinationChrome(title: title) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
+                    if let onAsk { askButton(labeled: true, action: onAsk) }
                     quickNoteButton(labeled: true)
                     recordButton(labeled: true)
                 }
                 HStack(spacing: 8) {
+                    if let onAsk { askButton(labeled: false, action: onAsk) }
                     quickNoteButton(labeled: false)
                     recordButton(labeled: true)
                 }
                 HStack(spacing: 8) {
+                    if let onAsk { askButton(labeled: false, action: onAsk) }
                     quickNoteButton(labeled: false)
                     recordButton(labeled: false)
                 }
             }
         }
+    }
+
+    private func askButton(labeled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Theme.accentLight)
+                if labeled {
+                    Text("Ask")
+                        .font(.system(size: 13, weight: .medium))
+                }
+            }
+        }
+        .granipaAskControl()
+        .help("Ask across meetings (⌘J)")
+        .accessibilityLabel("Ask AI")
     }
 
     private func quickNoteButton(labeled: Bool) -> some View {
@@ -57,10 +79,10 @@ struct DestinationHeader: View {
         } label: {
             if labeled {
                 Label("Quick note", systemImage: "plus")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
             } else {
                 Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
             }
         }
         .granipaSecondaryControl()
@@ -77,10 +99,10 @@ struct DestinationHeader: View {
                     app.recorder.isBusy ? "Recording…" : "Record",
                     systemImage: "record.circle"
                 )
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
             } else {
                 Image(systemName: "record.circle")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
             }
         }
         .granipaPrimaryControl()

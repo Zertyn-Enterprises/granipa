@@ -32,7 +32,9 @@ enum AsyncDeadline {
                 ])
             }
         } onCancel: {
-            race.finish(.failure(CancellationError()))
+            if race.finish(.failure(CancellationError())) {
+                onTimeout()
+            }
         }
     }
 }

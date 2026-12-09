@@ -26,7 +26,7 @@ struct MeetingPlaybackBar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if isRecordingThisMeeting {
                 RecordingBar(meeting: meeting)
             } else if hasAudioPaths {
@@ -38,16 +38,23 @@ struct MeetingPlaybackBar: View {
                 RecordingBar(meeting: meeting)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusL)
-        .task(id: playback.loadedURL?.path) {
+        .recessedDeck(cornerRadius: Theme.radiusM)
+        .task(id: playback.loadedURLs.map(\.path)) {
             peaks = nil
-            guard let url = playback.loadedURL else { return }
-            let decoded = await Task.detached(priority: .utility) {
-                MeetingWaveform.decode(url: url)
-            }.value
+            let urls = playback.loadedURLs
+            guard !urls.isEmpty else { return }
+            let decoded = await TaskSupport.runDetached(priority: .utility) {
+                MeetingWaveform.combined(
+                    urls.compactMap { url in
+                        guard let peaks = MeetingWaveform.decode(url: url),
+                            let duration = MeetingWaveform.duration(url: url)
+                        else { return nil }
+                        return (peaks, duration)
+                    })
+            }
             guard !Task.isCancelled else { return }
             peaks = decoded
         }
@@ -61,35 +68,38 @@ struct MeetingPlaybackBar: View {
     }
 
     private func controls(compact: Bool) -> some View {
-        let transport = HStack(spacing: 10) {
-            playButton
-            Text(clock(playback.currentTime))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.textSecondary)
-                .frame(minWidth: 36, alignment: .leading)
-                .accessibilityLabel("Elapsed \(clock(playback.currentTime))")
+        let enabled = canControl
+        let duration = playback.duration
+        let transport = HStack(spacing: 8) {
+            skipButton(
+                delta: -10, icon: "gobackward.10", label: "Back 10 seconds",
+                enabled: enabled && duration > 0)
+            PlaybackRingButton(playback: playback, canControl: enabled)
+            skipButton(
+                delta: 10, icon: "goforward.10", label: "Forward 10 seconds",
+                enabled: enabled && duration > 0)
+            PlaybackElapsedLabel(playback: playback)
 
-            PlaybackScrubber(
+            PlaybackLiveScrubber(
+                playback: playback,
                 peaks: peaks,
-                progress: progress,
-                enabled: playback.duration > 0 && canControl
-            ) { fraction in
-                playback.seek(to: fraction * playback.duration)
-            }
+                enabled: duration > 0 && enabled)
             .frame(minWidth: compact ? 80 : 140)
             .layoutPriority(1)
 
-            Text(clock(playback.duration))
-                .font(.system(size: 12, weight: .medium).monospacedDigit())
+            Text(Self.clock(duration))
+                .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .frame(minWidth: 36, alignment: .trailing)
-                .accessibilityLabel("Duration \(clock(playback.duration))")
+                .accessibilityLabel("Duration \(Self.clock(duration))")
         }
 
-        let extras = HStack(spacing: 8) {
+        let extras = HStack(spacing: 6) {
             rateMenu
-            if playback.availableChannels.count > 1 {
-                channelPicker
+            if playback.availableSources.count > 1 {
+                sourcePicker
             }
         }
 
@@ -100,7 +110,7 @@ struct MeetingPlaybackBar: View {
                     extras
                 }
             } else {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     transport
                     extras
                 }
@@ -109,46 +119,22 @@ struct MeetingPlaybackBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private var playButton: some View {
-        if playback.state == .preparing {
-            ZStack {
-                Circle()
-                    .stroke(Theme.fillSubtle, lineWidth: 3)
-                ProgressView()
-                    .controlSize(.small)
-            }
-            .frame(width: PlaybackTransport.ringSize, height: PlaybackTransport.ringSize)
-            .accessibilityLabel("Preparing audio")
-        } else {
-            Button {
-                playback.togglePlaying()
-            } label: {
-                ZStack {
-                    Circle()
-                        .stroke(Theme.fillSubtle, lineWidth: 3)
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(
-                            Theme.accent,
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .offset(x: playback.isPlaying ? 0 : 0.5)
-                        .frame(
-                            width: PlaybackTransport.innerSize,
-                            height: PlaybackTransport.innerSize)
-                        .background(Theme.accent, in: Circle())
-                }
-                .frame(width: PlaybackTransport.ringSize, height: PlaybackTransport.ringSize)
-            }
-            .buttonStyle(.plain)
-            .disabled(!canControl)
-            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
-            .help(playback.isPlaying ? "Pause" : "Play")
+    private func skipButton(delta: TimeInterval, icon: String, label: String, enabled: Bool) -> some View {
+        Button {
+            let target = min(max(0, playback.currentTime + delta), max(0, playback.duration))
+            playback.seek(to: target)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(enabled ? Theme.textSecondary : Theme.textTertiary.opacity(0.45))
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
         }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: 12)
+        .disabled(!enabled)
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private var rateMenu: some View {
@@ -158,40 +144,54 @@ struct MeetingPlaybackBar: View {
             }
         } label: {
             Text(rateLabel(playback.rate))
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Theme.fillSubtle, in: Capsule())
+                .padding(.vertical, 4)
+                .background(Theme.fillSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Theme.borderSubtle, lineWidth: 1))
         }
-        .menuStyle(.borderlessButton)
+        .neutralBorderlessMenu()
         .fixedSize()
         .disabled(!canControl)
         .accessibilityLabel("Playback speed")
         .help("Playback speed")
     }
 
-    private var channelPicker: some View {
-        Picker("Audio channel", selection: channelBinding) {
-            if playback.availableChannels.contains(.mic) {
-                Text("Mic").tag(AudioChannel.mic)
-            }
-            if playback.availableChannels.contains(.system) {
-                Text("System").tag(AudioChannel.system)
+    private var sourcePicker: some View {
+        HStack(spacing: 2) {
+            ForEach(playback.availableSources, id: \.self) { source in
+                sourceButton(source)
             }
         }
-        .pickerStyle(.segmented)
-        .controlSize(.small)
-        .frame(maxWidth: 150)
-        .labelsHidden()
-        .accessibilityLabel("Audio channel")
-        .help("Play the microphone or system recording — not both")
+        .padding(2)
+        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(Theme.borderSubtle, lineWidth: 1))
+        .accessibilityLabel("Audio")
+        .help("Play both recordings together, or the microphone or system audio alone")
     }
 
-    private var channelBinding: Binding<AudioChannel> {
-        Binding(
-            get: { playback.channel },
-            set: { playback.selectChannel($0) })
+    private func sourceButton(_ source: PlaybackSource) -> some View {
+        let active = playback.source == source
+        return Button {
+            playback.selectSource(source)
+        } label: {
+            Text(source.title)
+                .font(.system(size: 11.5, weight: active ? .medium : .regular))
+                .foregroundStyle(active ? Theme.textPrimary : Theme.textTertiary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    active ? Color.white.opacity(0.10) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var canControl: Bool {
@@ -201,12 +201,9 @@ struct MeetingPlaybackBar: View {
         }
     }
 
-    private var progress: CGFloat {
-        PlaybackTransport.progress(current: playback.currentTime, duration: playback.duration)
-    }
-
-    private func clock(_ seconds: TimeInterval) -> String {
-        LiveStageFormat.elapsed(Int(seconds.rounded(.down)))
+    static func clock(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds > 0 else { return LiveStageFormat.elapsed(0) }
+        return LiveStageFormat.elapsed(Int(seconds.rounded(.down)))
     }
 
     private func rateLabel(_ rate: Float) -> String {
@@ -236,10 +233,10 @@ struct PlaybackScrubber: View {
                 if let peaks, !peaks.isEmpty {
                     waveform(peaks, size: geo.size)
                 } else {
-                    Capsule().fill(Theme.fillSubtle)
+                    Capsule().fill(Theme.fillSubtle).frame(height: 3)
                     Capsule()
                         .fill(Theme.accent)
-                        .frame(width: max(4, geo.size.width * progress))
+                        .frame(width: max(3, geo.size.width * progress), height: 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -263,7 +260,7 @@ struct PlaybackScrubber: View {
                 }
             }
         }
-        .frame(height: 44)
+        .frame(height: 32)
         .opacity(enabled ? 1 : 0.45)
         .allowsHitTesting(enabled)
     }
@@ -271,23 +268,122 @@ struct PlaybackScrubber: View {
     private func waveform(_ peaks: [Float], size: CGSize) -> some View {
         let count = peaks.count
         let step = size.width / CGFloat(max(count, 1))
-        let barWidth = max(1, step * 0.55)
-        let played = Int((progress * CGFloat(count)).rounded(.down))
+        let barWidth = max(1.2, step * 0.54)
+        let playedX = progress * size.width
         return Canvas { context, _ in
             let center = size.height / 2
-            for (index, value) in peaks.enumerated() {
-                let amplitude = max(1.6, CGFloat(value) * size.height * 0.46)
+            var playedPath = Path()
+            var unplayedPath = Path()
+            let radius = barWidth / 2
+            for index in 0..<count {
+                let value = peaks[index]
+                let amplitude = max(1.4, CGFloat(value) * size.height * 0.45)
+                let x = CGFloat(index) * step + (step - barWidth) / 2
                 let rect = CGRect(
-                    x: CGFloat(index) * step + (step - barWidth) / 2,
+                    x: x,
                     y: center - amplitude,
                     width: barWidth,
                     height: amplitude * 2)
-                let color = index <= played ? Theme.accent : Theme.textTertiary.opacity(0.55)
+                if x + barWidth * 0.5 <= playedX {
+                    playedPath.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
+                } else {
+                    unplayedPath.addRoundedRect(in: rect, cornerSize: CGSize(width: radius, height: radius))
+                }
+            }
+            context.fill(unplayedPath, with: .color(Color.white.opacity(0.16)))
+            context.fill(playedPath, with: .color(Theme.accent))
+            if progress > 0 && progress < 1 {
+                let hx = max(1, min(size.width - 2, playedX - 0.75))
+                let headRect = CGRect(x: hx, y: 2, width: 1.5, height: max(0, size.height - 4))
                 context.fill(
-                    Path(roundedRect: rect, cornerRadius: barWidth / 2),
-                    with: .color(color))
+                    Path(roundedRect: headRect, cornerRadius: 0.75),
+                    with: .color(.white.opacity(0.9)))
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Isolated 20 Hz clock reader for the circular transport progress ring.
+private struct PlaybackRingButton: View {
+    let playback: MeetingPlaybackController
+    let canControl: Bool
+
+    var body: some View {
+        if playback.state == .preparing {
+            ZStack {
+                Circle()
+                    .stroke(Theme.fillSubtle, lineWidth: 2)
+                ProgressView()
+                    .controlSize(.small)
+            }
+            .frame(width: 36, height: 36)
+            .accessibilityLabel("Preparing audio")
+        } else {
+            let progress = PlaybackTransport.progress(
+                current: playback.currentTime, duration: playback.duration)
+            Button {
+                playback.togglePlaying()
+            } label: {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.08), lineWidth: 2)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            Theme.accent,
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.96))
+                        .offset(x: playback.isPlaying ? 0 : 0.7)
+                        .frame(
+                            width: PlaybackTransport.innerSize,
+                            height: PlaybackTransport.innerSize)
+                        .background(Theme.accent, in: Circle())
+                }
+                .frame(width: 36, height: 36)
+            }
+            .buttonStyle(PressFadeButtonStyle())
+            .disabled(!canControl)
+            .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+            .help(playback.isPlaying ? "Pause" : "Play")
+        }
+    }
+}
+
+/// Isolated 20 Hz clock reader for elapsed playback time.
+private struct PlaybackElapsedLabel: View {
+    let playback: MeetingPlaybackController
+
+    var body: some View {
+        let text = MeetingPlaybackBar.clock(playback.currentTime)
+        Text(text)
+            .font(.system(size: 11.5).monospacedDigit())
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(minWidth: 36, alignment: .leading)
+            .accessibilityLabel("Elapsed \(text)")
+    }
+}
+
+/// Isolated 20 Hz clock reader for the waveform scrubber.
+private struct PlaybackLiveScrubber: View {
+    let playback: MeetingPlaybackController
+    let peaks: [Float]?
+    let enabled: Bool
+
+    var body: some View {
+        let progress = PlaybackTransport.progress(
+            current: playback.currentTime, duration: playback.duration)
+        PlaybackScrubber(
+            peaks: peaks,
+            progress: progress,
+            enabled: enabled
+        ) { fraction in
+            playback.seek(to: fraction * playback.duration)
+        }
     }
 }
