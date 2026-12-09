@@ -40,6 +40,10 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 
 ### 🎙 Meetings, Audio & Interactive Transcripts
 
+<p align="center">
+  <img src="docs/transcript.png" width="760" alt="Grañipa interactive transcript — dual-track waveform player and live word-level highlight">
+</p>
+
 - **Bot-free dual-channel recording** — captures your microphone (`64 kbps` mono AAC) and computer audio (`128 kbps` stereo AAC) as two separate tracks via a Core Audio process tap. Works with Zoom, Google Meet, Microsoft Teams, Webex, Slack Huddles, or any app that plays sound. High-sample-rate (`96 kHz`) and multi-channel audio interfaces are normalized automatically.
 - **On-device transcription (post-meeting or live)** — by default, Grañipa records with near-zero CPU impact and transcribes both channels right after you click **Stop** using Apple's on-device `SpeechAnalyzer`, showing live `%` progress. Prefer real-time text while talking? Turn on **Live transcription** and optional floating **Live captions** in Settings. Optional **Muse** cloud ASR is available for the *system* channel only — your microphone always stays on-device.
 - **Word-by-word echo & speaker-bleed cleanup** — if your speakers bleed into your microphone without headphones, `EchoBleedFilter` compares per-word timestamps across both channels and strips leaked remote speech from your `"Me"` lines automatically (keeping a local backup before rewriting).
@@ -50,6 +54,10 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 - **Calendar briefs, Global Tasks & FTS5 search (`⌘K`)** — upcoming Calendar events appear on **Home** with an automatic **Pre-meeting Brief** (the previous summary and open tasks from that recurring series). Filter Home by `All`, `Notes`, `Recordings`, or global `Tasks`, and jump straight to any matching transcript line via SQLite FTS5 instant search.
 
 ### ✨ Ask AI (`⌘J`) & Structured AI Notes — Zero API Keys
+
+<p align="center">
+  <img src="docs/ask-ai.png" width="760" alt="Grañipa Ask AI studio — inline citations, 1-click deliverables, and Codex Ultrafast controls">
+</p>
 
 - **Powered by the subscriptions you already have** — drives `claude` (Claude Code), `codex` (OpenAI Codex), `gemini` (Gemini CLI), or `grok` (Grok CLI) in clean headless mode with low-latency streaming flags (skipping heavy MCP/tool startup so answers begin streaming immediately).
 - **Simple `Fast` / `Full` mode or full manual engine control** — out of the box, one chip toggles **`Fast`** (quick targeted answers) vs **`Full`** (deep synthesis). Flip **Manual model, effort & speed** in *Settings → AI* whenever you want inline per-chat selectors for:

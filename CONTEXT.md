@@ -120,5 +120,3 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
 - Remove the transitional `GranipaBatteryHelper` stub and launchd plist once no
   2.0.0/2.0.1 installs can hold a daemon registration.
 - Decide whether to keep or remove `Window snapping` and `Emoji` utilities.
-- Refresh `docs/home.png` screenshot to match the current UI.
-- Push commits / publish updated Sparkle release when ready (human action).
