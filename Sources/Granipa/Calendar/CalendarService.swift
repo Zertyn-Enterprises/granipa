@@ -8,6 +8,7 @@ struct CalendarMeeting: Identifiable, Hashable, Sendable {
     let start: Date
     let end: Date
     let joinURL: URL?
+    var participants: [String] = []
 
     static func extractJoinURL(from texts: [String?]) -> URL? {
         let pattern =
@@ -106,7 +107,11 @@ final class CalendarService {
                         end: event.endDate,
                         joinURL: CalendarMeeting.extractJoinURL(from: [
                             event.url?.absoluteString, event.location, event.notes,
-                        ]))
+                        ]),
+                        participants: (event.attendees ?? []).compactMap { attendee in
+                            guard !attendee.isCurrentUser, let name = attendee.name, !name.contains("@") else { return nil }
+                            return name
+                        })
                 }
         }.value
         if upcoming != fetched {

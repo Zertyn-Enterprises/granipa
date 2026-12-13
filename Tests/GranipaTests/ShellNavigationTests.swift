@@ -16,15 +16,12 @@ import Testing
                 == "Engineering")
     }
 
-    /// NEW: human-approved Home unification. Sidebar app destinations are
-    /// Home + Dictation only; Meetings/Notes/Files gather into Home filters.
-    /// Observed red against feat/granipa-v2 before the unification change:
-    /// appDestinations was ["Home", "Dictation", "Meetings", "Notes", "Files"].
-    @Test func appSidebarDestinationsAreHomeAndDictationOnly() {
-        #expect(SidebarDestination.appDestinations.map(\.title) == ["Home", "Dictation"])
-        #expect(SidebarDestination.appDestinations == [.home, .dictation])
+    /// Notes and Tasks have dedicated workspaces. Files remains in Home.
+    @Test func appSidebarShowsBothWorkspacesBeforeDictation() {
+        #expect(SidebarDestination.appDestinations.map(\.title) == ["Home", "Tasks", "Notes", "Dictation"])
+        #expect(SidebarDestination.appDestinations == [.home, .tasks, .notes, .dictation])
         #expect(!SidebarDestination.appDestinations.contains(.meetings))
-        #expect(!SidebarDestination.appDestinations.contains(.notes))
+        #expect(AppNavigation.highlight(destination: .notes, selectedFolderID: nil) == .destination(.notes))
         #expect(!SidebarDestination.appDestinations.contains(.files))
         #expect(!SidebarDestination.appDestinations.contains(.settings))
     }
@@ -171,16 +168,11 @@ import Testing
     }
 
     @Test func destinationChromeMatchesTheContract() {
-        // Human-approved Home unification (2026-09-05): sidebar app destinations
-        // are Home + Dictation. Meetings/Notes/Files stay on allCases as leftover
-        // transient routes for fixtures; Settings stays out of the library list.
-        // Previous assertion expected five sidebar titles; that UI contract was
-        // replaced, not weakened — see appSidebarDestinationsAreHomeAndDictationOnly.
         #expect(SidebarDestination.appDestinations.map(\.title) == [
-            "Home", "Dictation",
+            "Home", "Tasks", "Notes", "Dictation",
         ])
         #expect(SidebarDestination.allCases.map(\.title) == [
-            "Home", "Dictation", "Meetings", "Notes", "Files", "Settings",
+            "Home", "Tasks", "Dictation", "Meetings", "Notes", "Files", "Settings",
         ])
         #expect(SidebarDestination.home.icon == "house.fill")
         #expect(SidebarDestination.dictation.icon == "mic.fill")
@@ -445,7 +437,7 @@ import Testing
     }
 
     @Test func leftoverLibraryRoutesHighlightHomeNotRemovedSidebarRows() {
-        for leftover in [SidebarDestination.meetings, .notes, .files] {
+        for leftover in [SidebarDestination.meetings, .files] {
             #expect(
                 AppNavigation.resolvedAppDestination(leftover) == .home)
             #expect(
@@ -455,7 +447,7 @@ import Testing
     }
 
     @Test func homeFilterDefaultsToAllAndLeftoverRoutesMapToType() {
-        #expect(HomeLibraryFilter.allCases.map(\.title) == ["All", "Notes", "Recordings", "Tasks"])
+        #expect(HomeLibraryFilter.allCases.map(\.title) == ["All", "Notes", "Recordings"])
         #expect(
             AppNavigation.activeLibraryFilter(destination: .home, stored: .all) == .all)
         #expect(
@@ -484,8 +476,8 @@ import Testing
 
     @Test func leftoverRevealsCanonicalizeOntoHomeFilters() {
         let notes = AppNavigation.reveal(.notes, currentFilter: .all)
-        #expect(notes.destination == .home)
-        #expect(notes.filter == .notes)
+        #expect(notes.destination == .notes)
+        #expect(notes.filter == .all)
         let files = AppNavigation.reveal(.files, currentFilter: .notes)
         #expect(files.destination == .home)
         #expect(files.filter == .recordings)
@@ -624,7 +616,7 @@ import Testing
 
         let folderNotes = LibraryCopy.emptyCopy(
             isSearching: false, query: "", filter: .notes, folderName: "Eng")
-        #expect(folderNotes.title == "No notes in this folder")
+        #expect(folderNotes.title == "No notes in this project")
         #expect(folderNotes.showsQuickNote)
 
         let allHome = LibraryCopy.emptyCopy(

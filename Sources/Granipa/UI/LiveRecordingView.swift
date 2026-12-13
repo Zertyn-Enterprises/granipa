@@ -344,31 +344,37 @@ struct LiveTranscriptPanel: View {
 }
 
 /// Isolated gated-RMS observer so `LiveRecordingView` never rebuilds on meter ticks.
-private struct LiveWaveformSparkline: View {
+struct LiveWaveformSparkline: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let recorder: RecordingEngine
+    var compact = false
     @State private var levels = LevelHistory()
 
     var body: some View {
-        let peak = max(recorder.micLevel, recorder.systemLevel)
-        LiveLevelWaveform(samples: levels.samples)
-            .onChange(of: peak) { _, value in
+        let peak = WaveformGain.display(max(recorder.micLevel, recorder.systemLevel))
+        let count = compact ? 12 : 64
+        LiveLevelWaveform(samples: levels.samples, barCount: count)
+            .frame(height: compact ? 22 : 44)
+            .onChange(of: peak, initial: true) { _, value in
                 guard !reduceMotion else { return }
+                if levels.capacity != count || (compact && value == 0) {
+                    levels = LevelHistory(capacity: count)
+                }
                 levels.append(value)
             }
     }
 }
 
 /// Isolated meter strip observer so parent stage chrome stays static.
-private struct LiveMetersStrip: View {
+struct LiveMetersStrip: View {
     let recorder: RecordingEngine
 
     var body: some View {
-        HStack(spacing: Theme.spaceXL) {
-            LevelMeter(label: "Mic", level: recorder.micLevel)
-                .accessibilityLabel("Microphone level")
-            LevelMeter(label: "System", level: recorder.systemLevel)
-                .accessibilityLabel("System level")
+        HStack(spacing: 16) {
+            LevelMeter(label: "Mic", symbol: "mic.fill", level: recorder.micLevel,
+                       warning: recorder.micWarning)
+            LevelMeter(label: "System", symbol: "speaker.wave.2.fill", level: recorder.systemLevel,
+                       warning: recorder.systemAudioWarning)
         }
     }
 }
@@ -376,19 +382,19 @@ private struct LiveMetersStrip: View {
 /// Decorative bars from the gated level history — not an audio-accurate
 /// trace; the meters carry the real levels.
 private struct LiveLevelWaveform: View {
-    static let barCount = 64
     let samples: [Float]
+    let barCount: Int
 
     var body: some View {
         Canvas { context, size in
             let values = samples.isEmpty ? [Float.zero] : samples
-            let step = size.width / CGFloat(Self.barCount)
+            let step = size.width / CGFloat(barCount)
             let barWidth = max(1.5, step * 0.5)
             let radius = barWidth / 2
             let center = size.height / 2
             var path = Path()
-            for index in 0..<Self.barCount {
-                let progress = CGFloat(index) / CGFloat(Self.barCount - 1)
+            for index in 0..<barCount {
+                let progress = CGFloat(index) / CGFloat(barCount - 1)
                 let position = progress * CGFloat(values.count - 1)
                 let lower = min(Int(position), values.count - 1)
                 let upper = min(lower + 1, values.count - 1)
@@ -406,7 +412,6 @@ private struct LiveLevelWaveform: View {
             }
             context.fill(path, with: .color(Theme.statusListening.opacity(0.72)))
         }
-        .frame(height: 44)
         .accessibilityHidden(true)
     }
 }

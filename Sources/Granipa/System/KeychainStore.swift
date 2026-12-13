@@ -2,6 +2,7 @@ import Foundation
 import Security
 
 enum KeychainStore {
+    static let workspaceTokenAccount = "workspace-agent-token"
     static let museAPIKeyAccount = "muse-api-key"
     static let spaceXAIKeyAccount = "spacexai-api-key"
     static let rewriteCustomKeyAccount = "rewrite-custom-api-key"

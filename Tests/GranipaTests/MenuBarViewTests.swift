@@ -44,7 +44,7 @@ import Testing
         #expect(menu.contains("stopRecording()"))
         #expect(menu.contains("startRecording()"))
         #expect(menu.contains("createMeeting()"))
-        #expect(menu.contains(#"openWindow(id: "recording-hud")"#))
+        #expect(menu.contains("app.showRecordingHUD()"))
         #expect(menu.contains("ClipboardPanelController.shared.toggle()"))
         #expect(menu.contains("OCRService.captureAndCopy()"))
         #expect(menu.contains("EmojiPalette.show()"))

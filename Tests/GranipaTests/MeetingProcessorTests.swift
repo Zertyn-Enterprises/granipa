@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GRDB
 import Testing
@@ -8,6 +9,34 @@ import Testing
 @Suite struct MeetingProcessorTests {
     @MainActor final class Events {
         var log: [String] = []
+    }
+
+    @Test func recordingPanelStaysDetachedWhenProcessingFinishes() async throws {
+        _ = NSApplication.shared
+        let db = try AppDatabase(writer: DatabaseQueue())
+        var meeting = Meeting.new(title: "Review", language: "en-US")
+        meeting.status = .recording
+        let start = Date.now.addingTimeInterval(-3600)
+        meeting.startedAt = start
+        try db.save(meeting)
+        let app = AppState(database: db)
+        let processor = try #require(app.processor)
+        let panel = RecordingHUDPanel(app: app, meetingID: meeting.id, startedAt: start)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        panel.layoutIfNeeded()
+        #expect(panel.isVisible && !panel.frame.isEmpty)
+        panel.endRecording()
+        #expect(!panel.isVisible && panel.contentView == nil)
+        meeting.status = .processing
+        meeting.endedAt = .now
+        try app.persist(meeting, in: db)
+        await processor.process(meetingID: meeting.id, source: .live {
+            #expect(!panel.isVisible && panel.contentView == nil)
+            return .init(usedMuseForSystem: true)
+        })
+        #expect(try db.fetchMeeting(id: meeting.id)?.status == .ready)
+        #expect(!panel.isVisible && panel.contentView == nil)
     }
 
     @Test func jobsRunOneAtATimeAndAQueuedJobCanBeDropped() async throws {
@@ -50,6 +79,28 @@ import Testing
         #expect(events.log == ["A start", "A end", "B start", "B end"])
         #expect(try db.fetchMeeting(id: meetings[1].id)?.status == .ready)
         #expect(try db.fetchMeeting(id: meetings[2].id)?.status == .processing)
+    }
+
+    @Test func failureToSaveReadyStateIsReportedAndLeavesRecordingRecoverable() async throws {
+        let queue = try DatabaseQueue()
+        let db = try AppDatabase(writer: queue)
+        var meeting = Meeting.new(title: "Interrupted", language: "en-US")
+        meeting.status = .processing
+        try db.save(meeting)
+        try await queue.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER reject_finish BEFORE UPDATE ON meeting WHEN new.status = 'ready'
+                BEGIN SELECT RAISE(ABORT, 'write failed'); END;
+                """)
+        }
+        let app = AppState(database: db)
+        let processor = try #require(app.processor)
+        await processor.process(meetingID: meeting.id, source: .live {
+            .init(usedMuseForSystem: false)
+        })
+        #expect(app.loadError != nil)
+        #expect(app.meetings.first?.status == .processing)
+        #expect(try db.fetchMeeting(id: meeting.id)?.status == .processing)
     }
 
     @Test func enhanceSaysWhyNothingRan() async throws {

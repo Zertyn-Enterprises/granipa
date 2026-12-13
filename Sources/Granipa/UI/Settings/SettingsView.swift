@@ -202,7 +202,7 @@ struct SettingsView: View {
         case .integrations:
             SettingsPage(
                 title: "Integrations",
-                subtitle: "Local REST API and outgoing webhooks."
+                subtitle: "Local REST API, MCP agents and outgoing webhooks."
             ) {
                 SettingsSubNav(
                     pages: SettingsSection.integrations.subPages,

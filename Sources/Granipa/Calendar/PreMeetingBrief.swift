@@ -81,7 +81,7 @@ struct PreMeetingBrief: Equatable, Sendable {
             .joined(separator: " ")
     }
 
-    private static func significantTokens(from normalized: String) -> Set<String> {
+    static func significantTokens(from normalized: String) -> Set<String> {
         Set(
             normalized
                 .split(separator: " ")

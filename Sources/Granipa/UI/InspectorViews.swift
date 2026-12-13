@@ -507,14 +507,14 @@ private struct MeetingInspectorView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Status and speakerRenameRevision too: reload after processing ends or rename.
-        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.speakerRenameRevision)") {
+        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.speakerRenameRevision)|\(app.transcriptRevisions[meeting.id] ?? 0)") {
             guard let db = app.database else {
                 talk = SpeakerTalkTime.report(segments: [])
                 return
             }
             let meetingID = meeting.id
             let report = await Task.detached(priority: .utility) {
-                let fetched = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+                let fetched = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)) ?? []
                 return SpeakerTalkTime.report(segments: fetched)
             }.value
             guard !Task.isCancelled else { return }

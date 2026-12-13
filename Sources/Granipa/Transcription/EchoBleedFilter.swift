@@ -82,8 +82,12 @@ enum EchoBleedFilter {
         // Every recording pass restarts meeting time at zero; overlapping
         // segments on one channel mean several passes whose times collide.
         guard !hasOverlappingPasses(mic), !hasOverlappingPasses(system) else { return mic }
-        let masks = mic.map {
-            dropMask(for: $0, system: system, allowCoarseTiming: allowCoarseTiming)
+        guard !mic.isEmpty, !system.isEmpty else { return mic }
+        let timeline = TranscriptTimeline(system)
+        let masks = mic.map { segment in
+            let nearby = timeline.candidates(
+                from: segment.startSeconds - windowSeconds, through: segment.endSeconds + windowSeconds)
+            return dropMask(for: segment, system: nearby, allowCoarseTiming: allowCoarseTiming)
         }
         var words = 0
         var bleed = 0
@@ -177,7 +181,7 @@ enum EchoBleedFilter {
     }
 
     private static func dropMask(
-        for segment: TranscriptSegment, system: [TranscriptSegment], allowCoarseTiming: Bool
+        for segment: TranscriptSegment, system: ArraySlice<TranscriptSegment>, allowCoarseTiming: Bool
     ) -> [Bool]? {
         let overlapping = system
             .filter {

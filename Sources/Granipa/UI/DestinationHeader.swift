@@ -15,6 +15,7 @@ struct DestinationChrome<Actions: View>: View {
                     .tracking(-0.6)
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
+                    .frame(minWidth: 112, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 actions()
@@ -75,7 +76,7 @@ struct DestinationHeader: View {
 
     private func quickNoteButton(labeled: Bool) -> some View {
         Button {
-            app.createMeeting()
+            app.newNote(projectID: app.selectedFolderID)
         } label: {
             if labeled {
                 Label("Quick note", systemImage: "plus")

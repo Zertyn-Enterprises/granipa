@@ -68,10 +68,16 @@ struct MeetingDetailView: View {
     @State private var baseline: Meeting
     @State private var tab: Tab
     @State private var transcript = MeetingTranscriptModel()
+    @State private var requestedTranscript: String?
     @State private var enhancedDocument = EnhancedNotesDocument()
     @State private var saveTask: Task<Void, Never>?
     @State private var hasPendingSave = false
+    @State private var saveFailed = false
+    @State private var showOrganizer = false
+    @State private var taskDraft: TaskDraft?
+    @State private var notesPreview = false
     @State private var hasRecordedAudioOnDisk = false
+    @State private var missingAudio: String?
     @State private var renamingSpeaker: String?
     @State private var askMessageCount = 0
     @State private var renameSpeakerTo = ""
@@ -80,6 +86,7 @@ struct MeetingDetailView: View {
     @State private var selectedSegmentID: String?
     @State private var scrollToSegmentID: String?
     @State private var deferredJump: TranscriptJump?
+    @State private var pendingSeek: Double?
     @State private var jumpHighlightQuery = ""
     @State private var transcriptSearch = ""
     @State private var speakerFilter: String?
@@ -168,9 +175,12 @@ struct MeetingDetailView: View {
             }
         }()
         let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: hasRecordedAudioOnDisk)
-        let itemCount = ActionItem.decodeList(from: fresh.actionItemsJSON).count
-        let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")"
-        let segmentTaskKey = "\(live != nil)-\(fresh.status.rawValue)-\(app.transcriptRevisions[meeting.id] ?? 0)"
+        let itemCount = app.taskCatalog.count(for: fresh.id)
+        let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")|\(fresh.status.rawValue)"
+        let needsTranscript = !liveStage && (tab == .transcript || tab == .ask)
+        let segmentTaskKey = needsTranscript
+            ? "\(live != nil)-\(fresh.status.rawValue)-\(app.transcriptRevisions[meeting.id] ?? 0)"
+            : nil
 
         VStack(spacing: 0) {
             header(
@@ -180,6 +190,9 @@ struct MeetingDetailView: View {
                 actionItemCount: itemCount,
                 canRetranscribe: canRetranscribe)
             Rectangle().fill(Theme.border).frame(height: 1)
+            if let missingAudio, fresh.status == .ready {
+                InlineNoticeBanner(tone: .warning, text: missingAudio).padding(.horizontal, 22).padding(.top, 12)
+            }
             if liveStage {
                 liveContent
             } else {
@@ -232,27 +245,43 @@ struct MeetingDetailView: View {
                 case .actionItems:
                     MeetingActionItemsView(meeting: fresh)
                 case .ask:
-                    MeetingAskView(
-                        meeting: fresh,
-                        segments: transcript.segments,
-                        onJumpToSeconds: { seconds in
-                            applyJump(
-                                TranscriptJump(
-                                    meetingID: meeting.id,
-                                    segmentID: nil,
-                                    seconds: seconds,
-                                    highlightQuery: nil))
-                        })
+                    if transcript.segments.isEmpty, case .failed = transcript.phase {
+                        InlineNoticeBanner(
+                            text: "Couldn’t load the transcript for Ask.",
+                            actionTitle: "Retry", onAction: loadSegments)
+                            .padding(24)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                    } else if transcript.segments.isEmpty && transcript.phase != .loaded {
+                        ProgressView("Loading meeting…")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        MeetingAskView(
+                            meeting: fresh,
+                            segments: transcript.segments,
+                            onJumpToSeconds: { seconds in
+                                applyJump(
+                                    TranscriptJump(
+                                        meetingID: meeting.id,
+                                        segmentID: nil,
+                                        seconds: seconds,
+                                        highlightQuery: nil))
+                            })
+                    }
                 case .notes:
                     notesEditor
                 }
             }
         }
-        .task(id: segmentTaskKey) { loadSegments() }
+        .task(id: segmentTaskKey) {
+            guard let segmentTaskKey, requestedTranscript != segmentTaskKey else { return }
+            requestedTranscript = segmentTaskKey
+            loadSegments()
+        }
         .task(id: audioKey) {
             reloadPlayback(for: fresh)
             let micPath = fresh.audioMicPath
             let sysPath = fresh.audioSystemPath
+            missingAudio = nil
             if micPath == nil && sysPath == nil {
                 hasRecordedAudioOnDisk = false
                 return
@@ -261,10 +290,17 @@ struct MeetingDetailView: View {
                 let fm = FileManager.default
                 let hasMic = micPath.map { fm.fileExists(atPath: $0) } ?? false
                 let hasSys = sysPath.map { fm.fileExists(atPath: $0) } ?? false
-                return hasMic || hasSys
+                return (mic: hasMic, system: hasSys)
             }.value
             guard !Task.isCancelled else { return }
-            hasRecordedAudioOnDisk = exists
+            hasRecordedAudioOnDisk = exists.mic || exists.system
+            if !hasRecordedAudioOnDisk {
+                missingAudio = "Recorded audio is unavailable. The saved transcript and notes are still here."
+            } else if micPath != nil && !exists.mic {
+                missingAudio = "Microphone track unavailable. Playback and re-transcription can only use system audio."
+            } else if sysPath != nil && !exists.system {
+                missingAudio = "System track unavailable. Playback and re-transcription can only use the microphone."
+            }
         }
         .onChange(of: fresh) { _, stored in
             meeting = Meeting.mergingEditorEdits(meeting, baseline: baseline, into: stored)
@@ -289,6 +325,14 @@ struct MeetingDetailView: View {
                 resolveLoadedJump(jump)
             }
         }
+        .onChange(of: playback.state) { _, state in
+            if state == .ready, let pendingSeek {
+                playback.seek(to: pendingSeek)
+                self.pendingSeek = nil
+            } else if case .failed = state {
+                pendingSeek = nil
+            }
+        }
         .onChange(of: app.recorder.isBusy) { _, busy in
             if busy { playback.stopAndRelease() }
             else { reloadPlayback(for: freshMeeting) }
@@ -302,6 +346,9 @@ struct MeetingDetailView: View {
         }
         .task(id: "\(meeting.id)|\(app.askHistoryRevision)") {
             askMessageCount = (try? app.database?.askMessageCount(forMeetingID: meeting.id)) ?? 0
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            flushPendingSave()
         }
         .onDisappear {
             flushPendingSave()
@@ -318,8 +365,15 @@ struct MeetingDetailView: View {
                 if let from = renamingSpeaker, let db = app.database {
                     let to = renameSpeakerTo.trimmingCharacters(in: .whitespaces)
                     if !to.isEmpty, to != from {
-                        let remembered = (try? db.renameSpeakerAndEnrollVoiceprint(
-                            meetingID: meeting.id, from: from, to: to)) ?? false
+                        let remembered: Bool
+                        do {
+                            remembered = try db.renameSpeakerAndEnrollVoiceprint(
+                                meetingID: meeting.id, from: from, to: to)
+                        } catch {
+                            app.loadError = "Couldn’t rename this speaker. \(error.localizedDescription)"
+                            renamingSpeaker = nil
+                            return
+                        }
                         speakerFilter = TranscriptQuery.remappedSpeakerFilter(
                             speakerFilter, from: from, to: to)
                         app.noteSpeakerRenamed()
@@ -364,6 +418,8 @@ struct MeetingDetailView: View {
         } message: { _ in
             Text("Re-transcribing rebuilds the transcript and AI notes from the saved audio using the chosen language.")
         }
+        .sheet(isPresented: $showOrganizer) { OrganizerView(meetingID: meeting.id) }
+        .sheet(item: $taskDraft) { TaskEditor(draft: $0) }
         .meetingDeletionConfirmation($deletingMeetingID)
     }
 
@@ -422,8 +478,11 @@ struct MeetingDetailView: View {
             scrollToSegmentID = target.id
         }
         if let seekTo = jump.seconds ?? target?.startSeconds {
+            pendingSeek = nil
             if playback.duration > 0 {
-                playback.seek(to: min(max(0, seekTo), playback.duration))
+                playback.seek(to: seekTo)
+            } else if playback.state == .preparing || playback.state == .idle {
+                pendingSeek = seekTo
             }
         }
     }
@@ -431,8 +490,9 @@ struct MeetingDetailView: View {
     // MARK: - Header
 
     private var backLabel: String {
-        AppNavigation.resolvedAppDestination(app.sidebarDestination) == .home
-            ? "Home" : "Back"
+        if app.sidebarDestination == .tasks { return "Tasks" }
+        if app.sidebarDestination == .notes { return "Notes" }
+        return AppNavigation.resolvedAppDestination(app.sidebarDestination) == .home ? "Home" : "Back"
     }
 
     private func header(
@@ -453,6 +513,7 @@ struct MeetingDetailView: View {
             HStack(spacing: 6) {
                 Button {
                     flushPendingSave()
+                    guard !saveFailed else { return }
                     app.selectedMeetingID = nil
                 } label: {
                     HStack(spacing: 4) {
@@ -499,10 +560,41 @@ struct MeetingDetailView: View {
                         .help("Ask about this meeting")
                         .accessibilityLabel("Ask about this meeting")
                     }
+                    if !liveStage && fresh.isMeetingSource && fresh.status == .ready {
+                        let pending = app.organizerReviews[fresh.id] != nil
+                        Button {
+                            flushPendingSave()
+                            if !saveFailed { showOrganizer = true }
+                        } label: {
+                            Image(systemName: pending ? "tray.full.fill" : "tray")
+                                .toolbarControl(active: pending)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Review project, related notes and follow-ups")
+                        .accessibilityLabel("Meeting organizer")
+                    }
+                    if !liveStage {
+                        MeetingNotesMenu(meeting: fresh, flush: {
+                            flushPendingSave()
+                            return !saveFailed
+                        })
+                    }
                     HStack(spacing: 2) {
-                        headerIconButton("doc.on.doc", help: "Copy transcript") {
-                            if let db = app.database {
-                                MeetingExporter.copyTranscript(meeting: fresh, database: db)
+                        if !fresh.hasAudio, tab == .notes, !liveStage {
+                            headerIconButton("record.circle", help: "Record into this note") {
+                                flushPendingSave()
+                                if !saveFailed { app.startRecording(meetingID: meeting.id) }
+                            }
+                            .disabled(app.recorder.isBusy)
+                            headerIconButton("doc.on.doc", help: "Copy note") {
+                                MeetingExporter.copyToPasteboard(meeting.notesMarkdown, toast: "Note copied")
+                            }
+                            .disabled(meeting.notesMarkdown.isEmpty)
+                        } else {
+                            headerIconButton("doc.on.doc", help: "Copy transcript") {
+                                if let db = app.database {
+                                    MeetingExporter.copyTranscript(meeting: fresh, database: db)
+                                }
                             }
                         }
                         headerIconButton("square.and.arrow.up", help: "Export as Markdown") {
@@ -564,8 +656,10 @@ struct MeetingDetailView: View {
             }
 
             if !liveStage {
-                MeetingPlaybackBar(playback: playback, meeting: fresh)
-                    .padding(.top, 2)
+                if fresh.hasAudio || tab != .notes {
+                    MeetingPlaybackBar(playback: playback, meeting: fresh)
+                        .padding(.top, 2)
+                }
                 tabBar(actionItemCount: actionItemCount)
             }
         }
@@ -643,8 +737,8 @@ struct MeetingDetailView: View {
     }
 
     private var folderSection: some View {
-        Menu("Move to folder") {
-            Button("No folder") {
+        Menu("Move to project") {
+            Button("No project") {
                 meeting.folderID = nil
                 scheduleSave()
             }
@@ -738,7 +832,7 @@ struct MeetingDetailView: View {
                 }
             }()
             return UnderlinedTabItem(
-                id: item, title: item.rawValue, count: count, showDot: showDot, dotColor: dotColor)
+                id: item, title: item == .actionItems ? "Tasks" : item.rawValue, count: count, showDot: showDot, dotColor: dotColor)
         }
         return UnderlinedTabStrip(
             items: items,
@@ -837,7 +931,7 @@ struct MeetingDetailView: View {
             .onChange(of: meeting.notesMarkdown) { scheduleSave() }
             .overlay(alignment: .topLeading) {
                 if meeting.notesMarkdown.isEmpty {
-                    Text("Write rough notes here — AI expands them after the meeting.")
+                    Text(isLiveStage ? "Write notes while you record." : "Write your notes or start with an outline. Markdown is supported.")
                         .font(.system(size: 14.5))
                         .foregroundStyle(Theme.textTertiary)
                         .padding(.horizontal, 5)
@@ -850,18 +944,60 @@ struct MeetingDetailView: View {
     private var notesEditor: some View {
         let words = meeting.notesMarkdown.split(whereSeparator: \.isWhitespace).count
         return VStack(spacing: 0) {
-            notesTextEditor
-                .padding(.horizontal, 28)
-                .padding(.top, 24)
-                .padding(.bottom, 16)
-                .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    if !notesPreview {
+                        NoteOutlineMenu(projectID: meeting.folderID, markdown: $meeting.notesMarkdown)
+                    }
+                    Button {
+                        notesPreview.toggle()
+                    } label: {
+                        Label(notesPreview ? "Edit" : "Preview", systemImage: notesPreview ? "pencil" : "eye")
+                    }
+                    .granipaSecondaryControl()
+                    .disabled(!notesPreview && words == 0)
+                    Spacer()
+                    let open = app.taskCatalog.openCounts[meeting.id, default: 0]
+                    if open > 0 {
+                        Button("\(open) open") { selectTab(.actionItems) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Button {
+                        flushPendingSave()
+                        guard !saveFailed else { return }
+                        taskDraft = TaskDraft(meetingID: meeting.id)
+                    } label: {
+                        Label("Add task", systemImage: "plus")
+                    }
+                    .granipaSecondaryControl()
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.vertical, 16)
+                if notesPreview {
+                    ScrollView {
+                        MarkdownBlocksView(blocks: MarkdownParser.parse(meeting.notesMarkdown))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 24)
+                    }
+                } else {
+                    notesTextEditor.padding(.bottom, 16)
+                }
+            }
+            .padding(.horizontal, 28)
+            .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
 
             HStack(spacing: 8) {
                 Text(words == 1 ? "1 word" : "\(words.formatted()) words")
                     .monospacedDigit()
                 Spacer()
-                HStack(spacing: 5) {
+                if saveFailed {
+                    Label("Not saved", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.statusFailed)
+                    Button("Retry") { flushPendingSave() }
+                        .granipaSecondaryControl()
+                } else {
                     Circle()
                         .fill(hasPendingSave ? Theme.statusLoading : Theme.statusDone)
                         .frame(width: 5, height: 5)
@@ -908,18 +1044,17 @@ struct MeetingDetailView: View {
 
     private func commitEdits(snapshot: Meeting, snapshotBaseline: Meeting) {
         hasPendingSave = false
+        defer { app.pendingEdits.remove(snapshot.id) }
         guard let current = app.meetings.first(where: { $0.id == snapshot.id }) else {
             return
         }
         let merged = Meeting.mergingEditorEdits(
             snapshot, baseline: snapshotBaseline, into: current)
-        if merged != current {
-            app.update(merged)
-        }
+        saveFailed = merged != current && !app.update(merged)
     }
 
     private func flushPendingSave() {
-        guard saveTask != nil else { return }
+        guard saveTask != nil || saveFailed else { return }
         saveTask?.cancel()
         saveTask = nil
         commitEdits(snapshot: meeting, snapshotBaseline: baseline)
@@ -928,6 +1063,8 @@ struct MeetingDetailView: View {
     private func scheduleSave() {
         saveTask?.cancel()
         hasPendingSave = true
+        app.pendingEdits.insert(meeting.id)
+        saveFailed = false
         let snapshot = meeting
         let snapshotBaseline = baseline
         saveTask = Task {

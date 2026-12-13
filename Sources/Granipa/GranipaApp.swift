@@ -108,18 +108,7 @@ struct GranipaApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-
-        Window("Recording", id: "recording-hud") {
-            RecordingHUD()
-                .environment(appState)
-        }
-        .windowStyle(.plain)
-        .windowLevel(.floating)
-        .windowResizability(.contentSize)
-        .windowBackgroundDragBehavior(.enabled)
-        .defaultPosition(.topTrailing)
     }
-
 }
 
 private struct EmbeddedSettingsCommands: Commands {

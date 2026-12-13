@@ -3,6 +3,7 @@ import Foundation
 
 enum SidebarDestination: String, CaseIterable, Sendable, Hashable {
     case home
+    case tasks
     case dictation
     case meetings
     case notes
@@ -10,15 +11,15 @@ enum SidebarDestination: String, CaseIterable, Sendable, Hashable {
     /// Transient in-app Settings. Not persisted. Not a library destination.
     case settings
 
-    /// App sidebar destinations. Meetings, Notes, and Files remain leftover
-    /// transient routes for fixtures; they are not sidebar entries.
+    /// Meetings and Files remain transient Home routes for fixtures.
     static var appDestinations: [SidebarDestination] {
-        [.home, .dictation]
+        [.home, .tasks, .notes, .dictation]
     }
 
     var title: String {
         switch self {
         case .home: "Home"
+        case .tasks: "Tasks"
         case .dictation: "Dictation"
         case .meetings: "Meetings"
         case .notes: "Notes"
@@ -30,6 +31,7 @@ enum SidebarDestination: String, CaseIterable, Sendable, Hashable {
     var icon: String {
         switch self {
         case .home: "house.fill"
+        case .tasks: "checklist"
         case .dictation: "mic.fill"
         case .meetings: "calendar"
         case .notes: "square.and.pencil"
@@ -44,7 +46,6 @@ enum HomeLibraryFilter: String, CaseIterable, Sendable, Hashable, Identifiable {
     case all
     case notes
     case recordings
-    case tasks
 
     var id: String { rawValue }
 
@@ -53,7 +54,6 @@ enum HomeLibraryFilter: String, CaseIterable, Sendable, Hashable, Identifiable {
         case .all: "All"
         case .notes: "Notes"
         case .recordings: "Recordings"
-        case .tasks: "Tasks"
         }
     }
 }
@@ -87,11 +87,11 @@ enum RecordingFileStatus: Equatable, Sendable {
 }
 
 enum AppNavigation {
-    /// Leftover Meetings/Notes/Files routes highlight Home, never a removed row.
+    /// Leftover Meetings/Files routes highlight Home, never a removed row.
     static func resolvedAppDestination(_ destination: SidebarDestination) -> SidebarDestination {
         switch destination {
-        case .meetings, .notes, .files: .home
-        case .home, .dictation, .settings: destination
+        case .meetings, .files: .home
+        case .home, .tasks, .notes, .dictation, .settings: destination
         }
     }
 
@@ -113,7 +113,7 @@ enum AppNavigation {
         case .notes: .notes
         case .files: .recordings
         case .meetings: .all
-        case .home, .dictation, .settings: stored
+        case .home, .tasks, .dictation, .settings: stored
         }
     }
 
@@ -125,16 +125,16 @@ enum AppNavigation {
         filter == .all && !isSearching && !hasFolder
     }
 
-    /// Sidebar and leftover library reveals. Filter is kept on Home/Dictation.
+    /// Retain the Home filter when navigating between sidebar destinations.
     static func reveal(
         _ destination: SidebarDestination,
         currentFilter: HomeLibraryFilter
     ) -> (destination: SidebarDestination, filter: HomeLibraryFilter) {
         switch destination {
-        case .notes: (.home, .notes)
+        case .notes: (.notes, currentFilter)
         case .files: (.home, .recordings)
         case .meetings: (.home, .all)
-        case .home, .dictation, .settings: (destination, currentFilter)
+        case .home, .tasks, .dictation, .settings: (destination, currentFilter)
         }
     }
 
@@ -144,7 +144,7 @@ enum AppNavigation {
     ) -> (destination: SidebarDestination, filter: HomeLibraryFilter) {
         switch destination {
         case .meetings, .notes, .files: (.home, filter)
-        case .home, .dictation, .settings: (destination, filter)
+        case .home, .tasks, .dictation, .settings: (destination, filter)
         }
     }
 
@@ -241,7 +241,6 @@ enum MeetingLibrary {
         case .all: typed = meetings
         case .notes: typed = notes(in: meetings)
         case .recordings: typed = recordings(in: meetings)
-        case .tasks: typed = meetingsWithTasks(in: meetings)
         }
         guard let folderID else { return typed }
         return typed.filter { $0.folderID == folderID }
@@ -261,11 +260,12 @@ enum MeetingLibrary {
     }
 
     static func notes(in meetings: [Meeting]) -> [Meeting] {
-        meetings.filter { meeting in
-            if meeting.notesMarkdown.contains(where: { !$0.isWhitespace }) { return true }
-            let hasAudio = meeting.audioMicPath != nil || meeting.audioSystemPath != nil
-            return !hasAudio && meeting.status != .recording
-        }
+        meetings.filter(isNote)
+    }
+
+    static func isNote(_ meeting: Meeting) -> Bool {
+        (!meeting.hasAudio && meeting.status != .recording)
+            || meeting.notesMarkdown.contains(where: { !$0.isWhitespace })
     }
 
     static func recordings(in meetings: [Meeting]) -> [Meeting] {
@@ -273,13 +273,6 @@ enum MeetingLibrary {
             meeting.status == .recording
                 || meeting.audioMicPath != nil
                 || meeting.audioSystemPath != nil
-        }
-    }
-
-    static func meetingsWithTasks(in meetings: [Meeting]) -> [Meeting] {
-        meetings.filter { meeting in
-            guard let json = meeting.actionItemsJSON, json.count > 2 else { return false }
-            return !ActionItem.decodeList(from: json).isEmpty
         }
     }
 

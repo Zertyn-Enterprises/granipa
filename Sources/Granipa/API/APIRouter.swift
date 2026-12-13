@@ -91,6 +91,38 @@ struct SegmentDTO: Encodable {
 }
 
 enum APIRouter {
+    private static func authorized(_ request: HTTPRequest, token: String) -> Bool {
+        // Hash-then-compare makes the check constant-time in the token value.
+        return !token.isEmpty && (request.headers["authorization"].map { header in
+            guard header.hasPrefix("Bearer ") else { return false }
+            let provided = String(header.dropFirst("Bearer ".count))
+            return SHA256.hash(data: Data(provided.utf8))
+                == SHA256.hash(data: Data(token.utf8))
+        } ?? false)
+    }
+
+    static func handle(
+        _ request: HTTPRequest, token: String, database: AppDatabase,
+        enhanceTrigger: @escaping @Sendable (String) -> Void,
+        workspace: WorkspaceAPI? = nil, workspaceToken: String? = nil
+    ) async -> HTTPResponse {
+        let group = request.path.split(separator: "/").prefix(2).joined(separator: "/")
+        if !["mcp", "v1/notes", "v1/tasks", "v1/projects", "v1/workspace", "v1/search"].contains(group) {
+            return route(request, token: token, database: database, enhanceTrigger: enhanceTrigger)
+        }
+        guard authorized(request, token: workspaceToken ?? token) else {
+            return .error(401, "Missing or invalid agent bearer token.")
+        }
+        guard let workspace else { return .error(404, "Workspace disabled.") }
+        guard let host = request.headers["host"]?.lowercased(),
+              let url = URLComponents(string: "http://" + host),
+              let domain = url.host, ["localhost", "127.0.0.1"].contains(domain),
+              host == domain + (url.port.map { ":" + String($0) } ?? ""),
+              request.headers["origin"].map({ $0.lowercased() == "http://" + host }) ?? true
+        else { return .error(403, "Local clients only.") }
+        return await workspace.respond(request)
+    }
+
     static func route(
         _ request: HTTPRequest,
         token: String,
@@ -101,14 +133,7 @@ enum APIRouter {
             return .json(200, ["status": "ok"])
         }
 
-        // Hash-then-compare makes the check constant-time in the token value.
-        let authorized = request.headers["authorization"].map { header in
-            guard header.hasPrefix("Bearer ") else { return false }
-            let provided = String(header.dropFirst("Bearer ".count))
-            return SHA256.hash(data: Data(provided.utf8))
-                == SHA256.hash(data: Data(token.utf8))
-        } ?? false
-        guard authorized else {
+        guard authorized(request, token: token) else {
             return .error(401, "Missing or invalid bearer token.")
         }
 
@@ -141,13 +166,10 @@ enum APIRouter {
             case ("GET", "meetings", 2):
                 let foldersByID = try loadFoldersByID()
                 let limit = request.query["limit"].flatMap(Int.init) ?? 50
-                var meetings = try database.fetchMeetings()
-                if let folderFilter = request.query["folder"] {
-                    meetings = meetings.filter { $0.folderID == folderFilter }
-                }
+                let meetings = try database.fetchMeetings(folderID: request.query["folder"], limit: limit)
                 return .json(
                     200,
-                    meetings.prefix(max(0, limit)).map {
+                    meetings.map {
                         MeetingSummaryDTO($0, folder: $0.folderID.flatMap { foldersByID[$0] })
                     })
 
@@ -162,7 +184,7 @@ enum APIRouter {
                 guard let meeting = try database.fetchMeeting(id: parts[2]) else {
                     return .error(404, "Meeting not found.")
                 }
-                let segments = try database.fetchSegments(meetingID: meeting.id, finalOnly: true)
+                let segments = try database.fetchSegments(meetingID: meeting.id, finalOnly: true, includeWords: false)
                 return .json(200, segments.map(SegmentDTO.init))
 
             case ("GET", "meetings", 4) where parts[3] == "notes":

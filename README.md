@@ -3,7 +3,7 @@
 
   # Grañipa
 
-  **The fully local, open-source meeting recorder, AI notes & Q&A studio, dictation tool, and productivity suite for macOS.**
+  **An open-source macOS workspace for meetings, tasks, notes, projects and dictation.**
 
   ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-blue)
   ![Swift 6](https://img.shields.io/badge/Swift-6-F05423)
@@ -17,9 +17,9 @@
 
 Grañipa records your meetings **without a bot joining the call**, transcribes them on-device, separates speakers and remembers recurring voices, turns rough notes into structured deliverables, lets you **chat with one meeting or your entire meeting archive (`⌘J`)**, and replaces the Mac utilities you keep paying separate subscriptions for — hold-to-talk dictation, clipboard history, screen OCR, and window tiling.
 
-**Local by default. Zero API keys.** Recording, transcription, speaker diarization, voiceprints, and dictation run directly on your Mac. When you ask questions or generate AI notes, Grañipa runs the official `claude`, `codex`, `gemini`, or `grok` CLI signed into the subscription you already pay for — no API keys, no per-token billing, no middleman server.
+**Local by default.** Recording, Apple transcription, speaker separation and commitment review run on your Mac. For AI notes and questions, Grañipa calls the configured `claude`, `codex`, `gemini` or `grok` CLI, which can send meeting content to the provider.
 
-> Current public release: **[2.1.0](../../releases/tag/v2.1.0)** (signed & notarized, Apple Silicon, macOS 26+, automatic Sparkle updates). See what's new in **[CHANGELOG.md](CHANGELOG.md)**. Found a bug? [Open an issue](../../issues).
+> **Local test build 2.3.0 (13)** includes the dedicated Tasks and Notes workspaces, project organizer and agent tools described in the [workspace guide](docs/Workspace.md). The [public 2.1.0 download](../../releases/tag/v2.1.0) predates these changes. See the [changelog](CHANGELOG.md).
 
 <p align="center">
   <img src="docs/home.png" width="760" alt="Grañipa home — meetings organized by day">
@@ -31,6 +31,7 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 |---|---|
 | **🎙 Meetings & Transcripts** | Bot-free dual-channel capture (`Mic` + `System`), post-meeting or live on-device transcription, word-level echo/bleed removal, offline speaker diarization + persistent **Voiceprints**, synchronized `Both`/`Mic`/`System` waveform player, and word-by-word playback highlight & click-to-jump. |
 | **✨ Ask AI (`⌘J`) & AI Notes** | Live streaming Q&A on a single meeting (up to **6.5 hours** of full verbatim context) or across your archive with **`+ Meetings` manual pinning**, persisted conversation history, clickable `[12:34]` citations, 1-click deliverables (`Add to Notes`, `Save .md`, `+N tasks`), templates, and optional per-provider **Model, Reasoning Effort & Codex `Ultrafast` (`gpt-6.2-sol`)** controls. |
+| **Notes, tasks and projects** | Dedicated Notes and Tasks workspaces, linked meetings, Markdown, versions and project summaries. Use Tasks → Review for confirmed delays, check-ins, date suggestions and forgotten commitments. Follow up by person in Waiting on. See the [workspace and agent guide](docs/Workspace.md). |
 | **⌨️ Hold-to-Talk Dictation** | Hold Right `⌥` anywhere on macOS to speak and paste straight into the front app. On-device by default, optional instant LLM text rewrite, WPM & time-saved stats. |
 | **🧰 Mac Productivity** | Clipboard history (`⌥⇧V`), Vision screen OCR (`⌥⇧T`), Emoji viewer (`⌥⇧E`), Stage Manager-aware window snapping & automatic app-window grid tiling (`⌃⌥A`), and a hardware-level **Caps Lock hold macro key** that never toggles capitals by accident. |
 
@@ -51,7 +52,17 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 - **Personal Vocabulary (Glossary)** — add names, acronyms, companies, or domain terms once in *Settings → AI*; Grañipa biases both Apple Speech recognition and every AI prompt with your exact spelling.
 - **Offline speaker diarization & persistent Voiceprints** — splits remote participants into `Speaker 1`, `Speaker 2`, etc. locally with CoreML (`FluidAudio`), infers names from context, and **remembers voices across meetings**: rename a speaker once and their local 256-dim voiceprint automatically labels them in future calls.
 - **Dual-track waveform player & word-level transcript** — listen to **`Both`** channels synchronized together or isolate **`Mic`** / **`System`** at `1×`, `1.5×`, or `2×`. Consecutive lines by the same speaker are grouped into clean dialogue turns; as audio plays, the **exact spoken word highlights live**, and clicking any word inside a turn jumps playback straight to that word's timestamp.
-- **Calendar briefs, Global Tasks & FTS5 search (`⌘K`)** — upcoming Calendar events appear on **Home** with an automatic **Pre-meeting Brief** (the previous summary and open tasks from that recurring series). Filter Home by `All`, `Notes`, `Recordings`, or global `Tasks`, and jump straight to any matching transcript line via SQLite FTS5 instant search.
+- **Calendar briefs, Global Tasks & FTS5 search (`⌘K`)** — upcoming Calendar events appear on **Home** with an automatic **Pre-meeting Brief** (the previous summary and open tasks from that recurring series). Filter Home by `All`, `Notes` or `Recordings`. Open the dedicated Tasks workspace for commitments across meetings. Jump straight to any matching transcript line via SQLite FTS5 instant search.
+
+### Following up after a meeting
+
+Open **Tasks → Review** to check overdue commitments, unconfirmed dates and work with no recent update. **Waiting on** groups delegated work by person. A matching statement can take you back to the conversation. Use **My day** to pin today's priorities without changing their deadlines.
+
+Use **Notes** for independent documents and link them to the relevant meetings. In a project, **Activity → New review note** collects open tasks by owner, decisions and recent meeting links. See [commitment review](docs/Workspace.md#commitment-review) for the controls.
+
+### Project organization
+
+**Projects → Organizer** checks completed meetings against existing projects, linked documents and open commitments. Clear matches can be filed automatically. Review ambiguous suggestions, follow the evidence into the transcript, and confirm any completion yourself. Find projects suggests groups of past meetings and notes for you to review before filing. See [the organizer guide](docs/Workspace.md#meeting-organizer).
 
 ### ✨ Ask AI (`⌘J`) & Structured AI Notes — Zero API Keys
 
@@ -89,7 +100,9 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 - **Emoji & Symbols (`⌥⇧E`)** — quick trigger for the native macOS character viewer.
 - **Stage Manager-aware window management** — snap windows to halves, quarters, or thirds (smartly filling remaining space when a window is already parked on one side), or press `⌃⌥A` to **tile all windows of the frontmost app into an automatic grid** (`2×2`, `3×2`, `4×2`) without covering Stage Manager.
 
-### 🔌 Local REST API & Signed Webhooks
+### 🔌 Local REST API, MCP & Signed Webhooks
+
+- **[Workspace agents](docs/Workspace.md)** — an optional separate token grants read-only or read/write access to notes, tasks, projects and meetings. MCP and REST share one catalog. Both are off by default.
 
 - **Local REST API** — opt-in localhost server (`127.0.0.1:7799`) with bearer-token auth to list meetings, read transcripts/notes, filter by folder, or trigger AI enhancement from your own scripts and agents.
 - **Signed Webhooks** — HMAC-SHA256-signed `POST` events on `meeting.started`, `meeting.completed` (with full transcript), and `notes.enhanced`, backed by a persisted retry queue with exponential backoff.
@@ -101,6 +114,9 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 | Shortcut | Action |
 |---|---|
 | `⌘K` | Instant full-text search across titles, notes & transcripts |
+| `⇧⌘N` | Create a task in Tasks |
+| `⌘N` | Create a note in Notes |
+| `⌘F` | Search the current task or note list |
 | `⌘J` | Open cross-meeting **Ask AI** studio |
 | Hold Right `⌥` | Hold-to-talk dictation into the active app |
 | `⌥⇧V` *(or Macro + V)* | Clipboard history panel |
@@ -130,20 +146,27 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 
 ### Download (recommended)
 
-1. Download **`Granipa-v2.1.0.zip`** from **[Releases](../../releases/latest)**.
+1. Download **`Granipa-v2.1.0.zip`** from **[the 2.1.0 release](../../releases/tag/v2.1.0)**.
 2. Unzip and drag **Grañipa.app** into `/Applications`.
-3. Signed with Developer ID and notarized by Apple — opens cleanly with zero Gatekeeper warnings, and future releases install automatically in-app via **Sparkle** (*Menu Bar → Check for Updates…*).
+3. The public package is signed and notarized. To check for updates, choose **Check for Updates…** from the menu bar.
 
 ### Build from source
 
 ```sh
 git clone https://github.com/Zertyn-Enterprises/granipa.git
 cd granipa
+swift build
+swift test --no-parallel
+```
+
+Maintainers can create a signed app bundle with the following commands.
+
+```sh
 ./Scripts/bundle.sh release
 open "build/Grañipa.app"
 ```
 
-`Scripts/bundle.sh` signs automatically with your Developer ID / Apple Development certificate if present (override via `CODESIGN_ID`), falling back to ad-hoc signing. Using a real certificate is recommended so macOS preserves microphone and system-audio permissions across rebuilds.
+`Scripts/bundle.sh` requires a Developer ID Application certificate for team `R4V252C833` in both configurations. Set `CODESIGN_ID` to an eligible identity name or hash to select it explicitly. The script stops if the certificate is unavailable. See [signing and release instructions](docs/RELEASING.md).
 
 ### First-run permissions
 
@@ -156,22 +179,26 @@ open "build/Grañipa.app"
 | Screen Recording | Screen text OCR (`⌥⇧T`) | First OCR capture |
 | Accessibility | Auto-paste dictation/clipboard & window tiling | First use |
 
-On your first recording per language, macOS downloads the Apple on-device speech model once. On your first multi-speaker meeting, FluidAudio downloads its compact CoreML diarization models (~20 MB) once and runs 100% offline thereafter.
+On your first recording per language, macOS downloads the Apple on-device speech model once. FluidAudio downloads its speaker models on first use and then runs locally.
 
 ---
 
 ## Local REST API & Webhooks
 
-Enable the local server and copy your bearer token in *Settings → Integrations*:
+For agent access use [the workspace guide](docs/Workspace.md). The examples below use the original meeting API and its own token.
+
+Enable the local server in *Settings → Integrations → API*. Supply the original meeting token through the client environment variable `GRANIPA_API_TOKEN`. Replace the meeting ID with an ID from the list response.
 
 ```sh
-TOKEN="your-local-bearer-token"
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7799/v1/meetings
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7799/v1/meetings/<id>/transcript
-curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7799/v1/meetings?folder=<folderId>"
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7799/v1/folders
-curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7799/v1/meetings/<id>/enhance
+MEETING_ID='replace-with-meeting-id'
+granipa_local_api() {
+  printf 'Authorization: Bearer %s\n' "$GRANIPA_API_TOKEN" | curl -fsS -H @- "$@"
+}
+granipa_local_api http://127.0.0.1:7799/v1/meetings
+granipa_local_api "http://127.0.0.1:7799/v1/meetings/$MEETING_ID/transcript"
+granipa_local_api http://127.0.0.1:7799/v1/folders
 ```
+
 
 Verify HMAC-SHA256 webhook signatures just like GitHub webhooks:
 
@@ -186,13 +213,11 @@ valid = hmac.compare_digest(expected, request.headers["X-Granipa-Signature"])
 
 ## Privacy
 
-- **Everything lives in one folder on your Mac:** `~/Library/Application Support/Granipa/` (SQLite WAL database + `.m4a` audio files). Delete that folder and everything is gone.
-- **What leaves your Mac (only when you trigger it):**
-  - Prompts sent to the local AI CLI *you* chose when running `AI Notes` or `Ask AI`.
-  - Webhook payloads sent to URLs *you* configured.
-  - Optional dictation *text* (never audio) sent to your configured rewrite endpoint.
-  - Optional *computer* audio (never your microphone) sent to Muse only if you explicitly switch the meeting engine to Muse.
-- **Zero telemetry, zero analytics, zero accounts.** The only background check is Sparkle's `appcast.xml` update check against GitHub Releases (which you can turn off in Settings).
+- The library, transcripts, notes and recordings live in `~/Library/Application Support/Granipa/`. The agent token is stored separately in Keychain.
+- The meeting organizer, date hints, inactivity review and optional related search run locally. Local agents you authorize can access workspace content within the permissions you grant.
+- AI notes, Ask and speaker naming can send meeting text to the configured provider. Enabled webhooks send event data to the configured URLs.
+- The optional Muse meeting engine receives system audio. Choosing Muse separately for dictation sends dictation audio. Optional dictation rewriting sends text to the configured endpoint.
+- Sparkle can check GitHub Releases for updates.
 
 ## Development
 

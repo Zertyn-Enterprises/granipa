@@ -37,7 +37,8 @@ state: `CONTEXT.md`.
   running-mean re-enrollment on manual rename or LLM naming), and
   `DiarizationService` via FluidAudio 0.15.2 (`.maskSimilarity(threshold: 0.95)`,
   reusing `DiarizationResult.speakerDatabase`, speaker ID normalization `"S1"` → `"1"`).
-  Offline, post-meeting, system channel only.
+  Offline, post-meeting, system channel only. Installed models can load during
+  file transcription when thermal state is nominal and Low Power Mode is off.
 - `LLM/` — subprocess adapters for claude/codex/gemini/grok CLIs (subscription
   auth, `--prompt-file` for grok, stdin for others, cached `checkHealth` probe,
   verified low-latency fast/streaming flags with automatic fallback to base args,
@@ -52,16 +53,27 @@ state: `CONTEXT.md`.
   Notion callout Markdown, single-channel APFS copy or two-channel
   `AVMutableComposition` `.m4a` mix, and shared `copyToPasteboard(_:toast:)`).
 - `API/` — hand-rolled HTTP server on NWListener (localhost + bearer token),
-  `APIRouter` is pure and unit-tested; HMAC-signed webhooks with a persisted
-  retry queue.
+  `APIRouter.route` serves the original meeting API. The async `handle` routes
+  separately authenticated REST and MCP requests to `WorkspaceAPI`. Both use
+  `WorkspaceTool` for schemas and permissions. See `docs/Workspace.md`.
+  HMAC-signed webhooks use a persisted retry queue.
 - `Calendar/`, `Detection/` — EventKit upcoming meetings + `PreMeetingBrief`
   recurring-series matching for `HeroEventCard`; CoreAudio process list polling
   to detect meeting apps using the mic.
 - `Storage/` — `AppDatabase.swift` (GRDB `DatabasePool` WAL, append-only
-  migrations `v1..v12`: `v9-transcript-word-timings` adding `transcriptSegment.words`,
+  migrations `v1..v16`: `v9-transcript-word-timings` adding `transcriptSegment.words`,
   `v9-perf-indexes`, `v10-fts5-search`, `v11-voiceprints` for `speakerVoiceprint`
   and `meetingSpeakerEmbedding`, `v12-ask-history` for `askThread` and
-  `askMessage` persisted Q&A history; optimistic `replaceSegments(_:with:)`) and
+  `askMessage` persisted Q&A history, `v13-search-keys` for stable FTS5 document
+  keys and ordered transcript lookup, `v14-personal-tasks` for independent
+  tasks and `v15-note-workspace` for `noteInfo`, `noteLink`, `noteVersion` and
+  personal task projects. `v16-meeting-organizer` adds `organizerState` for local
+  matching decisions, participant names and evidence, without backfilling. Note text stays in `meeting.notesMarkdown` and
+  projects use `folder`. Meeting and note tasks stay in `meeting.actionItemsJSON`, with
+  `PlannedTask` reading local planning fields and `ActionItem` keeping the
+  legacy API, webhooks, exports and LLM context limited to text, owner and done.
+  Workspace reads also include scheduling, keeping private task comments local.
+  Optimistic `replaceSegments(_:with:)`) and
   `AudioStorage.swift` (disk usage inspection + selective `.m4a` purge preserving
   transcripts/notes).
 - `AppState.swift` — MainActor orchestrator: recording, meeting list, search/Ask
@@ -69,25 +81,40 @@ state: `CONTEXT.md`.
   enhancement, and thin entry points forwarding to `MeetingProcessor.swift`,
   which runs one job at a time: transcript (with live `%` progress and per-word
   timings via `TranscriptWords`) -> speaker-bleed cleanup (`EchoBleedFilter`,
-  backed up to `transcript-backups/`) -> diarize -> enhance -> ready + webhooks.
+  backed up to `transcript-backups/`) -> diarize -> enhance -> organize -> ready.
+  The notes-enhanced and completion webhooks include any automatic assignment.
+- `Models/MeetingOrganizer.swift`, `Storage/OrganizerStore.swift` and
+  `UI/OrganizerView.swift` match new meetings locally and review earlier tasks,
+  with explicit confirmation of completion. See `docs/Workspace.md` for controls.
+- `Models/TaskReview.swift` classifies open commitments for Home, Tasks and
+  agent reads. Only a confirmed due date can make a task overdue.
+  `AppState.checkTaskHistory()` shares a read-only scan of older meetings.
+  Saved organizer decisions take precedence. `Models/ProjectSuggestion.swift`
+  applies selected project assignments together in a database transaction.
+- `Storage/RelatedSearch.swift` adds optional on-device sentence matches to
+  exact search. `Models/ProjectBrief.swift` builds review notes from project
+  tasks and explicit decisions and handles internal Markdown note links.
 - `UI/` — minimal matte monochrome shell (`Theme` + shared `Components.swift`:
   `ThinProgressBar`, `InlineNoticeBanner`, `IconActionButton`, `DropdownMenuChip`,
   `SearchFieldBar`, `StatefulCopyButton`, `ThinkingShimmer`, `UnderlinedTabStrip`,
   `HoverTimestampSwap`, `PulsingDot`, `PixelGridLoader`, `AgentLoadingState`,
   `ElapsedClockText`, `AnimatedStatusBadge`, `FloatingPanelController`,
-  `StatusOverlayHost`, `TaskSupport`): `MainWindow`, `HomeView` (`All` / `Notes` /
-  `Recordings` / `Tasks` filters + expandable pre-meeting briefs + streaming
-  cross-meeting `Ask` sheet + pending-enhance bar), Dictation library,
+  `StatusOverlayHost`): `MainWindow`, `HomeView` (`All` / `Notes` /
+  `Recordings` filters + expandable pre-meeting briefs + streaming
+  cross-meeting `Ask` sheet + pending-enhance bar), `TasksView` (personal,
+  daily plan, follow-ups by assignee, unassigned, all open, completed, local
+  priorities and linked notes), `NotesView` and `NoteEditor` (Markdown,
+  saved versions, project and tag filters, meeting links), Dictation library,
   `MeetingDetailView` (dual-track `Both`/`Mic`/`System` waveform playback,
   `Overview`, `AI Notes`, `Transcript` with grouped speaker turns & 1-click
-  rename + voiceprint enrollment, `Action Items`, streaming `Ask` with persisted
+  rename + voiceprint enrollment, `Tasks`, streaming `Ask` with persisted
   history, `Notes`, export menus, language picker & mismatch recovery),
-  responsive custom in-app `SettingsView`. Sidebar destinations remain `Home`
-  and `Dictation` only.
+  responsive custom in-app `SettingsView`. Sidebar destinations are `Home`,
+  `Tasks`, `Notes` and `Dictation` in that order.
 - `System/` — hotkeys/macro key (`CapsLockRemap` HID F18 remap so Caps Lock
   works on hold without toggling capitals, `HyperKeyMonitor`, `ShortcutHub`),
-  Sparkle, permission health, window manager (snapping + Stage Manager-aware
-  app-window grid tiling). Battery control was removed (macOS 27 blocks SMC
+  `TaskSupport` for cancellable background work, Sparkle, permission health,
+  window manager (snapping + Stage Manager-aware app-window grid tiling). Battery control was removed (macOS 27 blocks SMC
   charge keys and macOS includes native charge limiting); `LegacyBatteryHelper`
   unregisters older root daemons using the bundled plist and no-op
   `GranipaBatteryHelper` stub.

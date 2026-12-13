@@ -49,7 +49,7 @@ enum LibraryCopy {
         case .all:
             return EmptyCopy(
                 icon: "calendar.badge.plus",
-                title: inFolder ? "No meetings in this folder" : "No meetings yet",
+                title: inFolder ? "No meetings in this project" : "No meetings yet",
                 message: inFolder
                     ? "Move a meeting here from its row menu, or record a new one."
                     : "Record a meeting or start a quick note. Transcripts and notes land here.",
@@ -58,7 +58,7 @@ enum LibraryCopy {
         case .notes:
             return EmptyCopy(
                 icon: "square.and.pencil",
-                title: inFolder ? "No notes in this folder" : "No notes yet",
+                title: inFolder ? "No notes in this project" : "No notes yet",
                 message: inFolder
                     ? "Move a meeting here from its row menu, or start a quick note."
                     : "Quick notes and meeting notes show up here.",
@@ -67,19 +67,12 @@ enum LibraryCopy {
         case .recordings:
             return EmptyCopy(
                 icon: "waveform",
-                title: inFolder ? "No recordings in this folder" : "No recordings yet",
+                title: inFolder ? "No recordings in this project" : "No recordings yet",
                 message: inFolder
                     ? "Move a recording here from its row menu, or record a new one."
                     : "Record a meeting to capture mic and system audio files here.",
                 showsQuickNote: false,
                 showsRecord: true)
-        case .tasks:
-            return EmptyCopy(
-                icon: "checkmark.circle",
-                title: inFolder ? "No tasks in this folder" : "No action items yet",
-                message: "Action items extracted from your meetings will appear here.",
-                showsQuickNote: false,
-                showsRecord: false)
         }
     }
 
@@ -98,6 +91,24 @@ enum LibraryCopy {
             }
         }
         return nil
+    }
+
+    /// Bring a match buried in the notes into the two visible lines.
+    static func matchingExcerpt(in meeting: Meeting, query: String) -> String? {
+        if !query.isEmpty {
+            for source in [meeting.summary, meeting.enhancedNotesMarkdown, meeting.notesMarkdown] {
+                guard let source,
+                    let match = source.range(of: query, options: [.caseInsensitive, .diacriticInsensitive])
+                else { continue }
+                let start = source.index(match.lowerBound, offsetBy: -42, limitedBy: source.startIndex)
+                    ?? source.startIndex
+                let text = source[start...].prefix(220).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                return start == source.startIndex ? text : "…\(text)"
+            }
+        }
+        return excerpt(
+            summary: meeting.summary, enhancedNotesMarkdown: meeting.enhancedNotesMarkdown,
+            notesMarkdown: meeting.notesMarkdown)
     }
 
     static func plainLines(from markdown: String, maxLines: Int = Int.max) -> [String] {
@@ -154,10 +165,12 @@ struct LibraryMetaRow: View {
     var folder: String? = nil
     var hasAINotes = false
     var hasAudio = false
+    var hasTranscript: Bool? = nil
     var openActionItems = 0
     var duration: String? = nil
 
     var body: some View {
+        let parts = inlineParts
         HStack(spacing: 6) {
             if let status, !status.isEmpty {
                 HStack(spacing: 5) {
@@ -169,18 +182,25 @@ struct LibraryMetaRow: View {
                         .foregroundStyle(statusColor)
                         .lineLimit(1)
                 }
-                if !inlineParts.isEmpty {
+                if !parts.isEmpty {
                     Text("·")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.textTertiary)
                 }
             }
-            if !inlineParts.isEmpty {
-                Text(inlineParts.joined(separator: " · "))
+            if !parts.isEmpty {
+                Text(parts.joined(separator: " · "))
                     .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .monospacedDigit()
+            }
+            if openActionItems > 0 {
+                Label(openActionItems == 1 ? "1 task" : "\(openActionItems) tasks", systemImage: "checklist")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary.opacity(0.85))
+                    .fixedSize()
+                    .padding(.leading, 4)
             }
         }
     }
@@ -191,26 +211,62 @@ struct LibraryMetaRow: View {
         if let folder, !folder.isEmpty { parts.append(folder) }
         if hasAINotes {
             parts.append("AI notes")
+        } else if hasTranscript == true {
+            parts.append("Transcript")
         } else if hasAudio {
-            parts.append("Audio")
-        }
-        if openActionItems > 0 {
-            parts.append(openActionItems == 1 ? "1 task" : "\(openActionItems) tasks")
+            parts.append(hasTranscript == false ? "Audio only" : "Audio")
         }
         return parts
     }
 }
 
+private struct ProjectShortcuts: View {
+    @Environment(AppState.self) private var app
+    let projectID: String
+    @State private var showActivity = false
+
+    var body: some View {
+        let counts = app.projectCounts(projectID)
+        HStack(spacing: 10) {
+            shortcut("Activity", counts.meetings, "clock.arrow.circlepath") { showActivity = true }
+            shortcut("Notes", counts.notes, "square.and.pencil") { app.showProjectNotes(projectID) }
+            shortcut("Open tasks", counts.open, "checklist") { app.showProjectTasks(projectID) }
+            shortcut("My tasks", counts.mine, "person") { app.showProjectTasks(projectID, scope: .mine) }
+            shortcut("Waiting on", counts.waiting, "clock") { app.showProjectTasks(projectID, scope: .waiting) }
+        }
+        .sheet(isPresented: $showActivity) { ProjectBriefView(id: projectID) }
+    }
+
+    private func shortcut(_ label: String, _ count: Int, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Image(systemName: icon).foregroundStyle(Theme.accentLight)
+                    Text(label).lineLimit(1).foregroundStyle(Theme.textSecondary)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(Theme.textTertiary)
+                }
+                .font(.system(size: 12, weight: .medium))
+                Text("\(count)").font(Theme.pageTitleFont).monospacedDigit()
+            }
+            .padding(14).card()
+        }
+        .buttonStyle(.plain)
+        .hoverHighlight(cornerRadius: Theme.radiusM)
+    }
+}
+
 struct HomeView: View {
+    @AppStorage("meetingOrganizer") private var organizer = OrganizerMode.automatic.rawValue
     @Environment(AppState.self) private var app
     @Environment(\.openAISettings) private var openAISettings
-    @State private var searchResults: [Meeting] = []
-    @State private var searchHitsByMeeting: [String: MeetingSearchHit] = [:]
-    @State private var searchInFlight = false
+    @State private var library = HomeLibraryCache()
+    @State private var searchResponse: LibrarySearchResponse?
+    @State private var retry = 0
     @State private var fileStatuses: [String: RecordingFileStatus] = [:]
-    @State private var segmentMeetingIDs: Set<String> = []
-    @State private var showCompletedTasks = false
+    @State private var segmentMeetingIDs: Set<String>?
     @State private var showLibraryAsk = false
+    @State private var includeRelated = false
     @State private var deletingMeetingID: String?
 
     private var isSearching: Bool { MeetingLibrary.isSearching(app.searchQuery) }
@@ -233,40 +289,30 @@ struct HomeView: View {
         let searching = isSearching
         let filter = selectedFilter
         let folder = activeFolder
-        let base = MeetingLibrary.libraryBase(
-            meetings: app.meetings,
-            searchResults: searchResults,
-            isSearching: searching)
-        let scoped: [Meeting] =
-            if let folderID = app.selectedFolderID {
-                base.filter { $0.folderID == folderID }
-            } else {
-                base
-            }
-        let counts = HomeFilterCounts.compute(from: scoped)
-        let shown = MeetingLibrary.shown(
-            in: base,
-            filter: filter,
-            folderID: app.selectedFolderID)
+        let query = app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searchKey = LibrarySearchKey(
+            query: query, revision: searching ? app.libraryRevision : 0, retry: retry, related: includeRelated, folderID: folder?.id)
+        let response = searchResponse?.query == query ? searchResponse : nil
+        let hits = response?.hits ?? [:]
+        let snapshot = library.snapshot(
+            meetings: app.meetings, search: searching ? hits : nil,
+            folderID: app.selectedFolderID, filter: filter)
+        let scoped = snapshot.scoped
+        let shown = snapshot.shown
         let phase = LibraryListPhase.resolve(
-            isEmpty: shown.isEmpty,
-            isSearching: searching,
-            searchInFlight: searchInFlight)
-        let groups = phase == .rows ? MeetingLibrary.dayGroups(from: shown) : []
-        let paths = filter == .recordings ? MeetingLibrary.recordingPaths(in: shown) : []
+            isEmpty: shown.isEmpty, isSearching: searching, searchInFlight: response == nil)
+        let groups = snapshot.groups
+        let paths = snapshot.paths
         let title = LibraryCopy.homeTitle(isSearching: searching, folderName: folder?.name)
         let events = upcomingEvents
-        let pendingEnhanceIDs: [String] =
-            scoped
-            .filter { m in
-                m.status == .ready
-                    && !(m.enhancedNotesMarkdown?.contains(where: { !$0.isWhitespace }) == true)
-                    && segmentMeetingIDs.contains(m.id)
-                    && !app.enhancingMeetingIDs.contains(m.id)
-                    && app.processingMeetingID != m.id
-            }
-            .map(\.id)
-        let statusSignature = "\(app.meetings.count)|\(app.processingMeetingID ?? "")|\(app.enhancingMeetingIDs.count)"
+        let pendingEnhanceIDs = searching ? [] : scoped.compactMap { meeting -> String? in
+            guard meeting.status == .ready, !meeting.hasEnhancedNotes,
+                segmentMeetingIDs?.contains(meeting.id) == true, !app.enhancingMeetingIDs.contains(meeting.id),
+                app.processingMeetingID != meeting.id
+            else { return nil }
+            return meeting.id
+        }
+        let statusSignature = "\(app.meetings.count)|\(app.processingMeetingID ?? "")"
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -274,23 +320,38 @@ struct HomeView: View {
                     title: title,
                     onAsk: !scoped.isEmpty && !searching ? { showLibraryAsk = true } : nil
                 )
-                .padding(.bottom, 18)
+                .padding(.bottom, searching ? 4 : 18)
+                if searching {
+                    HStack {
+                        Text(searchSummary(folder: folder, count: scoped.count, response: response))
+                            .foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        Spacer()
+                        Toggle("Related results", isOn: $includeRelated).toggleStyle(.switch).controlSize(.small)
+                            .help("Also find similar titles, notes and summaries using an on-device language model.")
+                    }
+                    .font(.system(size: 13)).padding(.bottom, 18)
+                }
 
+                if let folder, !searching {
+                    ProjectShortcuts(projectID: folder.id)
+                        .padding(.bottom, 20)
+                }
+                if !searching { ReviewSummary(projectID: folder?.id) }
                 HomeLibraryFilterStrip(
                     selection: filter,
-                    counts: counts,
+                    counts: snapshot.counts,
                     onSelect: selectFilter)
                 .padding(.bottom, 20)
 
-                if let issue = app.aiProviderIssue, !app.dismissedProviderIssue {
+                if !searching, let issue = app.aiProviderIssue, !app.dismissedProviderIssue {
                     aiAuthNoticeBanner(issue)
                         .padding(.bottom, 16)
-                } else if !searching, filter != .tasks,
+                } else if !searching,
                     let progress = app.batchEnhanceProgress
                 {
                     batchEnhanceProgressBanner(current: progress.current, total: progress.total)
                         .padding(.bottom, 16)
-                } else if !searching, filter != .tasks, !pendingEnhanceIDs.isEmpty {
+                } else if !searching, !pendingEnhanceIDs.isEmpty {
                     pendingEnhanceBanner(ids: pendingEnhanceIDs)
                         .padding(.bottom, 16)
                 }
@@ -302,6 +363,7 @@ struct HomeView: View {
                     let event = events.first
                 {
                     HeroEventCard(event: event, remainingTodayCount: max(0, events.count - 1))
+                        .id(event)
                         .padding(.bottom, 22)
                 }
 
@@ -309,56 +371,55 @@ struct HomeView: View {
                 case .pending:
                     LibraryPendingSearch()
                 case .empty:
-                    let copy = LibraryCopy.emptyCopy(
-                        isSearching: searching,
-                        query: app.searchQuery,
-                        filter: filter,
-                        folderName: folder?.name)
-                    emptyState(copy)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 56)
-                case .rows:
-                    if filter == .tasks {
-                        HomeTasksView(
-                            meetings: shown,
-                            showCompleted: $showCompletedTasks)
+                    if response?.failed == true {
+                        InlineNoticeBanner(
+                            text: "Couldn’t search the library. Your meetings are unchanged.",
+                            actionTitle: "Retry",
+                            onAction: { searchResponse = nil; retry &+= 1 })
                     } else {
-                        ForEach(groups, id: \.day) { group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                DaySectionHeader(
-                                    title: Theme.dayHeader(group.day),
-                                    count: group.meetings.count)
-                                VStack(spacing: 0) {
-                                    ForEach(Array(group.meetings.enumerated()), id: \.element.id) {
-                                        index, meeting in
-                                        switch filter {
-                                        case .all:
-                                            HomeMeetingRow(
-                                                meeting: meeting,
-                                                searchHit: searching
-                                                    ? searchHitsByMeeting[meeting.id] : nil,
-                                                searchQuery: searching ? app.searchQuery : "")
-                                        case .notes:
-                                            NotesLibraryRow(meeting: meeting)
-                                        case .recordings:
-                                            FilesLibraryRow(
-                                                meeting: meeting, fileStatuses: fileStatuses)
-                                        case .tasks:
-                                            EmptyView()
-                                        }
-                                        if index < group.meetings.count - 1 {
-                                            Rectangle()
-                                                .fill(Theme.borderSubtle)
-                                                .frame(height: 1)
-                                                .padding(.leading, 62)
-                                        }
+                        emptyState(
+                            LibraryCopy.emptyCopy(
+                                isSearching: searching, query: query, filter: filter,
+                                folderName: folder?.name),
+                            matchesInScope: scoped.count, matchesAnywhere: hits.count)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 56)
+                    }
+                case .rows:
+                    ForEach(groups, id: \.day) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            DaySectionHeader(
+                                title: Theme.dayHeader(group.day),
+                                count: group.meetings.count)
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.meetings.enumerated()), id: \.element.id) {
+                                    index, meeting in
+                                    switch filter {
+                                    case .all:
+                                        HomeMeetingRow(
+                                            meeting: meeting,
+                                            openTasks: app.taskCatalog.openCounts[meeting.id, default: 0],
+                                            hasTranscript: segmentMeetingIDs?.contains(meeting.id),
+                                            searchHit: hits[meeting.id],
+                                            searchQuery: query)
+                                    case .notes:
+                                        NotesLibraryRow(meeting: meeting)
+                                    case .recordings:
+                                        FilesLibraryRow(
+                                            meeting: meeting, fileStatuses: fileStatuses)
+                                    }
+                                    if index < group.meetings.count - 1 {
+                                        Rectangle()
+                                            .fill(Theme.borderSubtle)
+                                            .frame(height: 1)
+                                            .padding(.leading, 62)
                                     }
                                 }
-                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-                                .card(cornerRadius: Theme.radiusM)
                             }
-                            .padding(.top, group.day == groups.first?.day ? 0 : 22)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
+                            .card(cornerRadius: Theme.radiusM)
                         }
+                        .padding(.top, group.day == groups.first?.day ? 0 : 22)
                     }
                 }
             }
@@ -375,36 +436,45 @@ struct HomeView: View {
                 folderID: folder?.id,
                 meetings: scoped)
         }
+        .task(id: organizer + statusSignature) {
+            if !app.recorder.isBusy && app.processingMeetingID == nil { await app.checkTaskHistory() }
+        }
         .task(id: statusSignature) {
             guard let db = app.database else { return }
             let ids = await Task.detached(priority: .utility) {
-                (try? db.meetingIDsWithFinalSegments()) ?? []
+                try? db.meetingIDsWithFinalSegments()
             }.value
             guard !Task.isCancelled else { return }
             segmentMeetingIDs = ids
         }
-        .task(id: app.searchQuery) {
-            let query = app.searchQuery
-            guard MeetingLibrary.isSearching(query), let db = app.database else {
-                searchResults = []
-                searchHitsByMeeting = [:]
-                searchInFlight = false
-                return
+        .task(id: searchKey) {
+            guard searching else { searchResponse = nil; return }
+            do {
+                try await Task.sleep(for: .milliseconds(160))
+                guard let db = app.database else {
+                    searchResponse = LibrarySearchResponse(query: query, failed: true)
+                    return
+                }
+                var results = try await db.searchMeetingHits(query: query)
+                var unavailable = false
+                if searchKey.related {
+                    let matches = try await RelatedSearch.shared.find(query, in: app.meetings.filter {
+                        folder == nil || $0.folderID == folder?.id
+                    }, excluding: Set(results.map { $0.meeting.id }))
+                    results += matches ?? []
+                    unavailable = matches == nil
+                }
+                guard MeetingLibrary.acceptSearch(
+                    finishedQuery: query,
+                    currentQuery: app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines),
+                    cancelled: Task.isCancelled)
+                else { return }
+                searchResponse = LibrarySearchResponse(
+                    query: query, hits: Dictionary(uniqueKeysWithValues: results.map { ($0.meeting.id, $0) }), unavailable: unavailable)
+            } catch {
+                guard !Task.isCancelled else { return }
+                searchResponse = LibrarySearchResponse(query: query, failed: true)
             }
-            searchInFlight = true
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            let hits = await TaskSupport.runDetached(priority: .userInitiated) {
-                (try? db.searchMeetingHits(query: query)) ?? []
-            }
-            guard MeetingLibrary.acceptSearch(
-                finishedQuery: query,
-                currentQuery: app.searchQuery,
-                cancelled: Task.isCancelled)
-            else { return }
-            searchResults = hits.map(\.meeting)
-            searchHitsByMeeting = Dictionary(uniqueKeysWithValues: hits.map { ($0.meeting.id, $0) })
-            searchInFlight = false
         }
         .task(id: paths) {
             guard !paths.isEmpty else {
@@ -461,7 +531,7 @@ struct HomeView: View {
     }
 
     private func batchEnhanceProgressBanner(current: Int, total: Int) -> some View {
-        let ratio = CGFloat(max(0, current)) / CGFloat(max(1, total))
+        let ratio = CGFloat(max(0, current - 1)) / CGFloat(max(1, total))
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 9) {
                 PixelGridLoader(variant: .drive, cellSize: 2.8, gap: 1.1, color: Theme.accentLight)
@@ -480,14 +550,47 @@ struct HomeView: View {
         .card(cornerRadius: Theme.radiusS)
     }
 
-    private func emptyState(_ empty: LibraryCopy.EmptyCopy) -> some View {
+    private func searchSummary(
+        folder: Folder?, count: Int, response: LibrarySearchResponse?
+    ) -> String {
+        let scope = folder?.name ?? "All meetings"
+        guard let response, !response.failed else { return scope }
+        if response.unavailable { return "Exact results only · language model unavailable" }
+        let label = count == 1 ? "1 match" : "\(count) matches"
+        return "\(label) · \(folder?.name ?? "Titles, notes and transcripts")"
+    }
+
+    private func emptyState(
+        _ empty: LibraryCopy.EmptyCopy, matchesInScope: Int, matchesAnywhere: Int
+    ) -> some View {
         VStack(spacing: 14) {
-            EmptyStateView(icon: empty.icon, title: empty.title, message: empty.message)
+            if isSearching {
+                if matchesInScope > 0 {
+                    EmptyStateView(icon: empty.icon, title: "No matches in \(selectedFilter.title)")
+                    Button("Show all matches") { selectFilter(.all) }
+                        .granipaSecondaryControl()
+                } else if matchesAnywhere > 0 {
+                    EmptyStateView(icon: empty.icon, title: "No matches in this project")
+                    Button("Search all meetings") {
+                        app.selectedFolderID = nil
+                        selectFilter(.all)
+                    }
+                    .granipaSecondaryControl()
+                } else {
+                    EmptyStateView(
+                        icon: empty.icon, title: empty.title,
+                        message: "Try a shorter word or a phrase from the transcript.")
+                    Button("Clear search") { app.searchQuery = "" }
+                        .granipaSecondaryControl()
+                }
+            } else {
+                EmptyStateView(icon: empty.icon, title: empty.title, message: empty.message)
+            }
             if empty.showsQuickNote || empty.showsRecord {
                 HStack(spacing: 8) {
                     if empty.showsQuickNote {
                         Button {
-                            app.createMeeting()
+                            app.newNote(projectID: app.selectedFolderID)
                         } label: {
                             Label("Quick note", systemImage: "plus")
                                 .font(.system(size: 13, weight: .medium))
@@ -513,25 +616,78 @@ struct HomeView: View {
     }
 }
 
+private struct LibrarySearchKey: Equatable {
+    let query: String
+    let revision: Int
+    let retry: Int
+    let related: Bool
+    let folderID: String?
+}
+
+private struct LibrarySearchResponse {
+    let query: String
+    var hits: [String: MeetingSearchHit] = [:]
+    var unavailable = false
+    var failed = false
+}
+
+/// Keep expensive JSON decoding and day grouping out of progress, clock,
+/// hover and file-status updates. Use the current library for mutable fields
+/// (e.g. task toggles during search), and search results only for membership.
+@MainActor
+private final class HomeLibraryCache {
+    struct Snapshot {
+        let scoped: [Meeting]
+        let counts: HomeFilterCounts
+        let shown: [Meeting]
+        let groups: [(day: Date, meetings: [Meeting])]
+        let paths: [String]
+    }
+
+    private var inputs: (meetings: [Meeting], search: [String: MeetingSearchHit]?, folder: String?, filter: HomeLibraryFilter)?
+    private var cached: Snapshot?
+
+    func snapshot(
+        meetings: [Meeting], search: [String: MeetingSearchHit]?, folderID: String?, filter: HomeLibraryFilter
+    ) -> Snapshot {
+        if let inputs, let cached, inputs.filter == filter, inputs.folder == folderID,
+            inputs.meetings == meetings, inputs.search == search
+        {
+            return cached
+        }
+        let matches = search.map { hits in meetings.filter { hits[$0.id] != nil } } ?? []
+        let base = MeetingLibrary.libraryBase(
+            meetings: meetings, searchResults: matches, isSearching: search != nil)
+        let scoped = folderID.map { id in base.filter { $0.folderID == id } } ?? base
+        let counts = HomeFilterCounts.compute(from: scoped)
+        let shown = MeetingLibrary.shown(
+            in: scoped, filter: filter, folderID: nil)
+        let snapshot = Snapshot(
+            scoped: scoped, counts: counts, shown: shown,
+            groups: MeetingLibrary.dayGroups(from: shown),
+            paths: filter == .recordings ? MeetingLibrary.recordingPaths(in: shown) : [])
+        inputs = (meetings, search, folderID, filter)
+        cached = snapshot
+        return snapshot
+    }
+}
+
 private struct HomeFilterCounts {
     let all: Int
     let notes: Int
     let recordings: Int
-    let openTasks: Int
 
     func value(for filter: HomeLibraryFilter) -> Int {
         switch filter {
         case .all: all
         case .notes: notes
         case .recordings: recordings
-        case .tasks: openTasks
         }
     }
 
     static func compute(from meetings: [Meeting]) -> HomeFilterCounts {
         var notesCount = 0
         var recordingsCount = 0
-        var openTasksCount = 0
         for m in meetings {
             let hasAudio = m.audioMicPath != nil || m.audioSystemPath != nil
             if m.status == .recording || hasAudio {
@@ -542,15 +698,8 @@ private struct HomeFilterCounts {
             {
                 notesCount += 1
             }
-            if let json = m.actionItemsJSON, json.count > 2 {
-                openTasksCount += ActionItem.decodeList(from: json).count { $0.done != true }
-            }
         }
-        return HomeFilterCounts(
-            all: meetings.count,
-            notes: notesCount,
-            recordings: recordingsCount,
-            openTasks: openTasksCount)
+        return HomeFilterCounts(all: meetings.count, notes: notesCount, recordings: recordingsCount)
     }
 }
 
@@ -574,114 +723,13 @@ private struct HomeLibraryFilterStrip: View {
     }
 }
 
-/// Global open action items grouped by meeting, checkable inline.
-private struct HomeTasksView: View {
-    @Environment(AppState.self) private var app
-    let meetings: [Meeting]
-    @Binding var showCompleted: Bool
-
-    private struct GroupEntry: Identifiable {
-        let meeting: Meeting
-        let items: [(index: Int, item: ActionItem)]
-        var id: String { meeting.id }
-    }
-
-    var body: some View {
-        let allPairs: [(meeting: Meeting, items: [ActionItem])] = meetings.compactMap { m in
-            let list = ActionItem.decodeList(from: m.actionItemsJSON)
-            return list.isEmpty ? nil : (m, list)
-        }
-        let openTotal = allPairs.reduce(0) { $0 + $1.items.count { $0.done != true } }
-        let completedTotal = allPairs.reduce(0) { $0 + $1.items.count { $0.done == true } }
-        let visibleGroups: [GroupEntry] = allPairs.compactMap { pair in
-            let filtered = pair.items.enumerated()
-                .filter { showCompleted || $0.element.done != true }
-                .map { (index: $0.offset, item: $0.element) }
-            return filtered.isEmpty ? nil : GroupEntry(meeting: pair.meeting, items: filtered)
-        }
-
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Text(openTotal == 1 ? "1 open task" : "\(openTotal) open tasks")
-                    .font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
-                if completedTotal > 0 {
-                    Text("· \(completedTotal) completed")
-                        .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                Spacer()
-                if completedTotal > 0 {
-                    Toggle("Show completed", isOn: $showCompleted)
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-
-            if visibleGroups.isEmpty {
-                EmptyStateView(
-                    icon: "checkmark.circle",
-                    title: "All caught up",
-                    message: "No open action items left across these meetings.")
-                .padding(.top, 44)
-            } else {
-                ForEach(visibleGroups) { group in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            app.selectedMeetingID = group.meeting.id
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(group.meeting.title)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .lineLimit(1)
-                                Text("· \(LibraryCopy.dateLabel(group.meeting.createdAt))")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.textTertiary)
-                                Spacer(minLength: 6)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Theme.textTertiary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        VStack(spacing: 0) {
-                            ForEach(Array(group.items.enumerated()), id: \.element.index) { pos, pair in
-                                ActionItemRow(item: pair.item) {
-                                    app.toggleActionItem(
-                                        meetingID: group.meeting.id, index: pair.index)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 11)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .hoverHighlight(cornerRadius: 0)
-                                if pos < group.items.count - 1 {
-                                    Rectangle()
-                                        .fill(Theme.borderSubtle)
-                                        .frame(height: 1)
-                                        .padding(.leading, 40)
-                                }
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-                        .card(cornerRadius: Theme.radiusM)
-                    }
-                }
-            }
-        }
-    }
-}
-
 private struct HeroEventCard: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let event: CalendarMeeting
     var remainingTodayCount = 0
     @State private var showBrief = false
+    @State private var brief: PreMeetingBrief?
 
     private var isHappeningNow: Bool {
         let now = Date.now
@@ -696,7 +744,7 @@ private struct HeroEventCard: View {
     }
 
     var body: some View {
-        let brief = PreMeetingBrief.match(for: event, in: app.meetings)
+        let revision = app.libraryRevision
         VStack(spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .center, spacing: 0) {
@@ -772,6 +820,14 @@ private struct HeroEventCard: View {
             }
         }
         .card(cornerRadius: Theme.radiusM)
+        .task(id: revision) {
+            let meetings = app.meetings
+            let match = await TaskSupport.runDetached {
+                PreMeetingBrief.match(for: event, in: meetings)
+            }
+            guard !Task.isCancelled else { return }
+            brief = match
+        }
     }
 
     private func preMeetingBriefStrip(_ brief: PreMeetingBrief) -> some View {
@@ -879,6 +935,7 @@ struct MeetingRowShell<Middle: View>: View {
     let fallbackIcon: String
     var liveIndicatorColor: Color? = nil
     var showQuickActions = false
+    var searchQuery = ""
     let onOpen: () -> Void
     @ViewBuilder var middle: () -> Middle
     let meta: LibraryMetaRow
@@ -903,7 +960,9 @@ struct MeetingRowShell<Middle: View>: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .center, spacing: 10) {
-                        Text(meeting.title)
+                        TranscriptWordLayout.renderText(
+                            text: meeting.title, words: nil, activeTime: nil,
+                            enableWordLinks: false, highlightQuery: searchQuery)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
@@ -943,25 +1002,26 @@ struct MeetingRowShell<Middle: View>: View {
 private struct HomeMeetingRow: View {
     @Environment(AppState.self) private var app
     let meeting: Meeting
+    let openTasks: Int
+    let hasTranscript: Bool?
     var searchHit: MeetingSearchHit? = nil
     var searchQuery: String = ""
 
     var body: some View {
         let folder = app.folder(for: meeting)
         let phase = app.pipelinePhase(for: meeting)
-        let openTasks = meeting.actionItemsJSON.map { json in
-            json.count > 2 ? ActionItem.decodeList(from: json).count { $0.done != true } : 0
-        } ?? 0
-        let excerpt = LibraryCopy.excerpt(
-            summary: meeting.summary,
-            enhancedNotesMarkdown: meeting.enhancedNotesMarkdown,
-            notesMarkdown: meeting.notesMarkdown)
+        let stage = app.processingStage(for: meeting.id)
+        let progress = app.processingProgress(for: meeting.id)
+        let excerpt = searchHit?.matchedSnippet == nil
+            ? LibraryCopy.matchingExcerpt(in: meeting, query: searchQuery)
+            : nil
 
         MeetingRowShell(
             meeting: meeting,
             fallbackIcon: meeting.hasAudio ? "waveform" : "square.and.pencil",
             liveIndicatorColor: phase.isLive ? phase.color : nil,
             showQuickActions: true,
+            searchQuery: searchQuery,
             onOpen: {
                 if let segID = searchHit?.matchedSegmentID {
                     app.openMeeting(
@@ -972,10 +1032,14 @@ private struct HomeMeetingRow: View {
                             seconds: searchHit?.matchedStartSeconds,
                             highlightQuery: searchQuery))
                 } else {
-                    app.selectedMeetingID = meeting.id
+                    app.openSource(meeting.id)
                 }
             },
             middle: {
+                if searchHit?.related == true {
+                    Label("Related by meaning", systemImage: "sparkle")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accentLight)
+                }
                 if let snippet = searchHit?.matchedSnippet,
                     let start = searchHit?.matchedStartSeconds
                 {
@@ -985,15 +1049,19 @@ private struct HomeMeetingRow: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(speaker.isEmpty ? stamp : "\(stamp) · \(speaker)")
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(Theme.accent.opacity(0.9))
-                        Text("“\(snippet)”")
+                            .foregroundStyle(Theme.accentLight)
+                        TranscriptWordLayout.renderText(
+                            text: "“\(snippet)”", words: nil, activeTime: nil,
+                            enableWordLinks: false, highlightQuery: searchQuery)
                             .font(.system(size: 12.5))
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else if let excerpt {
-                    Text(excerpt)
+                    TranscriptWordLayout.renderText(
+                        text: excerpt, words: nil, activeTime: nil,
+                        enableWordLinks: false, highlightQuery: searchQuery)
                         .font(.system(size: 13))
                         .lineSpacing(2)
                         .foregroundStyle(Theme.textSecondary)
@@ -1002,11 +1070,14 @@ private struct HomeMeetingRow: View {
                 }
             },
             meta: LibraryMetaRow(
-                status: phase.isLive ? phase.label : nil,
+                status: stage.map { stage in
+                    stage.title + (progress.map { " \(Int(($0 * 100).rounded()))%" } ?? "")
+                } ?? (phase.isLive ? phase.label : nil),
                 statusColor: phase.color,
                 folder: folder?.name,
                 hasAINotes: meeting.hasEnhancedNotes,
                 hasAudio: meeting.hasAudio,
+                hasTranscript: phase.isLive ? nil : hasTranscript,
                 openActionItems: openTasks,
                 duration: MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)))
     }
@@ -1073,8 +1144,8 @@ struct MeetingRowContextMenu: View {
     let meeting: Meeting
 
     var body: some View {
-        Menu("Move to folder") {
-            Button("No folder") {
+        Menu("Move to project") {
+            Button("No project") {
                 app.moveMeeting(meetingID: meeting.id, toFolder: nil)
             }
             ForEach(app.folders) { folder in
@@ -1118,8 +1189,13 @@ private struct MeetingDeletionConfirmation: ViewModifier {
         ) { id in
             Button("Delete", role: .destructive) { app.deleteMeeting(id: id) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The recording, transcript, and notes will be removed.")
+        } message: { id in
+            let count = app.taskCatalog.count(for: id)
+            if count > 0 {
+                Text("The recording, transcript, notes and \(count) linked tasks will be removed.")
+            } else {
+                Text("The recording, transcript, and notes will be removed.")
+            }
         }
     }
 }

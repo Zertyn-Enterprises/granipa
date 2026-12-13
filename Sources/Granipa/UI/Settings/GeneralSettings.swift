@@ -4,6 +4,7 @@ import SwiftUI
 
 struct GeneralSettings: View {
     @Environment(AppState.self) private var app
+    @AppStorage("meetingOrganizer") private var organizer = OrganizerMode.automatic
     @AppStorage("defaultLocale") private var defaultLocale = "auto"
     @AppStorage("liveMeetingASR") private var liveMeetingASR = false
     @AppStorage("meetingCaptionsEnabled") private var meetingCaptions = true
@@ -181,6 +182,14 @@ struct GeneralSettings: View {
                     )
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
+                }
+            }
+
+            SettingsGroup("Meeting organizer", footer: "Uses project names, local meeting history, calendar series, attendee names and transcript speakers on this Mac. Task completion always needs your confirmation.") {
+                SettingsRow(title: "After recording", subtitle: "Automatically file clear matches, suggest changes for review, or turn off analysis of new meetings.") {
+                    Picker("After recording", selection: $organizer) {
+                        ForEach(OrganizerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden().frame(width: 162)
                 }
             }
 

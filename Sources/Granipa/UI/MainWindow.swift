@@ -3,7 +3,6 @@ import SwiftUI
 struct MainWindow: View {
     @Environment(AppState.self) private var app
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("onboardingCompleted") private var onboardingCompleted = false
     @State private var isWideWindow =
@@ -158,21 +157,6 @@ struct MainWindow: View {
                 .accessibilityLabel(inspectorToggleHelp)
             }
         }
-        .onChange(of: app.recorder.isRecording) {
-            if app.recorder.isRecording {
-                CaptionsOverlayController.shared.resetDismissed()
-                openWindow(id: "recording-hud")
-            } else {
-                // Never leave a floating system-wide overlay stuck on screen after recording ends;
-                // post-meeting progress lives inside the sidebar and meeting view.
-                dismissWindow(id: "recording-hud")
-            }
-        }
-        .onChange(of: app.processingMeetingID) {
-            if app.processingMeetingID == nil, !app.recorder.isRecording {
-                dismissWindow(id: "recording-hud")
-            }
-        }
         .alert(
             "Error",
             isPresented: Binding(
@@ -225,15 +209,21 @@ struct MainWindow: View {
                 } else if let meeting = app.selectedMeeting {
                     MeetingDetailView(
                         meeting: meeting,
-                        preferNotes: AppNavigation.activeLibraryFilter(
-                            destination: app.sidebarDestination,
-                            stored: app.homeLibraryFilter) == .notes
+                        preferNotes: app.sidebarDestination == .tasks
+                            ? !meeting.hasAudio
+                            : app.sidebarDestination != .notes && AppNavigation.activeLibraryFilter(
+                                destination: app.sidebarDestination,
+                                stored: app.homeLibraryFilter) == .notes
                     )
                     .id(meeting.id)
                 } else {
                     switch app.sidebarDestination {
-                    case .home, .meetings, .notes, .files:
+                    case .home, .meetings, .files:
                         HomeView()
+                    case .notes:
+                        NotesView()
+                    case .tasks:
+                        TasksView()
                     case .dictation:
                         DictationHistoryView()
                     case .settings:

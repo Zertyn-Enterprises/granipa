@@ -4,6 +4,7 @@ struct SidebarView: View {
     @Environment(AppState.self) private var app
     @FocusState private var searchFocused: Bool
     @State private var showNewFolder = false
+    @State private var showOrganizer = false
     @State private var newFolderName = ""
     @State private var newFolderTeam = ""
     @State private var renamingFolder: Folder?
@@ -37,8 +38,7 @@ struct SidebarView: View {
                     title: destination.title,
                     icon: destination.icon,
                     isActive: currentHighlight == .destination(destination),
-                    accessory: destination == .home && !app.meetings.isEmpty
-                        ? "\(app.meetings.count)" : nil
+                    accessory: badge(for: destination)
                 ) {
                     app.reveal(destination)
                 }
@@ -49,6 +49,10 @@ struct SidebarView: View {
                 .padding(.top, 20)
                 .padding(.bottom, 4)
 
+            let pending = app.organizerReviews.count
+            SideItem(title: "Organizer", icon: "tray.full", isActive: showOrganizer,
+                     accessory: pending == 0 ? nil : String(pending)) { showOrganizer = true }
+                .sheet(isPresented: $showOrganizer) { OrganizerView() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(folderGroups, id: \.team) { group in
@@ -76,6 +80,9 @@ struct SidebarView: View {
                             }
                             .accessibilityLabel(folder.name)
                             .contextMenu {
+                                Button("Project notes") { app.showProjectNotes(folder.id) }
+                                Button("Project tasks") { app.showProjectTasks(folder.id) }
+                                Divider()
                                 Button("Rename") {
                                     renameText = folder.name
                                     renamingFolder = folder
@@ -88,14 +95,14 @@ struct SidebarView: View {
                     }
                     if app.folders.isEmpty {
                         SideItem(
-                            title: "New folder",
+                            title: "New project",
                             icon: "plus",
                             isActive: false,
                             dimmed: true
                         ) {
                             showNewFolder = true
                         }
-                        .accessibilityLabel("Add folder")
+                        .accessibilityLabel("Add project")
                     }
                 }
             }
@@ -146,11 +153,11 @@ struct SidebarView: View {
             if app.selectedMeetingID != nil {
                 app.selectedMeetingID = nil
             }
-            if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+            if app.sidebarDestination != .home {
                 app.sidebarDestination = .home
             }
         }
-        .alert("New folder", isPresented: $showNewFolder) {
+        .alert("New project", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
             TextField("Team (optional)", text: $newFolderTeam)
             Button("Create") {
@@ -167,7 +174,7 @@ struct SidebarView: View {
             }
         }
         .alert(
-            "Rename folder",
+            "Rename project",
             isPresented: Binding(
                 get: { renamingFolder != nil },
                 set: { if !$0 { renamingFolder = nil } })
@@ -181,6 +188,15 @@ struct SidebarView: View {
                 renamingFolder = nil
             }
             Button("Cancel", role: .cancel) { renamingFolder = nil }
+        }
+    }
+
+    private func badge(for destination: SidebarDestination) -> String? {
+        switch destination {
+        case .home: app.meetings.isEmpty ? nil : "\(app.meetings.count)"
+        case .notes: String(app.notes.count { app.noteIndex.info[$0.id]?.archived != true })
+        case .tasks: app.taskCatalog.openCount > 0 ? "\(app.taskCatalog.openCount)" : nil
+        default: nil
         }
     }
 
@@ -337,11 +353,11 @@ struct SidebarView: View {
 
     private var foldersHeader: some View {
         HStack(spacing: 6) {
-            Text("Folders")
+            Text("Projects")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
             Spacer(minLength: 0)
-            IconActionButton(systemImage: "plus", help: "Add folder", size: 20, iconSize: 11) {
+            IconActionButton(systemImage: "plus", help: "Add project", size: 20, iconSize: 11) {
                 showNewFolder = true
             }
         }
@@ -360,7 +376,7 @@ struct SidebarView: View {
         .background {
             Button("Search Grañipa") {
                 searchFocused = true
-                if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+                if app.sidebarDestination != .home {
                     app.sidebarDestination = .home
                 }
                 app.selectedMeetingID = nil

@@ -52,9 +52,7 @@ struct APISettings: View {
                             .font(.system(size: 12).monospaced())
                             .foregroundStyle(Theme.textSecondary)
                         Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(token, forType: .string)
-                            ToastController.shared.show("Token copied")
+                            copyBearer(token)
                         }
                         .font(.system(size: 12, weight: .medium))
                         .granipaSecondaryControl()
@@ -69,12 +67,14 @@ struct APISettings: View {
                 }
             }
 
+            AgentSettings(port: APIServer.port(stored: apiPort), enabled: apiEnabled)
             SettingsGroup(
-                "Endpoints",
+                "Meeting API endpoints",
                 footer: "Include header: Authorization: Bearer <token>"
             ) {
                 Text(
                     """
+                    GET  /v1/folders
                     GET  /v1/meetings
                     GET  /v1/meetings/{id}
                     GET  /v1/meetings/{id}/transcript
@@ -90,6 +90,88 @@ struct APISettings: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+@MainActor
+private func copyBearer(_ value: String) {
+    let board = NSPasteboard.general
+    board.clearContents()
+    let item = NSPasteboardItem()
+    item.setString(value, forType: .string)
+    item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    if board.writeObjects([item]) { ToastController.shared.show("Token copied") }
+}
+
+private struct AgentSettings: View {
+    @Environment(AppState.self) private var app
+    @AppStorage("workspaceAccess") private var access = WorkspaceAccess.off
+    @State private var hasToken = false
+    @State private var keyError: String?
+    @State private var rotate = false
+    let port: UInt16
+    let enabled: Bool
+
+    var body: some View {
+        SettingsGroup("Agents · MCP & REST",
+                      footer: "Only share the agent token with trusted local clients. Access covers all projects, including archived notes and transcripts. Write access also allows AI enhancement with your configured provider.") {
+            SettingsRow(title: "Workspace access", subtitle: enabled ? "Applies to the separate agent token." : "Enable the local server above to connect.") {
+                Picker("Workspace access", selection: $access) {
+                    ForEach(WorkspaceAccess.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 149)
+                .disabled(!hasToken && access == .off)
+                .onChange(of: access) { app.restartAPIServer() }
+            }
+            SettingsDivider()
+            SettingsRow(title: "Agent token", subtitle: "Stored in this Mac’s Keychain.") {
+                HStack(spacing: 8) {
+                    if hasToken {
+                        Button("Copy") {
+                            if let value = KeychainStore.get(account: KeychainStore.workspaceTokenAccount) {
+                                copyBearer(value)
+                            } else { keyError = "Unable to read the agent token from Keychain." }
+                        }.granipaSecondaryControl()
+                        Button("Regenerate") { rotate = true }.granipaSecondaryControl()
+                    } else {
+                        Button("Create token") { createToken() }.granipaSecondaryControl()
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+            }
+            if let keyError { SettingsNotice(text: keyError).padding(.horizontal, 16) }
+            endpoint("MCP · Streamable HTTP", "/mcp")
+            endpoint("REST · Tool catalog", "/v1/workspace")
+        }
+        .onAppear { hasToken = KeychainStore.get(account: KeychainStore.workspaceTokenAccount) != nil }
+        .confirmationDialog("Replace the agent token?", isPresented: $rotate) {
+            Button("Regenerate", role: .destructive) { createToken() }
+        } message: { Text("Existing clients will need the new token.") }
+    }
+
+    @ViewBuilder private func endpoint(_ title: String, _ path: String) -> some View {
+        let url = "http://127.0.0.1:\(port)" + path
+        SettingsDivider()
+        SettingsRow(title: title, subtitle: url) {
+            Button("Copy URL") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url, forType: .string)
+                ToastController.shared.show("URL copied")
+            }
+            .font(.system(size: 12, weight: .medium))
+            .granipaSecondaryControl()
+        }
+    }
+
+    private func createToken() {
+        guard KeychainStore.set(AppState.newAPIToken(), account: KeychainStore.workspaceTokenAccount) else {
+            keyError = "Keychain could not save the token."
+            return
+        }
+        keyError = nil
+        hasToken = true
+        app.restartAPIServer()
     }
 }
 

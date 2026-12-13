@@ -592,22 +592,6 @@ private final class PendingFinalBox: @unchecked Sendable {
     }
 }
 
-private extension Array {
-    func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Int {
-        var low = 0
-        var high = count
-        while low < high {
-            let mid = low + (high - low) / 2
-            if belongsInSecondPartition(self[mid]) {
-                high = mid
-            } else {
-                low = mid + 1
-            }
-        }
-        return low
-    }
-}
-
 /// Re-subscribable fan-out between the single-consumer session streams and
 /// per-attempt consumers. Dead consumers (finished or abandoned) drop off
 /// via `onTermination` so yield does not buffer PCM into an unread stream.

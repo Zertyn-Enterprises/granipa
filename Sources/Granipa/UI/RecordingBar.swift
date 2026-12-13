@@ -21,25 +21,32 @@ struct RecordingBar: View {
 
 struct LevelMeter: View {
     let label: String
+    let symbol: String
     let level: Float
+    let warning: String?
 
     var body: some View {
-        let clamped: CGFloat = level.isFinite ? CGFloat(max(0, min(level * 300, 60))) : 0
+        let signal = warning == nil ? WaveformGain.display(level) : 0
         HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.textTertiary)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.fillSubtle)
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [Theme.statusDone, Theme.statusDone.opacity(0.85)],
-                            startPoint: .leading,
-                            endPoint: .trailing))
-                    .frame(width: clamped)
+            Image(systemName: warning == nil ? symbol : "exclamationmark.triangle.fill")
+                .foregroundStyle(warning == nil ? Theme.textSecondary : Theme.statusFailed)
+            Text(label).foregroundStyle(Theme.textPrimary)
+            Canvas { context, size in
+                let count = 10
+                let step = size.width / CGFloat(count)
+                for index in 0..<count {
+                    let rect = CGRect(x: CGFloat(index) * step, y: 0, width: step - 1.5, height: size.height)
+                    let lit = Float(index) < signal * Float(count)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.2),
+                                 with: .color(lit ? Theme.statusDone : Theme.strokeStrong))
+                }
             }
-            .frame(width: 60, height: 5.5)
+            .frame(width: 42, height: 11)
         }
+        .font(.system(size: 12, weight: .medium))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label + " level")
+        .accessibilityValue(warning ?? signal.formatted(.percent.precision(.fractionLength(0))))
     }
 }

@@ -433,63 +433,69 @@ struct MeetingActionItemsView: View {
     @Environment(AppState.self) private var app
     let meeting: Meeting
 
-    var body: some View {
-        let items = ActionItem.decodeList(from: meeting.actionItemsJSON)
-        if items.isEmpty {
-            EmptyStateView(
-                icon: "checklist",
-                title: "No action items",
-                message: "Action items appear here after enhancement.")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            let doneCount = items.count { $0.done == true }
-            let ratio = CGFloat(doneCount) / CGFloat(max(items.count, 1))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Text("\(doneCount) of \(items.count) completed")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(Theme.textSecondary)
-                        ThinProgressBar(
-                            progress: Double(ratio),
-                            tint: doneCount == items.count ? Theme.statusDone : Theme.accent,
-                            height: 3
-                        )
-                        .frame(maxWidth: 120)
-                        Spacer()
-                    }
+    @State private var draft: TaskDraft?
 
-                    VStack(spacing: 0) {
-                        ForEach(items.indices, id: \.self) { index in
-                            ActionItemRow(item: items[index]) {
-                                app.toggleActionItem(meetingID: meeting.id, index: index)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .hoverHighlight(cornerRadius: 0)
-                            if index < items.count - 1 {
-                                Rectangle()
-                                    .fill(Theme.borderSubtle)
-                                    .frame(height: 1)
-                                    .padding(.leading, 40)
-                            }
+    var body: some View {
+        let catalog = app.taskCatalog
+        let rows = catalog.entries.filter { $0.meetingID == meeting.id }
+        let done = rows.count - catalog.openCounts[meeting.id, default: 0]
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                if !rows.isEmpty {
+                    Text("\(done) of \(rows.count) completed")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                    ThinProgressBar(
+                        progress: Double(done) / Double(rows.count),
+                        tint: done == rows.count ? Theme.statusDone : Theme.accent,
+                        height: 3)
+                        .frame(maxWidth: 120)
+                }
+                Spacer()
+                Button { draft = TaskDraft(meetingID: meeting.id) } label: {
+                    Label("Add task", systemImage: "plus")
+                }
+                .granipaSecondaryControl()
+                .disabled(catalog.unreadable.contains(meeting.id))
+            }
+            if rows.isEmpty {
+                EmptyStateView(
+                    icon: "checklist",
+                    title: catalog.unreadable.contains(meeting.id) ? "Couldn’t load tasks" : "No tasks yet",
+                    message: catalog.unreadable.contains(meeting.id)
+                        ? "The original list has been preserved."
+                        : "Add a task here to track it in Tasks alongside your other commitments.")
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { entry in
+                            TaskLine(id: entry.id, today: TaskDay(.now), showSource: false,
+                                     edit: { draft = TaskDraft(entry: $0) })
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-                    .card(cornerRadius: Theme.radiusM)
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
-                .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .background(Theme.canvasBg)
         }
+        .padding(.horizontal, 28)
+        .padding(.top, 18)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(Theme.canvasBg)
+        .sheet(item: $draft) { TaskEditor(draft: $0) }
     }
 }
 
 struct MeetingTranscriptView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct AnalysisKey: Equatable {
+        let segments: [TranscriptSegment]
+        let language: String
+        let candidates: [String]
+        let canCheckLanguage: Bool
+    }
+
     let segments: [TranscriptSegment]
     let loadPhase: TranscriptLoadPhase
     let live: TranscriptionCoordinator?
@@ -537,7 +543,7 @@ struct MeetingTranscriptView: View {
                 failed(message: message, retry: { live.retryIfFailed() })
             } else if live == nil, shown.isEmpty, case .failed(let message) = loadPhase {
                 loadFailed(message: message)
-            } else if shown.isEmpty, live == nil, case .loading = loadPhase {
+            } else if shown.isEmpty, live == nil, loadPhase == .loading || loadPhase == .idle {
                 TranscriptSkeletonView()
             } else if shown.isEmpty, live == nil, isProcessing {
                 CenteredProcessingProgress(
@@ -564,7 +570,10 @@ struct MeetingTranscriptView: View {
             }
         }
         .background(Theme.canvasBg)
-        .task(id: "\(shown.count)|\(meetingLanguage)|\(live == nil)") {
+        .task(id: AnalysisKey(
+            segments: shown, language: meetingLanguage, candidates: candidateLocales,
+            canCheckLanguage: live == nil && onTranscribeAgainWithLanguage != nil)
+        ) {
             let source = shown
             let lang = meetingLanguage
             let candidates = candidateLocales
@@ -594,9 +603,9 @@ struct MeetingTranscriptView: View {
     }
 
     private var populated: some View {
-        let (rows, speakerNames) = rowsCache.rows(
+        let (timeline, displayRows, speakerNames) = rowsCache.rows(
             for: shown, query: search, speaker: speakerFilter)
-        let displayRows = TranscriptGrouping.group(rows)
+        let rows = timeline.rows
         let activeHighlight = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? jumpHighlightQuery : search
 
@@ -647,6 +656,18 @@ struct MeetingTranscriptView: View {
                     .padding(.vertical, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .overlay {
+                    if rows.isEmpty && !shown.isEmpty {
+                        errorState(
+                            icon: "magnifyingglass", title: "No matching lines",
+                            message: "Try a different phrase or include all speakers.",
+                            button: "Clear filters"
+                        ) {
+                            search = ""
+                            speakerFilter = nil
+                        }
+                    }
+                }
                 .onAppear {
                     if let target = scrollToSegmentID, rows.contains(where: { $0.id == target }) {
                         proxy.scrollTo(target, anchor: .center)
@@ -655,7 +676,7 @@ struct MeetingTranscriptView: View {
                 }
                 .onChange(of: scrollToSegmentID) { _, target in
                     guard let target, rows.contains(where: { $0.id == target }) else { return }
-                    withAnimation(.easeOut(duration: Theme.motionNormal)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: Theme.motionNormal)) {
                         proxy.scrollTo(target, anchor: .center)
                     }
                     scrollToSegmentID = nil
@@ -683,7 +704,7 @@ struct MeetingTranscriptView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .hidden()
                 .accessibilityHidden(true)
-            TranscriptPlaybackCursor(playback: playback, rows: rows, currentIDs: $currentIDs)
+            TranscriptPlaybackCursor(playback: playback, timeline: timeline, currentIDs: $currentIDs)
         }
         // loadedURLs always changes once the other source's files are open,
         // even when the preparing state never reaches a render.
@@ -830,7 +851,7 @@ struct MeetingTranscriptView: View {
         if needle.isEmpty, speakerFilter == nil {
             return "\(count) lines"
         }
-        return "\(count) results"
+        return count == 1 ? "1 result" : "\(count) results"
     }
 
     private func failed(message: String, retry: @escaping () -> Void) -> some View {

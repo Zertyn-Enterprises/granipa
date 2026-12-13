@@ -14,7 +14,7 @@ struct NotesLibraryRow: View {
         MeetingRowShell(
             meeting: meeting,
             fallbackIcon: "square.and.pencil",
-            onOpen: { app.selectedMeetingID = meeting.id },
+            onOpen: { app.openNote(meeting.id) },
             middle: {
                 Text(excerpt)
                     .font(.system(size: 13))
@@ -28,6 +28,7 @@ struct NotesLibraryRow: View {
                 statusColor: phase.color,
                 folder: app.folder(for: meeting)?.name,
                 hasAINotes: meeting.hasEnhancedNotes,
+                openActionItems: app.taskCatalog.openCounts[meeting.id, default: 0],
                 duration: MeetingLibrary.durationLabel(from: meeting.startedAt, to: meeting.endedAt)))
         .accessibilityLabel("\(meeting.title), \(excerpt)")
     }

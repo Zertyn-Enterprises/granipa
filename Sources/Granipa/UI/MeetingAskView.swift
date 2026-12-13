@@ -16,6 +16,7 @@ struct MeetingAskView: View {
     let segments: [TranscriptSegment]
     let onJumpToSeconds: (Double) -> Void
 
+    @State private var transcriptStats: (characters: Int, words: Int, duration: Double?)?
     @State private var threads: [AskThread] = []
     @State private var activeThreadID = UUID().uuidString
     @State private var exchanges: [AskExchange] = []
@@ -53,11 +54,12 @@ struct MeetingAskView: View {
     }
 
     private var maxDuration: Double? {
-        segments.map(\.endSeconds).filter(\.isFinite).max()
+        if let transcriptStats { return transcriptStats.duration }
+        return segments.lazy.map(\.endSeconds).filter(\.isFinite).max()
     }
 
     private var contextBadge: String {
-        let stats = MeetingAskService.transcriptStats(segments: segments)
+        guard let stats = transcriptStats else { return segments.isEmpty ? "Notes only" : "Transcript" }
         let wordPart: String? = stats.words >= 1_000
             ? String(format: "%.1fk words", Double(stats.words) / 1_000)
             : (stats.words > 0 ? "\(stats.words) words" : nil)
@@ -69,9 +71,8 @@ struct MeetingAskView: View {
     }
 
     private var scopeHelpText: String {
-        let stats = MeetingAskService.transcriptStats(segments: segments)
         if effectiveScope == .full {
-            if stats.characters <= MeetingAskService.fullContextCharacters {
+            if let stats = transcriptStats, stats.characters <= MeetingAskService.fullContextCharacters {
                 return "Full: sends complete transcript, summary, AI notes, manual notes, and action items"
             }
             return "Full: sends up to 400k transcript chars (~6.5h), summary, AI notes, and action items"
@@ -161,6 +162,17 @@ struct MeetingAskView: View {
             }
         }
         .background(Theme.canvasBg)
+        .task(id: segments) {
+            // Streaming responses and keystrokes must not recount the whole meeting.
+            let source = segments
+            let stats = await TaskSupport.runDetached {
+                let counts = MeetingAskService.transcriptStats(segments: source)
+                let duration = source.lazy.map(\.endSeconds).filter(\.isFinite).max()
+                return (counts.characters, counts.words, duration)
+            }
+            guard !Task.isCancelled else { return }
+            transcriptStats = stats
+        }
         .task(id: meeting.id) {
             loadThreads(selectLatest: true)
             inputFocused = true
@@ -635,7 +647,8 @@ struct LibraryAskSheet: View {
                                         onRegenerate: isRunning ? nil : { runAsk(item.question) },
                                         saveToNotesTitle: "Save as Note",
                                         onSaveToNotes: {
-                                            app.createNoteFromAsk(title: item.question, markdown: item.answer)
+                                            let sources = Set(item.citations.compactMap(\.meetingID) + [singleTargetID].compactMap { $0 })
+                                            app.createNoteFromAsk(title: item.question, markdown: item.answer, sources: sources)
                                         },
                                         onExportMarkdown: {
                                             MeetingExporter.exportMarkdownDeliverable(
