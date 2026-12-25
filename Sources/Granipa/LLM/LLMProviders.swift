@@ -523,11 +523,6 @@ enum LLMProviders {
         UserDefaults.standard.string(forKey: "llmProvider") ?? "claude"
     }
 
-    static var currentDisplayName: String {
-        let id = currentID
-        return spec(id: id)?.displayName ?? id
-    }
-
     static func spec(id: String) -> LLMProviderSpec? {
         all.first { $0.id == id }
     }

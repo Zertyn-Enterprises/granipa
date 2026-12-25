@@ -173,18 +173,6 @@ enum MeetingAskService {
         "hay", "esta", "este", "esto", "reunion", "dijo", "hablo",
     ]
 
-    static let starterQuestions: [String] = [
-        "What were the key decisions?",
-        "Any open risks or blockers?",
-        "What are the main follow-ups?",
-    ]
-
-    static let libraryStarterQuestions: [String] = [
-        "Summarize decisions this week",
-        "What open tasks mention deadlines?",
-        "Any recurring blockers?",
-    ]
-
     static func transcriptStats(segments: [TranscriptSegment]) -> (characters: Int, words: Int) {
         var chars = 0
         var words = 0

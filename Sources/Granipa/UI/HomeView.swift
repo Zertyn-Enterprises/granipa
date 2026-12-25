@@ -120,20 +120,6 @@ enum LibraryCopy {
     static func dateLabel(_ date: Date) -> String {
         date.formatted(.dateTime.month(.abbreviated).day())
     }
-
-    static func metaParts(
-        status: String?,
-        folder: String?,
-        duration: String?,
-        date: Date
-    ) -> [String] {
-        var parts: [String] = []
-        if let status, !status.isEmpty { parts.append(status) }
-        if let folder, !folder.isEmpty { parts.append(folder) }
-        if let duration, !duration.isEmpty { parts.append(duration) }
-        parts.append(dateLabel(date))
-        return parts
-    }
 }
 
 struct LibraryPendingSearch: View {
