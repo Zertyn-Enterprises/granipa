@@ -52,12 +52,6 @@ enum MeetingHeaderMeta {
     }
 }
 
-enum MeetingTabAccessory {
-    static func actionItemCountLabel(_ count: Int) -> String? {
-        count > 0 ? "\(count)" : nil
-    }
-}
-
 struct MeetingDetailView: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

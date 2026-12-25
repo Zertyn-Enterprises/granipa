@@ -53,11 +53,6 @@ import Testing
         #expect(items.contains { $0.text == "Recording" })
         #expect(!items.contains { $0.text == "Recorded" })
     }
-
-    @Test func tabCountShowsActualActionItemsOnly() {
-        #expect(MeetingTabAccessory.actionItemCountLabel(0) == nil)
-        #expect(MeetingTabAccessory.actionItemCountLabel(4) == "4")
-    }
 }
 
 @Suite struct OverviewPreviewTests {

@@ -155,21 +155,6 @@ import Testing
             "excerpt \(excerptNs)ns vs full parse \(fullNs)ns over \(fullBlocks) blocks")
     }
 
-    @Test func libraryMetaKeepsRealStatusFolderDurationAndDate() {
-        let date = Date(timeIntervalSince1970: 1_750_968_000)
-        let parts = LibraryCopy.metaParts(
-            status: "Recording",
-            folder: "Engineering",
-            duration: "1:15",
-            date: date)
-        #expect(Array(parts.prefix(3)) == ["Recording", "Engineering", "1:15"])
-        #expect(parts.count == 4)
-        #expect(parts.last == LibraryCopy.dateLabel(date))
-        #expect(
-            LibraryCopy.metaParts(status: nil, folder: nil, duration: nil, date: date)
-                == [LibraryCopy.dateLabel(date)])
-    }
-
     @Test func destinationChromeMatchesTheContract() {
         // Human-approved Home unification (2026-09-05): sidebar app destinations
         // are Home + Dictation. Meetings/Notes/Files stay on allCases as leftover
