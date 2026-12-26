@@ -143,7 +143,7 @@ cd granipa
 open "build/Grañipa.app"
 ```
 
-`Scripts/bundle.sh` signs automatically with your Developer ID / Apple Development certificate if present (override via `CODESIGN_ID`), falling back to ad-hoc signing. Using a real certificate is recommended so macOS preserves microphone and system-audio permissions across rebuilds.
+`Scripts/bundle.sh` signs only with a *Developer ID Application* certificate of the team set at the top of the script, and stops if your keychain has none. It never falls back to ad-hoc signing: macOS drops the microphone and system-audio permissions when the signature changes. To bundle your own build, change that team to yours.
 
 ### First-run permissions
 
@@ -192,6 +192,7 @@ valid = hmac.compare_digest(expected, request.headers["X-Granipa-Signature"])
   - Webhook payloads sent to URLs *you* configured.
   - Optional dictation *text* (never audio) sent to your configured rewrite endpoint.
   - Optional *computer* audio (never your microphone) sent to Muse only if you explicitly switch the meeting engine to Muse.
+  - Your dictation audio sent to Muse only if you explicitly switch the dictation engine to Muse. By default, dictation stays on your Mac.
 - **Zero telemetry, zero analytics, zero accounts.** The only background check is Sparkle's `appcast.xml` update check against GitHub Releases (which you can turn off in Settings).
 
 ## Development
