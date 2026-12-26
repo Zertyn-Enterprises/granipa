@@ -203,7 +203,7 @@ python3 Tests/Shell/test_bundle_signing.py
 ./Scripts/bundle.sh                  # build signed build/Grañipa.app
 ```
 
-Architecture guide: [AGENTS.md](AGENTS.md) · Current product state: [CONTEXT.md](CONTEXT.md) · Release history: [CHANGELOG.md](CHANGELOG.md) · Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
+Architecture and contributions: [CONTRIBUTING.md](CONTRIBUTING.md) · Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 

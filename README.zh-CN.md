@@ -132,7 +132,7 @@ swift test          # 64 个测试：存储、API、webhooks、语言检测、�
 ./Scripts/bundle.sh # 调试版 .app
 ```
 
-贡献者（以及 AI agent）的架构说明见 [CLAUDE.md](CLAUDE.md)。欢迎 PR — 见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎 PR — 架构说明与贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 路线图
 
