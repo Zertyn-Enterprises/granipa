@@ -39,7 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: "Hotkeys and window actions"
         case .permissions: "Access and system permissions"
         case .ai: "Providers and note templates"
-        case .extras: "Clipboard and window snapping"
+        case .extras: "Clipboard, window snapping and mouse"
         case .integrations: "Local API and webhooks"
         }
     }
@@ -47,7 +47,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var subPages: [SettingsSubPage] {
         switch self {
         case .ai: [.providers, .templates]
-        case .extras: [.clipboardAndOCR, .windows]
+        case .extras: [.clipboardAndOCR, .windows, .mouse]
         case .integrations: [.api, .webhooks]
         case .general, .dictation, .shortcuts, .permissions: []
         }
@@ -56,7 +56,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 
 enum SettingsSubPage: String, Hashable, Identifiable {
     case providers, templates
-    case clipboardAndOCR, windows
+    case clipboardAndOCR, windows, mouse
     case api, webhooks
 
     var id: String { rawValue }
@@ -67,6 +67,7 @@ enum SettingsSubPage: String, Hashable, Identifiable {
         case .templates: "Templates"
         case .clipboardAndOCR: "Clipboard & OCR"
         case .windows: "Windows"
+        case .mouse: "Mouse"
         case .api: "API"
         case .webhooks: "Webhooks"
         }
@@ -188,13 +189,15 @@ struct SettingsView: View {
         case .extras:
             SettingsPage(
                 title: "Extras",
-                subtitle: "Clipboard history, OCR, and window snapping."
+                subtitle: "Clipboard history, OCR, window snapping, and Logitech mouse."
             ) {
                 SettingsSubNav(
                     pages: SettingsSection.extras.subPages,
                     selection: $session.extrasPane)
                 if session.extrasPane == .windows {
                     WindowSettings()
+                } else if session.extrasPane == .mouse {
+                    MouseSettings()
                 } else {
                     ProductivitySettings()
                 }

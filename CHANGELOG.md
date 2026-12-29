@@ -6,6 +6,10 @@ All notable user-facing changes to **Grañipa** are documented here.
 
 ## Unreleased
 
+- Settings → Extras → Mouse can install and remove OpenLogi, an open-source
+  alternative to Logi Options+. It is optional and nothing downloads until you
+  choose Install. Grañipa checks the fingerprint and signature first.
+
 ### 2.3.0 (build 13) · Local testing
 
 - Tasks and Notes have their own sidebar destinations. Tasks created in

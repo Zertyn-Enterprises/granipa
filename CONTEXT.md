@@ -39,6 +39,8 @@ offline with FluidAudio, and writes structured AI notes and answers Q&A ("Ask")
 via your existing local CLI subscriptions (`claude`, `codex`, `gemini`, `grok` —
 no API keys). Also includes hold-to-talk dictation, clipboard history, OCR text
 capture, emoji picker trigger, window snapping, and app-window grid tiling.
+Settings → Extras → Mouse optionally installs OpenLogi (a separate app, pinned by
+SHA-256 and signing team in `OpenLogiModule`; review a release before bumping it).
 
 Local by default. Optional cloud: Muse (system-channel ASR or opt-in dictation),
 dictation text rewrite (SpaceXAI or a custom OpenAI-compatible URL).
