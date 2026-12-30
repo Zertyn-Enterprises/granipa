@@ -438,6 +438,7 @@ final class AppState {
         }
         registerDictationHotkey()
         ShortcutHub.shared.rebind()
+        LogitechService.shared.start()
         refreshAIProviderHealth()
     }
 

@@ -6,9 +6,10 @@ All notable user-facing changes to **Grañipa** are documented here.
 
 ## Unreleased
 
-- Settings → Extras → Mouse can install and remove OpenLogi, an open-source
-  alternative to Logi Options+. It is optional and nothing downloads until you
-  choose Install. Grañipa checks the fingerprint and signature first.
+- Settings → Extras → Mouse controls an MX Master 3S and an MX Keys Mini over
+  Bluetooth without Logi Options+: buttons, gestures, thumb wheel, actions
+  ring, pointer speed and wheel direction, with different buttons per app. It
+  is off until you turn it on and never connects to the internet.
 
 ### 2.3.0 (build 13) · Local testing
 

@@ -96,7 +96,7 @@ Use **Notes** for independent documents and link them to the relevant meetings. 
 
 - **Caps Lock hold-to-chord macro key** — turn Caps Lock (or Right Shift) into a conflict-free hyper/macro key. Grañipa remaps Caps Lock at the HID level while running so holding Caps Lock + key triggers shortcuts cleanly **without toggling uppercase letters**, restoring normal Caps Lock behavior on quit.
 - **Clipboard history (`⌥⇧V`)** — instant local floating panel with search, type filters, image previews, source app badges, and direct paste. Respects password-manager confidential markers.
-- **Logitech mouse (optional)** — Settings → Extras → Mouse installs [OpenLogi](https://github.com/AprilNEA/OpenLogi), a separate open-source app that replaces Logi Options+. Nothing downloads until you choose Install.
+- **Logitech mouse and keyboard (optional)** — Settings → Extras → Mouse controls an MX Master 3S and an MX Keys Mini over Bluetooth without Logi Options+: buttons, gestures, thumb wheel, actions ring, pointer speed and wheel direction, with different buttons per app. Needs Accessibility and Input Monitoring. Protocol details come from [OpenLogi](https://github.com/AprilNEA/OpenLogi).
 - **Screen OCR (`⌥⇧T`)** — drag to select any region on screen and copy recognized text straight to your clipboard via Apple Vision.
 - **Emoji & Symbols (`⌥⇧E`)** — quick trigger for the native macOS character viewer.
 - **Stage Manager-aware window management** — snap windows to halves, quarters, or thirds (smartly filling remaining space when a window is already parked on one side), or press `⌃⌥A` to **tile all windows of the frontmost app into an automatic grid** (`2×2`, `3×2`, `4×2`) without covering Stage Manager.

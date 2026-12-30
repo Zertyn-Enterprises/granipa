@@ -14,6 +14,7 @@ let package = Package(
         .executableTarget(
             name: "Granipa",
             dependencies: [
+                "LogitechKit",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
@@ -24,6 +25,13 @@ let package = Package(
             name: "GranipaBatteryHelper",
             path: "Sources/BatteryHelper"
         ),
+        .target(name: "LogitechKit"),
+        .executableTarget(
+            name: "GranipaLogitechHelper",
+            dependencies: ["LogitechKit"],
+            path: "Sources/LogitechHelper"
+        ),
+        .testTarget(name: "LogitechKitTests", dependencies: ["LogitechKit"]),
         .testTarget(
             name: "GranipaTests",
             dependencies: ["Granipa"],
