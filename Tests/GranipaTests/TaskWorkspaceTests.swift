@@ -119,8 +119,11 @@ import Testing
         try app.saveTask(PlannedTask(text: "Closed", owner: "Me", done: true))
         let all = AppState(database: db).taskCatalog
         let mine = TaskFilters().results(in: all.entries, today: today)
-        #expect(mine.counts == [.mine: 2, .waiting: 2, .unassigned: 1, .completed: 1, .open: 5, .day: 3])
+        #expect(mine.counts == [.mine: 2, .waiting: 2, .unassigned: 1, .triage: 1, .completed: 1, .open: 5, .day: 3])
         #expect(mine.sections.flatMap(\.rows).map(\.task.text) == ["Review files", "My list"])
+        let triage = TaskFilters(scope: .triage).results(in: all.entries, today: today)
+        #expect(triage.sections.map(\.title) == ["No owner"])
+        #expect(triage.sections.flatMap(\.rows).map(\.task.text) == ["Unknown"])
         var waiting = TaskFilters(scope: .waiting)
         #expect(waiting.results(in: all.entries, today: today).sections.count == 1)
         let agenda = TaskFilters(scope: .day).results(in: all.entries, today: today)

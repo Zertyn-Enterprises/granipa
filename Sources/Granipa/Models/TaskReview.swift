@@ -75,13 +75,16 @@ struct TaskDateHint: Sendable, Equatable {
 enum ReviewReason: String, CaseIterable, Sendable {
     case overdue, dueToday, followUp, delivery, dateHint, stale, duplicate
 
+    /// The reasons a person has to settle, in the order to settle them.
+    static let decisions: [Self] = [.delivery, .dateHint, .duplicate]
+
     var title: String {
         switch self {
         case .overdue: "Overdue"
         case .dueToday: "Due today"
         case .followUp: "Follow up"
-        case .delivery: "Possible delivery"
-        case .dateHint: "Check date"
+        case .delivery: "Possibly done"
+        case .dateHint: "Suggested date"
         case .stale: "No recent update"
         case .duplicate: "Possible repeat"
         }
@@ -109,11 +112,8 @@ struct TaskReview: Sendable {
     let today: TaskDay
     private(set) var items: [TaskEntry.ID: Item] = [:]
     private(set) var counts: [ReviewReason: Int] = [:]
-    static let intervals = [3, 7, 14, 30]
-    static var interval: Int {
-        let days = UserDefaults.standard.integer(forKey: "taskReviewDays")
-        return intervals.contains(days) ? days : 7
-    }
+    /// Days without news before a task counts as stale.
+    static let interval = 7
 
     init(entries: [TaskEntry], today: TaskDay, interval: Int, mentions: [TaskEntry.ID: Mention] = [:]) {
         self.today = today

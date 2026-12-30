@@ -741,6 +741,10 @@ struct LibraryAskSheet: View {
             selectedModel = savedModel
             selectedEffort = AskPreferences.savedEffort(for: providerID)
             selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
+            if let question = app.pendingQuestion {
+                app.pendingQuestion = nil
+                runAsk(question)
+            }
             guard manualControls else {
                 availableModels = []
                 return

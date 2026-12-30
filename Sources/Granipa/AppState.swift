@@ -106,6 +106,15 @@ final class AppState {
         } catch { historyCheckFailed = true }
     }
 
+    /// My tasks that are due, late or planned for today.
+    var tasksDue: Int {
+        let today = TaskDay(.now)
+        return taskCatalog.entries.count {
+            $0.owner == .mine && $0.task.done != true
+                && ($0.task.inMyDay == true || $0.task.nextDay.map { $0 <= today } == true)
+        }
+    }
+
     func taskReview(today: TaskDay, interval: Int = TaskReview.interval) -> TaskReview {
         if let cache = reviewCache, cache.library == libraryRevision, cache.organizer == organizerRevision,
            cache.interval == interval, cache.review.today == today { return cache.review }
@@ -154,7 +163,6 @@ final class AppState {
     var searchQuery = ""
     var selectedMeetingID: String?
     var sidebarDestination: SidebarDestination = .home
-    var homeLibraryFilter: HomeLibraryFilter = .all
     var loadError: String?
     /// One-shot target consumed by `MeetingDetailView` when opening a search hit or Ask citation.
     var pendingTranscriptJump: TranscriptJump?
@@ -173,6 +181,8 @@ final class AppState {
     private(set) var askHistoryRevision = 0
     /// Opens the cross-meeting Ask AI workspace modal from anywhere (⌘J / Sidebar / Home).
     var showGlobalAsk = false
+    /// Asked as soon as the Ask window opens.
+    var pendingQuestion: String?
     /// Why the local REST API is not listening, or nil when it is (or is disabled).
     private(set) var apiServerError: String?
 
@@ -1238,16 +1248,21 @@ final class AppState {
     }
 
     func reveal(_ destination: SidebarDestination) {
-        let next = AppNavigation.reveal(destination, currentFilter: homeLibraryFilter)
-        sidebarDestination = next.destination
-        homeLibraryFilter = next.filter
+        sidebarDestination = destination
         selectedFolderID = nil
         selectedMeetingID = nil
         searchQuery = ""
     }
 
+    /// Opens Ask, already asking whatever is in the search field.
+    func askAcrossMeetings() {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingQuestion = query.isEmpty ? nil : query
+        showGlobalAsk = true
+    }
+
     func revealFolder(id: String) {
-        sidebarDestination = AppNavigation.folderRevealDestination
+        sidebarDestination = .home
         selectedFolderID = id
         selectedMeetingID = nil
         searchQuery = ""

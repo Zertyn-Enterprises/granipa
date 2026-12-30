@@ -338,20 +338,13 @@ struct GranipaAskButtonStyle: ButtonStyle {
 /// Quiet day group heading separating chronological rows in Home & Dictation.
 struct DaySectionHeader: View {
     let title: String
-    let count: Int
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-            Text("\(count)")
-                .font(.system(size: 11.5, weight: .regular).monospacedDigit())
-                .foregroundStyle(Theme.textTertiary)
-            Rectangle()
-                .fill(Theme.borderSubtle)
-                .frame(height: 1)
-        }
+        Text(title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

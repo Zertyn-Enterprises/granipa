@@ -138,9 +138,7 @@ struct MainWindow: View {
                 let snap = AppNavigation.SettingsReturn.snapshot(
                     destination: old,
                     selectedMeetingID: app.selectedMeetingID,
-                    selectedFolderID: app.selectedFolderID,
-                    libraryFilter: AppNavigation.activeLibraryFilter(
-                        destination: old, stored: app.homeLibraryFilter))
+                    selectedFolderID: app.selectedFolderID)
             {
                 settingsReturn = snap
             }
@@ -209,16 +207,12 @@ struct MainWindow: View {
                 } else if let meeting = app.selectedMeeting {
                     MeetingDetailView(
                         meeting: meeting,
-                        preferNotes: app.sidebarDestination == .tasks
-                            ? !meeting.hasAudio
-                            : app.sidebarDestination != .notes && AppNavigation.activeLibraryFilter(
-                                destination: app.sidebarDestination,
-                                stored: app.homeLibraryFilter) == .notes
+                        preferNotes: app.sidebarDestination == .tasks && !meeting.hasAudio
                     )
                     .id(meeting.id)
                 } else {
                     switch app.sidebarDestination {
-                    case .home, .meetings, .files:
+                    case .home:
                         HomeView()
                     case .notes:
                         NotesView()
@@ -279,7 +273,6 @@ struct MainWindow: View {
         app.sidebarDestination = restored.destination
         app.selectedMeetingID = restored.selectedMeetingID
         app.selectedFolderID = restored.selectedFolderID
-        app.homeLibraryFilter = restored.libraryFilter
     }
 }
 

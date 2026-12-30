@@ -30,8 +30,10 @@ struct SidebarView: View {
             searchField
                 .padding(.bottom, 6)
 
-            askSidebarButton
-                .padding(.bottom, 10)
+            Group {
+                if app.recorder.isRecording { liveRecordingPill } else { recordButton }
+            }
+            .padding(.bottom, 14)
 
             ForEach(SidebarDestination.appDestinations, id: \.self) { destination in
                 SideItem(
@@ -49,10 +51,6 @@ struct SidebarView: View {
                 .padding(.top, 20)
                 .padding(.bottom, 4)
 
-            let pending = app.organizerReviews.count
-            SideItem(title: "Organizer", icon: "tray.full", isActive: showOrganizer,
-                     accessory: pending == 0 ? nil : String(pending)) { showOrganizer = true }
-                .sheet(isPresented: $showOrganizer) { OrganizerView() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(folderGroups, id: \.team) { group in
@@ -93,6 +91,12 @@ struct SidebarView: View {
                             }
                         }
                     }
+                    let pending = app.organizerReviews.count
+                    if pending > 0 {
+                        SideItem(title: "Suggestions", icon: "tray", isActive: showOrganizer,
+                                 quiet: true, accessory: String(pending)) { showOrganizer = true }
+                            .help("Meetings that could go in a project")
+                    }
                     if app.folders.isEmpty {
                         SideItem(
                             title: "New project",
@@ -110,10 +114,7 @@ struct SidebarView: View {
 
             Spacer(minLength: 8)
 
-            if app.recorder.isRecording {
-                liveRecordingPill
-                    .padding(.bottom, 8)
-            } else if app.processingMeetingID != nil || !app.enhancingMeetingIDs.isEmpty {
+            if app.processingMeetingID != nil || !app.enhancingMeetingIDs.isEmpty {
                 processingPill
                     .padding(.bottom, 8)
             }
@@ -148,6 +149,7 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 11)
         .padding(.bottom, 10)
+        .sheet(isPresented: $showOrganizer) { OrganizerView() }
         .onChange(of: app.searchQuery) { _, newValue in
             guard MeetingLibrary.isSearching(newValue) else { return }
             if app.selectedMeetingID != nil {
@@ -193,9 +195,7 @@ struct SidebarView: View {
 
     private func badge(for destination: SidebarDestination) -> String? {
         switch destination {
-        case .home: app.meetings.isEmpty ? nil : "\(app.meetings.count)"
-        case .notes: String(app.notes.count { app.noteIndex.info[$0.id]?.archived != true })
-        case .tasks: app.taskCatalog.openCount > 0 ? "\(app.taskCatalog.openCount)" : nil
+        case .tasks: app.tasksDue > 0 ? "\(app.tasksDue)" : nil
         default: nil
         }
     }
@@ -239,38 +239,15 @@ struct SidebarView: View {
         .help(app.recorder.captureWarningText ?? "Return to live recording")
     }
 
-    private var askSidebarButton: some View {
-        let disabled = app.meetings.isEmpty
-        return Button {
-            app.showGlobalAsk = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.accentLight)
-                Text("Ask AI")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.textPrimary)
-                Spacer(minLength: 4)
-                KeycapBadge(label: "⌘J")
-            }
-            .padding(.horizontal, 10)
-            .frame(height: Theme.controlHeight)
-            .background(Theme.surfaceCard, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                    .stroke(
-                        disabled ? Theme.borderSubtle : Theme.accent.opacity(0.28),
-                        lineWidth: 1)
-                    .allowsHitTesting(false))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+    private var recordButton: some View {
+        Button { app.startRecording() } label: {
+            Label("Record", systemImage: "record.circle")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(PressFadeButtonStyle())
-        .hoverHighlight(cornerRadius: Theme.radiusS, strokeOnHover: !disabled)
-        .disabled(disabled)
-        .keyboardShortcut("j", modifiers: .command)
-        .help("Ask across all meetings (⌘J)")
-        .accessibilityLabel("Ask AI")
+        .granipaPrimaryControl()
+        .disabled(app.recorder.isBusy)
+        .help("Record a meeting")
     }
 
     private var processingPill: some View {
@@ -357,9 +334,20 @@ struct SidebarView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
             Spacer(minLength: 0)
-            IconActionButton(systemImage: "plus", help: "Add project", size: 20, iconSize: 11) {
-                showNewFolder = true
+            Menu {
+                Button("New project…") { showNewFolder = true }
+                Button("Organize past meetings…") { showOrganizer = true }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
+            .neutralBorderlessMenu(tint: Theme.textSecondary)
+            .fixedSize()
+            .help("Add or organize projects")
+            .accessibilityLabel("Add or organize projects")
         }
         .padding(.leading, 9)
         .padding(.trailing, 3)
@@ -368,12 +356,18 @@ struct SidebarView: View {
     private var searchField: some View {
         @Bindable var app = app
         return SearchFieldBar(
-            placeholder: "Search",
+            placeholder: "Search or ask",
             text: $app.searchQuery,
             shortcut: "⌘K",
             focus: $searchFocused
         )
         .background {
+            Button("Ask AI") { app.askAcrossMeetings() }
+                .keyboardShortcut("j", modifiers: .command)
+                .disabled(app.meetings.isEmpty)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
             Button("Search Grañipa") {
                 searchFocused = true
                 if app.sidebarDestination != .home {

@@ -9,31 +9,17 @@ struct TasksView: View {
     @State private var today = TaskDay(.now)
     @FocusState private var searching: Bool
 
-    @AppStorage("taskReviewDays") private var interval = 7
     @AppStorage("meetingOrganizer") private var organizer = OrganizerMode.automatic.rawValue
 
     private final class Projection {
-        private var value: (revision: Int, organizer: Int, filters: TaskFilters, day: TaskDay, interval: Int, results: TaskFilters.Results)?
-        @MainActor func results(_ app: AppState, filters: TaskFilters, today: TaskDay, interval: Int) -> TaskFilters.Results {
+        private var value: (revision: Int, organizer: Int, filters: TaskFilters, day: TaskDay, results: TaskFilters.Results)?
+        @MainActor func results(_ app: AppState, filters: TaskFilters, today: TaskDay) -> TaskFilters.Results {
             if let value, value.revision == app.libraryRevision, value.organizer == app.organizerRevision,
-               value.filters == filters, value.day == today, value.interval == interval { return value.results }
-            let review = app.taskReview(today: today, interval: interval)
+               value.filters == filters, value.day == today { return value.results }
+            let review = app.taskReview(today: today)
             let results = filters.results(in: app.taskCatalog.entries, today: today, review: review)
-            var display = results
-            if filters.scope == .day && filters.query.isEmpty {
-                let queue = TaskFilters(scope: .review, important: filters.important, folderID: filters.folderID)
-                    .results(in: app.taskCatalog.entries, today: today, review: review)
-                let candidates = queue.sections.flatMap(\.rows).filter { row in
-                    row.task.inMyDay != true && row.task.nextDay == nil && row.owner != .unassigned &&
-                        (review.items[row.id]?.hint?.day ?? today) <= today
-                }
-                let picks = Array(candidates.prefix(3))
-                if !picks.isEmpty {
-                    display.sections.append(.init(id: "suggested", title: "Suggested for today", grouping: .date, rows: picks))
-                }
-            }
-            value = (app.libraryRevision, app.organizerRevision, filters, today, interval, display)
-            return display
+            value = (app.libraryRevision, app.organizerRevision, filters, today, results)
+            return results
         }
     }
 
@@ -41,18 +27,12 @@ struct TasksView: View {
         @Bindable var app = app
         let catalog = app.taskCatalog
         let filters = app.taskFilters
-        let results = cache.results(app, filters: filters, today: today, interval: interval)
+        let results = cache.results(app, filters: filters, today: today)
         VStack(alignment: .leading, spacing: 0) {
             DestinationChrome(title: "Tasks", subtitle: summary(filters, results)) {
                 HStack(spacing: 8) {
-                    Button {
-                        app.newNote(projectID: app.taskFilters.folderID)
-                    } label: {
-                        Label("New note", systemImage: "square.and.pencil")
-                    }
-                    .granipaSecondaryControl()
                     Button { newTask() } label: { Label("New task", systemImage: "plus") }
-                        .granipaPrimaryControl()
+                        .granipaSecondaryControl()
                         .keyboardShortcut("n", modifiers: [.command, .shift])
                         .help("New task (⇧⌘N)")
                 }
@@ -60,10 +40,10 @@ struct TasksView: View {
             }
             .padding(.bottom, 20)
             UnderlinedTabStrip(
-                items: TaskScope.allCases.map {
+                items: (TaskScope.tabs + (TaskScope.tabs.contains(filters.scope) ? [] : [filters.scope])).map {
                     UnderlinedTabItem(id: $0, title: $0.rawValue, count: results.counts[$0])
                 },
-                selection: filters.scope, spacing: 12, scrollable: true,
+                selection: filters.scope, scrollable: true,
                 onSelect: { select($0) })
             .accessibilityLabel("Task lists")
             HStack(spacing: 8) {
@@ -76,16 +56,9 @@ struct TasksView: View {
                             .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
                     }
                 Spacer(minLength: 0)
-                filterButton("Important", icon: filters.important ? "star.fill" : "star",
-                             active: filters.important) {
-                    app.taskFilters.important.toggle()
-                }
-                .help("Important tasks only")
-                if !app.folders.isEmpty { folderMenu }
-                groupMenu(filters)
+                filterMenu(filters)
             }
             .padding(.vertical, 16)
-            if filters.scope == .review { ReviewFilters(results: results) }
             if !catalog.unreadable.isEmpty {
                 InlineNoticeBanner(tone: .warning, text: "Couldn’t read task lists in \(catalog.unreadable.count) sources. The originals are unchanged.")
                     .padding(.bottom, 10)
@@ -102,13 +75,13 @@ struct TasksView: View {
                                 let limit = initialCount(section, filters: filters)
                                 ForEach(section.rows.prefix(limit)) { entry in
                                     TaskLine(id: entry.id, today: today,
-                                             reviewScope: section.id == "suggested" ? .review : filters.scope,
+                                             reviewScope: filters.scope,
                                              showOwner: section.grouping != .person && filters.scope != .mine,
                                              showSource: !bySource,
                                              edit: { draft = TaskDraft(entry: $0) })
                                 }
                                 if limit < section.rows.count {
-                                    let more = min(section.rows.count - limit, filters.scope == .review ? 10 : section.rows.count)
+                                    let more = min(section.rows.count - limit, filters.scope == .triage ? 10 : section.rows.count)
                                     Button("Show \(more) more") { expanded[section.id] = limit + more }
                                         .font(.system(size: 12, weight: .medium))
                                         .buttonStyle(.plain)
@@ -143,38 +116,26 @@ struct TasksView: View {
             }
         }
         .task(id: organizer) { await app.checkTaskHistory() }
-        .onChange(of: results.reasons) { _, counts in
-            if let reason = filters.reason, counts[reason] == nil { app.taskFilters.reason = nil }
-        }
         .onChange(of: filters) { collapsed.removeAll(); expanded.removeAll() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = TaskDay(.now) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in today = TaskDay(.now) }
     }
 
     private func summary(_ filters: TaskFilters, _ results: TaskFilters.Results) -> String? {
-        if filters.scope == .review {
-            return "Check commitments across all owners. Only confirmed deadlines count as overdue."
-        }
-        if filters.scope == .day { return "Your plan and due dates. Pin a suggestion with My day to add it to your plan." }
-        if filters.scope == .unassigned { return "Choose a task to assign it to yourself or someone else." }
-        if filters.scope == .completed { return "Select the checkmark to reopen a task." }
+        if filters.scope == .triage { return "Quick decisions: who does it, by when, or is it done." }
+        if filters.scope == .completed { return nil }
         guard results.total > 0 else { return nil }
         var pieces = ["\(results.total) open"]
         if results.lateDeliveries > 0 { pieces.append("\(results.lateDeliveries) overdue") }
         if results.dueToday > 0 { pieces.append("\(results.dueToday) due today") }
         if results.checkIns > 0 { pieces.append("\(results.checkIns) to follow up") }
-        if results.pinned > 0 { pieces.append("\(results.pinned) pinned to My day") }
-        if results.important > 0 { pieces.append("\(results.important) important") }
         return pieces.joined(separator: "   ·   ")
     }
 
     private func initialCount(_ section: TaskFilters.Section, filters: TaskFilters) -> Int {
         let count = section.rows.count
         if let limit = expanded[section.id] { return min(limit, count) }
-        if filters.scope == .review && section.grouping == .date && filters.query.isEmpty &&
-            !["date-Overdue", "date-Due today", "date-Follow up"].contains(section.id) {
-            return min(count, filters.reason == nil ? 5 : 10)
-        }
+        if filters.scope == .triage && filters.query.isEmpty { return min(count, 10) }
         guard !filters.active, section.grouping != .date, count > 5 else { return count }
         let urgent = section.rows.prefix { entry in
             entry.task.inMyDay == true || entry.task.important == true || (entry.task.nextDay.map { $0 <= today } ?? false)
@@ -183,66 +144,44 @@ struct TasksView: View {
     }
 
     private func select(_ scope: TaskScope) {
-        app.taskFilters.reason = nil
         app.taskFilters.scope = scope
     }
 
     private func newTask() {
         let scope = app.taskFilters.scope
-        draft = TaskDraft(owner: scope == .waiting || scope == .unassigned ? nil : "You")
+        draft = TaskDraft(owner: scope == .waiting || scope == .triage ? nil : "You")
         draft?.projectID = app.taskFilters.folderID
-        if scope == .day { draft?.task.inMyDay = true }
     }
 
-    private func filterButton(
-        _ title: String, icon: String, active: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                Text(title)
-            }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(active ? Theme.accentLight : Theme.textSecondary)
-            .toolbarControl(active: active)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    private var folderMenu: some View {
-        let folder = app.folders.first { $0.id == app.taskFilters.folderID }
+    private func filterMenu(_ filters: TaskFilters) -> some View {
+        let project = app.folders.first { $0.id == filters.folderID }
+        let applied = [project?.name, filters.important ? "Important" : nil].compactMap { $0 }
         return Menu {
-            Button("All projects") { app.taskFilters.folderID = nil }
-            Divider()
-            ForEach(app.folders) { item in
-                Button(item.name) { app.taskFilters.folderID = item.id }
-            }
-        } label: {
-            DropdownMenuChip(title: folder?.name ?? "Projects", icon: "folder", active: folder != nil)
-                .frame(maxWidth: 124)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .neutralBorderlessMenu()
-        .disabled(app.folders.isEmpty)
-    }
-
-    private func groupMenu(_ filters: TaskFilters) -> some View {
-        Menu {
-            ForEach(TaskGrouping.allCases, id: \.self) { mode in
-                Button {
-                    app.taskFilters.grouping = mode
-                } label: {
-                    if filters.grouping == mode { Label(mode.rawValue, systemImage: "checkmark") }
-                    else { Text(mode.rawValue) }
+            Toggle("Important only", isOn: Binding(
+                get: { app.taskFilters.important }, set: { app.taskFilters.important = $0 }))
+            if !app.folders.isEmpty {
+                Picker("Project", selection: Binding(
+                    get: { app.taskFilters.folderID }, set: { app.taskFilters.folderID = $0 })) {
+                    Text("All projects").tag(String?.none)
+                    ForEach(app.folders) { Text($0.name).tag(String?.some($0.id)) }
                 }
+                .pickerStyle(.menu)
             }
+            Picker("Group by", selection: Binding(
+                get: { app.taskFilters.grouping }, set: { app.taskFilters.grouping = $0 })) {
+                ForEach(TaskGrouping.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Divider()
+            Button("Show all open tasks") { select(.open) }
+            Button("Show completed tasks") { select(.completed) }
         } label: {
-            DropdownMenuChip(title: filters.groupBy.rawValue, icon: "rectangle.3.group")
+            DropdownMenuChip(
+                title: applied.isEmpty ? "Filter" : applied.joined(separator: ", "),
+                icon: "line.3.horizontal.decrease", active: !applied.isEmpty)
         }
         .neutralBorderlessMenu()
-        .help("Group by schedule, person or source")
+        .fixedSize()
     }
 
     private func sectionHeader(_ section: TaskFilters.Section, grouping: TaskGrouping) -> some View {
@@ -253,9 +192,7 @@ struct TasksView: View {
             } label: {
                 HStack(spacing: 8) {
                     if grouping == .person { OwnerBadge(name: section.title) }
-                    if section.id == "date-My day" {
-                        Image(systemName: "sun.max.fill").foregroundStyle(Theme.accentLight)
-                    } else if section.id == "date-Important" {
+                    if section.id == "date-Important" {
                         Image(systemName: "star.fill").foregroundStyle(Theme.statusLoading)
                     }
                     Text(section.title)
@@ -296,13 +233,9 @@ struct TasksView: View {
                                message: "Try a different search or clear the filters.")
                 Button("Clear filters") { app.taskFilters = TaskFilters(scope: filters.scope) }
                     .granipaSecondaryControl()
-            } else if filters.scope == .review {
-                EmptyStateView(icon: "checkmark.circle", title: "Nothing needs review",
-                               message: "Deadlines, follow-ups and tasks without recent updates appear here.")
-            } else if filters.scope == .day {
-                EmptyStateView(icon: "sun.max", title: "Nothing scheduled for today",
-                               message: "Choose My day on a task to add it here. Due dates and follow-ups appear automatically.")
-                Button("Choose from my tasks") { select(.mine) }.granipaSecondaryControl()
+            } else if filters.scope == .triage {
+                EmptyStateView(icon: "checkmark.circle", title: "Nothing to sort",
+                               message: "Tasks without an owner or with a suggested date land here.")
             } else if filters.scope == .completed {
                 EmptyStateView(icon: "checkmark.circle", title: "No completed tasks yet",
                                message: "Check off a task to keep it here with its source.")
@@ -338,12 +271,12 @@ struct TaskFlagButton: View {
 
     var body: some View {
         let day = flag == .day
-        let title = day ? "My day" : "Important"
+        let title = day ? "Today" : "Important"
         let symbol = day ? "sun.max" : "star"
         let color = day ? Theme.accentLight : Theme.statusLoading
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         let hint = day
-            ? (selected ? "Remove from My day. Due dates stay the same." : "Pin to My day without changing the due date.")
+            ? (selected ? "Remove from Today. Due dates stay the same." : "Do it today without changing the due date.")
             : (selected ? "Remove priority" : "Mark as important")
         Button(action: action) {
             HStack(spacing: 5) {
@@ -391,7 +324,7 @@ struct TaskLine: View {
 
 private struct TaskRow: View {
     @Environment(AppState.self) private var app
-    @State private var stacked = false
+    @State private var hovering = false
     let entry: TaskEntry
     let today: TaskDay
     let reviewScope: TaskScope?
@@ -402,61 +335,63 @@ private struct TaskRow: View {
     var body: some View {
         let task = entry.task
         let done = task.done == true
-        HStack(alignment: stacked ? .top : .center, spacing: 10) {
-            Button {
-                app.editTask(entry) { $0.toggle() }
-            } label: {
-                Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 17))
-                    .foregroundStyle(done ? Theme.statusDone : Theme.textSecondary)
-                    .frame(width: 22, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel((done ? "Reopen " : "Complete ") + task.text)
-            .help(done ? "Reopen task" : "Mark complete")
-            let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 7))
-                                 : AnyLayout(HStackLayout(spacing: 10))
-            layout {
-                detail
-                if done {
-                    if let stamp = task.completedAt {
-                        Text(LibraryCopy.dateLabel(stamp)).font(.caption).foregroundStyle(Theme.textSecondary)
-                    }
-                } else {
-                    HStack(spacing: 4) {
-                        schedule
-                        TaskFlagButton(flag: .day, selected: task.inMyDay == true) {
-                            app.editTask(entry) { $0.inMyDay = $0.inMyDay != true }
-                        }
-                        TaskFlagButton(flag: .important, selected: task.important == true) {
-                            app.editTask(entry) { $0.important = $0.important != true }
-                        }
-                    }
-                    .fixedSize()
+        HStack(alignment: .top, spacing: 10) {
+            TaskCheckbox(entry: entry)
+            detail
+            if done {
+                if let stamp = task.completedAt {
+                    Text(LibraryCopy.dateLabel(stamp)).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                        .padding(.top, 3)
                 }
+            } else {
+                HStack(spacing: 2) {
+                    flag("sun.max", "Today", on: task.inMyDay == true) {
+                        app.editTask(entry) { $0.inMyDay = $0.inMyDay != true }
+                    }
+                    flag("star", "Important", on: task.important == true) {
+                        app.editTask(entry) { $0.important = $0.important != true }
+                    }
+                    schedule.frame(minWidth: 64, alignment: .trailing)
+                }
+                .fixedSize()
             }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 592 } action: { stacked = $0 }
-        .padding(.vertical, 11)
-        .padding(.horizontal, 6)
+        .padding(.vertical, 9)
+        .padding(.horizontal, 8)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
         .hoverHighlight(cornerRadius: Theme.radiusS)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.borderSubtle).frame(height: 1).padding(.leading, 38)
-        }
         .contextMenu { contextActions }
+    }
+
+    /// Set flags stay visible; the rest appear when the pointer is on the row.
+    private func flag(_ symbol: String, _ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol + (on ? ".fill" : ""))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(on ? Theme.accentLight : Theme.textSecondary)
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverHighlight(cornerRadius: 6)
+        .opacity(on || hovering ? 1 : 0)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var detail: some View {
         let task = entry.task
         let done = task.done == true
-        return VStack(alignment: .leading, spacing: 5) {
+        let unowned = entry.owner == .unassigned
+        return VStack(alignment: .leading, spacing: 4) {
             Button(action: edit) {
                 Text(task.text)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13.5))
                     .strikethrough(done)
                     .lineSpacing(2)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(done ? Theme.textSecondary : Theme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -464,35 +399,30 @@ private struct TaskRow: View {
             }
             .buttonStyle(.plain)
             .help(task.text)
-            HStack(spacing: 7) {
-                if showOwner {
-                    Text(entry.owner.name).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                }
-                if showSource, let id = entry.meetingID {
-                    Button { app.openSource(id) } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.right").font(.system(size: 9))
-                            Text(entry.source).lineLimit(1)
-                        }
+            if showOwner || showSource || task.note?.isEmpty == false {
+                HStack(spacing: 6) {
+                    if showOwner, !unowned { Text(entry.owner.name).lineLimit(1) }
+                    if showSource, let id = entry.meetingID {
+                        if showOwner, !unowned { Text("·") }
+                        Button { app.openSource(id) } label: { Text(entry.source).lineLimit(1) }
+                            .buttonStyle(.plain)
+                            .help("Open \(entry.source)")
+                        Text("·")
+                        Text(LibraryCopy.dateLabel(entry.createdAt)).fixedSize()
                     }
-                    .buttonStyle(.plain)
-                    .help("Open \(entry.source)")
-                    Text("·  " + LibraryCopy.dateLabel(entry.createdAt)).lineLimit(1).fixedSize()
-                } else if showSource, entry.meetingID == nil {
-                    Label("Personal", systemImage: "lock").lineLimit(1)
+                    if task.note?.isEmpty == false {
+                        Image(systemName: "note.text").accessibilityLabel("Has private notes")
+                    }
                 }
-                if task.note?.isEmpty == false {
-                    Image(systemName: "note.text").accessibilityLabel("Has private notes")
-                }
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
             }
-            .font(.system(size: 11.5))
-            .foregroundStyle(Color.white.opacity(0.55))
             if !done, let reviewScope, let item = app.taskReview(today: today).items[entry.id],
-               reviewScope == .review || reviewScope == .waiting || item.reason == .overdue || item.reason == .delivery ||
-                !item.repeats.isEmpty || item.groupedWith != nil {
+               reviewScope == .triage || item.mention != nil || !item.repeats.isEmpty || item.groupedWith != nil {
                 ReviewDetail(entry: entry, item: item, today: today, scope: reviewScope)
             }
         }
+        .padding(.top, 4)
     }
 
     @ViewBuilder private var contextActions: some View {
@@ -503,6 +433,14 @@ private struct TaskRow: View {
         }
         if entry.owner != .unassigned {
             Button("Unassign") { app.editTask(entry) { $0.owner = nil; $0.followUp = nil } }
+        }
+        if !done {
+            Button(entry.task.inMyDay == true ? "Remove from Today" : "Do it today") {
+                app.editTask(entry) { $0.inMyDay = $0.inMyDay != true }
+            }
+            Button(entry.task.important == true ? "Remove priority" : "Mark as important") {
+                app.editTask(entry) { $0.important = $0.important != true }
+            }
         }
         if let id = entry.meetingID, showSource {
             Button("Open source") { app.openSource(id) }
@@ -521,46 +459,26 @@ private struct TaskRow: View {
             Button("Pick dates…", action: edit)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
-                if let due = task.due { dateLabel(due, followUp: false) }
-                if let follow = task.followUp { dateLabel(follow, followUp: true) }
+                if let due = task.due { TaskDateLabel(day: due, today: today) }
+                if let follow = task.followUp { TaskDateLabel(day: follow, today: today, followUp: true) }
                 if task.nextDay == nil {
-                    HStack(spacing: 5) {
-                        Image(systemName: "calendar")
-                        Text("Set date")
-                    }
-                    .foregroundStyle(Theme.textSecondary)
+                    Image(systemName: "calendar").foregroundStyle(Theme.textSecondary)
                 }
             }
             .font(.system(size: 12, weight: .medium))
-            .padding(.horizontal, 8)
-            .frame(minHeight: 28)
+            .padding(.horizontal, 7)
+            .frame(minHeight: 26)
             .contentShape(Rectangle())
         }
         .neutralBorderlessMenu()
         .fixedSize()
-        .hoverHighlight(cornerRadius: 7)
+        .hoverHighlight(cornerRadius: 6)
+        .opacity(task.nextDay != nil || hovering ? 1 : 0)
         .help("Set a due date or schedule a follow-up")
         .accessibilityLabel(task.nextDay == nil ? "Set date" : "Change dates")
-        .accessibilityValue([task.due.map { "Due " + dayLabel($0) },
-                             task.followUp.map { "Follow up " + dayLabel($0) }].compactMap { $0 }
+        .accessibilityValue([task.due.map { "Due " + TaskDateLabel.text($0, today: today) },
+                             task.followUp.map { "Follow up " + TaskDateLabel.text($0, today: today) }].compactMap { $0 }
             .joined(separator: ", "))
-    }
-
-    private func dateLabel(_ day: TaskDay, followUp: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: followUp ? "arrow.turn.up.left" : "calendar")
-            Text((followUp ? "Follow up · " : "Due · ") + dayLabel(day))
-        }
-        .foregroundStyle(day < today && !followUp ? Theme.statusListening : day <= today ? Theme.accentLight : Theme.textSecondary)
-    }
-
-    private func dayLabel(_ day: TaskDay) -> String {
-        if day == today { return "Today" }
-        if Calendar.current.isDateInTomorrow(day.date) { return "Tomorrow" }
-        if !Calendar.current.isDate(day.date, equalTo: today.date, toGranularity: .year) {
-            return day.date.formatted(.dateTime.month(.abbreviated).day().year())
-        }
-        return day.date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     @ViewBuilder private func quickDates(followUp: Bool) -> some View {
@@ -580,5 +498,48 @@ private struct TaskRow: View {
                 }
             }
         }
+    }
+}
+
+struct TaskCheckbox: View {
+    @Environment(AppState.self) private var app
+    let entry: TaskEntry
+
+    var body: some View {
+        let done = entry.task.done == true
+        Button {
+            app.editTask(entry) { $0.toggle() }
+        } label: {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 16))
+                .foregroundStyle(done ? Theme.statusDone : Theme.textTertiary)
+                .frame(width: 24, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel((done ? "Reopen " : "Complete ") + entry.task.text)
+        .help(done ? "Reopen task" : "Mark complete")
+    }
+}
+
+struct TaskDateLabel: View {
+    let day: TaskDay
+    let today: TaskDay
+    var followUp = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if followUp { Image(systemName: "arrow.turn.up.left").accessibilityLabel("Follow up") }
+            Text(Self.text(day, today: today))
+        }
+        .foregroundStyle(day < today && !followUp ? Theme.statusListening
+                         : day <= today ? Theme.accentLight : Theme.textSecondary)
+    }
+
+    static func text(_ day: TaskDay, today: TaskDay) -> String {
+        if day == today { return "Today" }
+        if day == today.adding(days: 1) { return "Tomorrow" }
+        if day == today.adding(days: -1) { return "Yesterday" }
+        return day.shortLabel
     }
 }

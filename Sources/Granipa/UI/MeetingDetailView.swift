@@ -142,12 +142,10 @@ struct MeetingDetailView: View {
     }
 
     enum Tab: String, CaseIterable {
-        case overview = "Overview"
-        case enhanced = "AI Notes"
+        case summary = "Summary"
         case transcript = "Transcript"
-        case actionItems = "Action Items"
         case ask = "Ask"
-        case notes = "Notes"
+        case notes = "My notes"
     }
 
     init(meeting: Meeting, preferNotes: Bool = false) {
@@ -157,9 +155,9 @@ struct MeetingDetailView: View {
     }
 
     /// Landing tab when someone opens a meeting from the library. Everything
-    /// starts on Overview; only the Notes library routes straight to Notes.
+    /// starts on Summary; a task from a note without audio opens the note.
     static func initialTab(preferNotes: Bool) -> Tab {
-        preferNotes ? .notes : .overview
+        preferNotes ? .notes : .summary
     }
 
     var body: some View {
@@ -175,7 +173,6 @@ struct MeetingDetailView: View {
             }
         }()
         let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: hasRecordedAudioOnDisk)
-        let itemCount = app.taskCatalog.count(for: fresh.id)
         let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")|\(fresh.status.rawValue)"
         let needsTranscript = !liveStage && (tab == .transcript || tab == .ask)
         let segmentTaskKey = needsTranscript
@@ -187,7 +184,6 @@ struct MeetingDetailView: View {
                 fresh: fresh,
                 phase: phase,
                 liveStage: liveStage,
-                actionItemCount: itemCount,
                 canRetranscribe: canRetranscribe)
             Rectangle().fill(Theme.border).frame(height: 1)
             if let missingAudio, fresh.status == .ready {
@@ -197,17 +193,9 @@ struct MeetingDetailView: View {
                 liveContent
             } else {
                 switch tab {
-                case .overview:
-                    MeetingOverviewView(
+                case .summary:
+                    MeetingSummaryView(
                         meeting: fresh,
-                        isProcessing: postStop,
-                        onOpenNotes: { selectTab(.notes) },
-                        onOpenEnhanced: { selectTab(.enhanced) },
-                        onOpenActionItems: { selectTab(.actionItems) },
-                        onBeforeEnhance: { flushPendingSave() })
-                case .enhanced:
-                    EnhancedNotesView(
-                        meetingID: meeting.id,
                         document: enhancedDocument,
                         isProcessing: postStop,
                         onBeforeEnhance: { flushPendingSave() })
@@ -242,8 +230,6 @@ struct MeetingDetailView: View {
                                         meetingID: meeting.id, language: localeID)
                                 }
                             } : nil)
-                case .actionItems:
-                    MeetingActionItemsView(meeting: fresh)
                 case .ask:
                     if transcript.segments.isEmpty, case .failed = transcript.phase {
                         InlineNoticeBanner(
@@ -429,17 +415,6 @@ struct MeetingDetailView: View {
         return "Re-transcribe in \(InspectorFormat.languageLabel(forIdentifier: localeID))?"
     }
 
-    private func selectLanguage(_ localeID: String, fresh: Meeting, canRetranscribe: Bool) {
-        guard localeID != fresh.language else { return }
-        if canRetranscribe {
-            pendingRetranscribeLocale = localeID
-        } else {
-            var updated = fresh
-            updated.language = localeID
-            app.update(updated)
-        }
-    }
-
     private func selectTab(_ next: Tab) {
         if reduceMotion {
             tab = next
@@ -490,16 +465,13 @@ struct MeetingDetailView: View {
     // MARK: - Header
 
     private var backLabel: String {
-        if app.sidebarDestination == .tasks { return "Tasks" }
-        if app.sidebarDestination == .notes { return "Notes" }
-        return AppNavigation.resolvedAppDestination(app.sidebarDestination) == .home ? "Home" : "Back"
+        app.sidebarDestination.title
     }
 
     private func header(
         fresh: Meeting,
         phase: MeetingPipelinePhase,
         liveStage: Bool,
-        actionItemCount: Int,
         canRetranscribe: Bool
     ) -> some View {
         let folderName = app.folders.first { $0.id == meeting.folderID }?.name
@@ -545,68 +517,25 @@ struct MeetingDetailView: View {
 
                 HStack(spacing: 6) {
                     if !liveStage {
-                        Button {
-                            selectTab(.ask)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(Theme.accentLight)
-                                Text("Ask")
-                                    .font(.system(size: 12, weight: .medium))
+                        if app.organizerReviews[fresh.id] != nil {
+                            Button("Review suggestions") {
+                                flushPendingSave()
+                                if !saveFailed { showOrganizer = true }
                             }
+                            .font(.system(size: 12, weight: .medium))
+                            .granipaSecondaryControl()
+                            .help("Project, related notes and follow-ups found for this meeting")
                         }
-                        .granipaAskControl()
-                        .help("Ask about this meeting")
-                        .accessibilityLabel("Ask about this meeting")
-                    }
-                    if !liveStage && fresh.isMeetingSource && fresh.status == .ready {
-                        let pending = app.organizerReviews[fresh.id] != nil
-                        Button {
-                            flushPendingSave()
-                            if !saveFailed { showOrganizer = true }
-                        } label: {
-                            Image(systemName: pending ? "tray.full.fill" : "tray")
-                                .toolbarControl(active: pending)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Review project, related notes and follow-ups")
-                        .accessibilityLabel("Meeting organizer")
-                    }
-                    if !liveStage {
-                        MeetingNotesMenu(meeting: fresh, flush: {
-                            flushPendingSave()
-                            return !saveFailed
-                        })
-                    }
-                    HStack(spacing: 2) {
-                        if !fresh.hasAudio, tab == .notes, !liveStage {
+                        if !fresh.hasAudio, tab == .notes {
                             headerIconButton("record.circle", help: "Record into this note") {
                                 flushPendingSave()
                                 if !saveFailed { app.startRecording(meetingID: meeting.id) }
                             }
                             .disabled(app.recorder.isBusy)
-                            headerIconButton("doc.on.doc", help: "Copy note") {
-                                MeetingExporter.copyToPasteboard(meeting.notesMarkdown, toast: "Note copied")
-                            }
-                            .disabled(meeting.notesMarkdown.isEmpty)
-                        } else {
-                            headerIconButton("doc.on.doc", help: "Copy transcript") {
-                                if let db = app.database {
-                                    MeetingExporter.copyTranscript(meeting: fresh, database: db)
-                                }
-                            }
                         }
-                        headerIconButton("square.and.arrow.up", help: "Export as Markdown") {
-                            flushPendingSave()
-                            if let db = app.database {
-                                MeetingExporter.exportViaSavePanel(
-                                    meeting: freshMeeting, database: db,
-                                    folder: app.folders.first { $0.id == meeting.folderID })
-                            }
-                        }
-                        actionsMenu(fresh: fresh, canRetranscribe: canRetranscribe)
+                        exportMenu
                     }
+                    actionsMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                 }
             }
 
@@ -633,10 +562,6 @@ struct MeetingDetailView: View {
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Theme.textTertiary)
                 }
-                Text("·")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                languageMenu(fresh: fresh, canRetranscribe: canRetranscribe)
                 if phase.isLive {
                     AnimatedStatusBadge(
                         status: fresh.status == .recording ? .danger : .loading,
@@ -660,7 +585,7 @@ struct MeetingDetailView: View {
                     MeetingPlaybackBar(playback: playback, meeting: fresh)
                         .padding(.top, 2)
                 }
-                tabBar(actionItemCount: actionItemCount)
+                tabBar
             }
         }
         .padding(.horizontal, 28)
@@ -675,65 +600,6 @@ struct MeetingDetailView: View {
         action: @escaping () -> Void
     ) -> some View {
         IconActionButton(systemImage: icon, help: help, size: 28, iconSize: 12.5, action: action)
-    }
-
-    private func languageMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
-        Menu {
-            ForEach(configuredLanguageChoices, id: \.self) { id in
-                languageMenuItem(id, current: fresh.language, fresh: fresh, canRetranscribe: canRetranscribe)
-            }
-            Divider()
-            Button {
-                selectLanguage("auto", fresh: fresh, canRetranscribe: canRetranscribe)
-            } label: {
-                if fresh.language == "auto" {
-                    Label("Auto-detect", systemImage: "checkmark")
-                } else {
-                    Text("Auto-detect")
-                }
-            }
-            Menu("More languages") {
-                ForEach(secondaryLanguageChoices, id: \.self) { id in
-                    languageMenuItem(
-                        id, current: fresh.language, fresh: fresh, canRetranscribe: canRetranscribe)
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(InspectorFormat.languageLabel(forIdentifier: fresh.language))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .opacity(0.65)
-            }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-        .neutralBorderlessMenu(tint: Theme.textSecondary)
-        .fixedSize()
-        .help("Change language or re-transcribe from saved audio")
-        .accessibilityLabel("Transcript language")
-    }
-
-    @ViewBuilder
-    private func languageMenuItem(
-        _ id: String,
-        current: String,
-        fresh: Meeting,
-        canRetranscribe: Bool
-    ) -> some View {
-        let label = InspectorFormat.languageLabel(forIdentifier: id)
-        Button {
-            selectLanguage(id, fresh: fresh, canRetranscribe: canRetranscribe)
-        } label: {
-            if current == id {
-                Label(label, systemImage: "checkmark")
-            } else {
-                Text(label)
-            }
-        }
     }
 
     private var folderSection: some View {
@@ -751,31 +617,39 @@ struct MeetingDetailView: View {
         }
     }
 
-    private var templateSection: some View {
-        Menu("Template") {
-            Button("Default template") {
-                meeting.templateID = nil
-                scheduleSave()
-            }
-            ForEach(app.templates) { template in
-                Button(template.name) {
-                    meeting.templateID = template.id
-                    scheduleSave()
-                }
-            }
-        }
-    }
-
-    private func actionsMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
+    private var exportMenu: some View {
         Menu {
-            folderSection
-            templateSection
-            Divider()
             MeetingExportMenuItems(
                 meeting: freshMeeting,
                 database: app.database,
                 folder: app.folders.first { $0.id == meeting.folderID },
                 beforeExport: { flushPendingSave() })
+            if let draft = freshMeeting.emailDraft, !draft.isEmpty {
+                Button("Copy email") { MeetingExporter.copyToPasteboard(draft, toast: "Email copied") }
+            }
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+                .font(.system(size: 12.5, weight: .medium))
+                .toolbarControl()
+        }
+        .neutralBorderlessMenu()
+        .fixedSize()
+        .help("Export or copy")
+    }
+
+    private func actionsMenu(fresh: Meeting, canRetranscribe: Bool) -> some View {
+        Menu {
+            folderSection
+            MeetingNotesMenu(meeting: fresh, flush: {
+                flushPendingSave()
+                return !saveFailed
+            })
+            if fresh.isMeetingSource, fresh.status == .ready {
+                Button("Find related work…") {
+                    flushPendingSave()
+                    if !saveFailed { showOrganizer = true }
+                }
+            }
             if fresh.hasAudio {
                 Button("Transcribe again…") { confirmTranscribeAgain = true }
                     .disabled(!canRetranscribe)
@@ -797,11 +671,6 @@ struct MeetingDetailView: View {
                 }
                 .disabled(!canRetranscribe)
             }
-            if let draft = fresh.emailDraft, !draft.isEmpty {
-                Button("Copy email") {
-                    MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
-                }
-            }
             Divider()
             Button("Delete meeting", role: .destructive) {
                 deletingMeetingID = meeting.id
@@ -819,20 +688,11 @@ struct MeetingDetailView: View {
         .accessibilityLabel("Meeting actions")
     }
 
-    private func tabBar(actionItemCount: Int) -> some View {
-        let items = Tab.allCases.map { item -> UnderlinedTabItem<Tab> in
-            let dotColor: Color = isEnhancing ? Theme.statusProcessing : Theme.statusFailed
-            let showDot = item == .enhanced
-                && (isEnhancing || app.enhancementError(for: meeting.id) != nil)
-            let count: Int? = {
-                switch item {
-                case .actionItems: return actionItemCount > 0 ? actionItemCount : nil
-                case .ask: return askMessageCount > 0 ? askMessageCount : nil
-                default: return nil
-                }
-            }()
-            return UnderlinedTabItem(
-                id: item, title: item == .actionItems ? "Tasks" : item.rawValue, count: count, showDot: showDot, dotColor: dotColor)
+    private var tabBar: some View {
+        let items = Tab.allCases.map { item in
+            UnderlinedTabItem(
+                id: item, title: item.rawValue, count: item == .ask ? askMessageCount : nil,
+                showDot: item == .notes && !meeting.notesMarkdown.isEmpty, dotColor: Theme.textTertiary)
         }
         return UnderlinedTabStrip(
             items: items,
@@ -959,7 +819,7 @@ struct MeetingDetailView: View {
                     Spacer()
                     let open = app.taskCatalog.openCounts[meeting.id, default: 0]
                     if open > 0 {
-                        Button("\(open) open") { selectTab(.actionItems) }
+                        Button("\(open) open") { selectTab(.summary) }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.textSecondary)
                     }

@@ -96,25 +96,10 @@ struct MeetingPlaybackBar: View {
                 .accessibilityLabel("Duration \(Self.clock(duration))")
         }
 
-        let extras = HStack(spacing: 6) {
-            rateMenu
-            if playback.availableSources.count > 1 {
-                sourcePicker
-            }
-        }
 
-        return Group {
-            if compact {
-                VStack(alignment: .leading, spacing: 8) {
-                    transport
-                    extras
-                }
-            } else {
-                HStack(spacing: 12) {
-                    transport
-                    extras
-                }
-            }
+        return HStack(spacing: 12) {
+            transport
+            optionsMenu
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -137,10 +122,17 @@ struct MeetingPlaybackBar: View {
         .accessibilityLabel(label)
     }
 
-    private var rateMenu: some View {
+    private var optionsMenu: some View {
         Menu {
-            ForEach(MeetingPlaybackController.rates, id: \.self) { rate in
-                Button(rateLabel(rate)) { playback.setRate(rate) }
+            Picker("Speed", selection: Binding(get: { playback.rate }, set: { playback.setRate($0) })) {
+                ForEach(MeetingPlaybackController.rates, id: \.self) { Text(rateLabel($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+            if playback.availableSources.count > 1 {
+                Picker("Listen to", selection: Binding(get: { playback.source }, set: { playback.selectSource($0) })) {
+                    ForEach(playback.availableSources, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
             }
         } label: {
             Text(rateLabel(playback.rate))
@@ -156,42 +148,8 @@ struct MeetingPlaybackBar: View {
         .neutralBorderlessMenu()
         .fixedSize()
         .disabled(!canControl)
-        .accessibilityLabel("Playback speed")
-        .help("Playback speed")
-    }
-
-    private var sourcePicker: some View {
-        HStack(spacing: 2) {
-            ForEach(playback.availableSources, id: \.self) { source in
-                sourceButton(source)
-            }
-        }
-        .padding(2)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(Theme.borderSubtle, lineWidth: 1))
-        .accessibilityLabel("Audio")
-        .help("Play both recordings together, or the microphone or system audio alone")
-    }
-
-    private func sourceButton(_ source: PlaybackSource) -> some View {
-        let active = playback.source == source
-        return Button {
-            playback.selectSource(source)
-        } label: {
-            Text(source.title)
-                .font(.system(size: 11.5, weight: active ? .medium : .regular))
-                .foregroundStyle(active ? Theme.textPrimary : Theme.textTertiary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    active ? Color.white.opacity(0.10) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityLabel("Playback options")
+        .help("Speed and audio track")
     }
 
     private var canControl: Bool {
@@ -216,7 +174,7 @@ struct MeetingPlaybackBar: View {
     private func errorLabel(_ error: MeetingPlaybackError) -> String {
         switch error {
         case .missingFile: "Audio file missing"
-        case .loadFailed(let message): message
+        case .loadFailed: "This audio can’t be played. The transcript and notes are still here."
         }
     }
 }

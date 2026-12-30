@@ -1,13 +1,19 @@
 import Foundation
 
 enum TaskScope: String, CaseIterable {
-    case mine = "My tasks"
+    case mine = "For me"
+    case waiting = "Waiting on"
+    /// Tasks that need a decision before they can move: nobody owns them, or
+    /// there is a suggested date, a possible delivery or a possible repeat.
+    case triage = "To sort"
+    /// Everything with a reason to look at it, stale tasks included. API only.
     case review = "Review"
     case day = "My day"
-    case waiting = "Waiting on"
     case unassigned = "Unassigned"
     case open = "All open"
     case completed = "Completed"
+
+    static let tabs: [Self] = [.mine, .waiting, .triage]
 }
 
 enum TaskGrouping: String, CaseIterable {
@@ -20,13 +26,12 @@ enum TaskGrouping: String, CaseIterable {
 struct TaskFilters: Hashable {
     var scope: TaskScope = .mine
     var grouping: TaskGrouping = .automatic
-    var reason: ReviewReason?
     var important = false
     var folderID: String?
     var query = ""
 
     var active: Bool {
-        reason != nil || important || folderID != nil || MeetingLibrary.isSearching(query)
+        important || folderID != nil || MeetingLibrary.isSearching(query)
     }
 
     var groupBy: TaskGrouping {
@@ -75,7 +80,8 @@ struct TaskFilters: Hashable {
 
     func results(in entries: [TaskEntry], today: TaskDay, review: TaskReview? = nil) -> Results {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        let review = review ?? (scope == .review ? TaskReview(entries: entries, today: today, interval: TaskReview.interval) : nil)
+        let review = review ?? (scope == .review || scope == .triage
+            ? TaskReview(entries: entries, today: today, interval: TaskReview.interval) : nil)
         var results = Results()
         var visible: [Rank] = []
         visible.reserveCapacity(entries.count)
@@ -106,9 +112,17 @@ struct TaskFilters: Hashable {
                let order = ReviewReason.allCases.firstIndex(of: issue) {
                 results.counts[.review, default: 0] += 1
                 results.reasons[issue, default: 0] += 1
-                if scope == .review && (reason == nil || reason == issue) {
+                if scope == .review {
                     visible.append(Rank(index: index, bucket: order, important: row.task.important == true,
                                         day: item.sortDay, recent: row.createdAt))
+                }
+            }
+            let decision = review?.items[row.id]?.reason.flatMap(ReviewReason.decisions.firstIndex)
+            if decision != nil || row.owner == .unassigned {
+                results.counts[.triage, default: 0] += 1
+                if scope == .triage {
+                    visible.append(Rank(index: index, bucket: decision ?? ReviewReason.decisions.count,
+                                        important: row.task.important == true, day: nil, recent: row.createdAt))
                 }
             }
             guard scope == category || scope == .open || (scope == .day && (planned || isDue)) else { continue }
@@ -140,9 +154,9 @@ struct TaskFilters: Hashable {
         visible.sort()
         // Old libraries may have hundreds of undated commitments. Keep that
         // backlog navigable by source without burying the scheduled sections.
-        let groupBacklog = scope != .review && grouping == .automatic && groupBy == .date && visible.suffix(13).allSatisfy { $0.bucket == 5 }
+        let groupBacklog = scope != .review && scope != .triage && grouping == .automatic && groupBy == .date && visible.suffix(13).allSatisfy { $0.bucket == 5 }
             && visible.count > 12
-        let buckets = ["Overdue", "Today", "My day", "Important", "Upcoming", "No date", "Completed"]
+        let buckets = ["Overdue", "Today", "Today", "Important", "Upcoming", "No date", "Completed"]
         // A person's earliest pending follow-up brings their whole group forward.
         var positions: [String: Int] = [:]
         for rank in visible {
@@ -153,6 +167,9 @@ struct TaskFilters: Hashable {
             case .automatic, .date:
                 if scope == .review {
                     title = ReviewReason.allCases[rank.bucket].title
+                } else if scope == .triage {
+                    title = rank.bucket < ReviewReason.decisions.count
+                        ? ReviewReason.decisions[rank.bucket].title : "No owner"
                 } else if let follow = row.task.followUp, follow <= today, row.task.due.map({ $0 > today }) ?? true {
                     title = "Follow up"
                 } else if row.task.due == today {

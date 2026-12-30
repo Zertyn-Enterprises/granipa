@@ -269,12 +269,7 @@ struct MeetingNotesMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "note.text")
-                if !linked.isEmpty { Text("\(linked.count)") }
-            }.toolbarControl()
+            Text(linked.isEmpty ? "Notes" : "Notes (\(linked.count))")
         }
-        .neutralBorderlessMenu()
-        .accessibilityLabel("Linked notes")
     }
 }
