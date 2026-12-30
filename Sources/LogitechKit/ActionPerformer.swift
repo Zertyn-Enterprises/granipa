@@ -8,6 +8,7 @@ struct ActionPerformer {
     private static let eventTag: Int64 = 0x4752_4E50
 
     private var pendingLines = 0.0
+    private let slider = DesktopSlider(tag: eventTag)
 
     func perform(_ action: LogitechAction, forward: Bool = true) {
         switch action {
@@ -17,8 +18,8 @@ struct ActionPerformer {
         case .missionControl: tellDock("com.apple.expose.awake")
         case .appExpose: tellDock("com.apple.expose.front.awake")
         case .showDesktop: tellDock("com.apple.showdesktop.awake")
-        case .previousDesktop: press(kVK_LeftArrow, .maskControl)
-        case .nextDesktop: press(kVK_RightArrow, .maskControl)
+        case .previousDesktop: switchDesktop(right: false)
+        case .nextDesktop: switchDesktop(right: true)
         case .captureRegion: press(kVK_ANSI_4, [.maskCommand, .maskControl, .maskShift])
         case .calculator:
             NSWorkspace.shared.openApplication(
@@ -32,6 +33,17 @@ struct ActionPerformer {
         case .switchTabs: press(kVK_Tab, forward ? .maskControl : [.maskControl, .maskShift])
         }
     }
+
+    private func switchDesktop(right: Bool) {
+        guard let slider else {
+            press(right ? kVK_RightArrow : kVK_LeftArrow, .maskControl)
+            return
+        }
+        slider.move(right: right)
+    }
+
+    /// Leaves nothing half done before the helper exits.
+    func finish() { slider?.finish() }
 
     mutating func scrollSideways(lines: Double) {
         guard let event = CGEvent(

@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import os
 import IOKit.hid
 
 /// One connected device: sets it up, listens to it and gives it back.
@@ -12,6 +13,7 @@ final class LogitechDevice {
         case thumbScroll(lines: Double)
     }
 
+    private static let log = Logger(subsystem: "com.zertyn.granipa", category: "logitech-helper")
     private static let gestureButton: UInt16 = 0x00C3
     private static let controls: [UInt16: LogitechControl] = [
         0x0053: .back, 0x0056: .forward, 0x00C4: .wheelButton,
@@ -197,19 +199,44 @@ final class LogitechDevice {
         }
     }
 
+    /// The ones that do something in the app in front.
+    private func gestureDirections() -> Set<GestureTracker.Direction> {
+        let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return Set(GestureTracker.Direction.allCases.filter {
+            ![.nothing, .native].contains(config.action(for: $0.control, app: app))
+        })
+    }
+
     private func buttonsChanged(_ current: Set<UInt16>, at time: TimeInterval) {
         for id in current.subtracting(pressed) {
             if id == Self.gestureButton {
-                gesture.press(at: time)
+                gesture.press(at: time, directions: gestureDirections())
             } else if let control = Self.controls[id] {
                 onInput(.press(control))
             }
         }
-        if pressed.contains(Self.gestureButton), !current.contains(Self.gestureButton),
-            gesture.release()
-        {
-            onInput(.press(.gestureClick))
+        if pressed.contains(Self.gestureButton), !current.contains(Self.gestureButton) {
+            let release = gesture.release()
+            if release != .nothing {
+                Self.log.notice("released at \(self.gesture.x), \(self.gesture.y)")
+            }
+            switch release {
+            case .click: onInput(.press(.gestureClick))
+            case .swipe(let direction): onInput(.swipe(direction))
+            case .nothing: break
+            }
         }
         pressed = current
+    }
+}
+
+extension GestureTracker.Direction {
+    var control: LogitechControl {
+        switch self {
+        case .up: .gestureUp
+        case .down: .gestureDown
+        case .left: .gestureLeft
+        case .right: .gestureRight
+        }
     }
 }

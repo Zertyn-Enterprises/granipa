@@ -141,6 +141,7 @@ public final class LogitechHelper {
     private func stop() {
         guard !isStopping else { return }
         isStopping = true
+        performer.finish()
         var native = LogitechConfig()
         native.bindings = [:]
         var left = devices.count
@@ -162,13 +163,7 @@ public final class LogitechHelper {
         case .press(let control):
             perform(config.action(for: control, app: app), for: control)
         case .swipe(let direction):
-            let control: LogitechControl =
-                switch direction {
-                case .up: .gestureUp
-                case .down: .gestureDown
-                case .left: .gestureLeft
-                case .right: .gestureRight
-                }
+            let control = direction.control
             let action = config.action(for: control, app: app)
             Self.log.notice("swipe \(control.rawValue, privacy: .public): \(action.rawValue, privacy: .public)")
             perform(action, for: control)
