@@ -5,6 +5,57 @@ import Testing
 @testable import Granipa
 
 @Suite struct TaskWorkspaceTests {
+    @Test @MainActor func deletingSeveralTasksIsUndoableAndSurvivesNewNotes() throws {
+        let db = try AppDatabase(writer: DatabaseQueue())
+        var meeting = Meeting.new(title: "Kickoff", language: "en-US")
+        meeting.actionItemsJSON = try PlannedTask.encode(["Send draft", "Book room", "Call Ana"].map { .init(text: $0, owner: "You") })
+        try db.save(meeting)
+        let app = AppState(database: db)
+        try app.saveTask(PlannedTask(text: "Buy paper", owner: "You"))
+        let all = app.taskCatalog.entries
+        let chosen = all.filter { ["Send draft", "Book room", "Buy paper"].contains($0.task.text) }
+
+        #expect(app.editTasks(chosen, verb: "deleted") { $0.deletedAt = .now })
+        let left = try #require(AppState(database: db).taskCatalog.entries.first)
+        #expect(app.taskCatalog.entries == [left] && left.id == .meeting(meeting.id, 2))
+        #expect(app.taskCatalog.openCount == 1 && app.taskCatalog.count(for: meeting.id) == 1)
+        #expect(chosen.allSatisfy { app.taskCatalog[$0.id] == nil })
+
+        var refreshed = try #require(try db.fetchMeeting(id: meeting.id))
+        #expect(ActionItem.decodeList(from: refreshed.actionItemsJSON).map(\.text) == ["Call Ana"])
+        try refreshed.mergeProposedTasks([ActionItem(text: "Send draft", owner: "You")])
+        #expect(ActionItem.decodeList(from: refreshed.actionItemsJSON).count == 1)
+
+        app.undoTasks()
+        #expect(app.taskUndo == nil && app.loadError == nil)
+        #expect(app.taskCatalog.entries == all)
+        #expect(app.appendActionItems([ActionItem(text: "Send draft", owner: "You")], toMeetingID: meeting.id) == 0)
+        app.editTasks(chosen, verb: "deleted") { $0.deletedAt = .now }
+        #expect(app.appendActionItems([ActionItem(text: "Send draft", owner: "You")], toMeetingID: meeting.id) == 1)
+    }
+
+    /// The notes have called the person this in real meetings.
+    @Test func aTaskForTheUserIsMine() {
+        #expect(["Usuario", "the user", "Tú"].allSatisfy { TaskOwner($0) == .mine })
+    }
+
+    @Test @MainActor func aBulkChangeIsAllOrNothing() throws {
+        let db = try AppDatabase(writer: DatabaseQueue())
+        let first = Meeting.new(title: "One", language: "en-US"), second = Meeting.new(title: "Two", language: "en-US")
+        try db.save(first)
+        try db.save(second)
+        let app = AppState(database: db)
+        for id in [first.id, second.id] { try app.saveTask(PlannedTask(text: "Send draft", owner: "Ana"), meetingID: id) }
+        let entries = app.taskCatalog.entries
+        app.editTask(entries[1]) { $0.important = true }
+        let before = app.taskCatalog.entries
+        #expect(!app.editTasks(entries, verb: "assigned") { $0.owner = "You" })
+        #expect(app.taskCatalog.entries == before && AppState(database: db).taskCatalog.entries == before)
+        app.loadError = nil
+        #expect(app.editTasks(before, verb: "assigned") { $0.owner = "You" })
+        #expect(app.taskCatalog.entries.allSatisfy { $0.owner == .mine && $0.task.original?.owner == "Ana" })
+    }
+
     @Test @MainActor func quickActionsSurviveRegroupingAndRejectAReplacedTask() throws {
         let db = try AppDatabase(writer: DatabaseQueue())
         let meeting = Meeting.new(title: "Kickoff", language: "en-US")

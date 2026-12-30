@@ -33,6 +33,7 @@ Search in the sidebar shows text matches first, then adds up to eight related re
 A later mention in the same project can link directly to the transcript. With the organizer enabled, a shared read-only scan checks older meetings without saving assignments or sending a prompt. Saved organizer decisions take precedence. The scan can miss a paraphrase or a change outside Grañipa.
 
 - **Compare** lets you review similar tasks for the same owner and project together. The two records, due dates, follow-ups and completion states stay independent. Use **Separate** to undo.
+- **Select** completes, assigns or deletes several tasks at once. Pick them one by one, by group or all in the current list. **Undo** stays until the next bulk change or a restart. A deleted task disappears from every list, export and answer, and regenerating the notes does not bring it back. Its text stays in the local database, and deleting a meeting removes its tasks for good.
 - **Filter** narrows a list to important tasks or one project, changes the grouping and opens **All open** and **Completed**.
 - Agents can still ask for work without a recent update (7 days) through `list_tasks` with `scope=review`.
 

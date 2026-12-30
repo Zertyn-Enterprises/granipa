@@ -29,14 +29,6 @@ struct TaskEditor: View {
         Binding(get: { draft.task.owner ?? "" }, set: { draft.task.owner = $0 })
     }
 
-    private var others: [String] {
-        var names: [String: String] = [:]
-        for entry in app.taskCatalog.entries {
-            if case .other(let name) = entry.owner { names[name.lowercased()] = name }
-        }
-        return names.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-    }
-
     private func save(toggling: Bool = false) {
         var task = draft.task
         if toggling { task.toggle() }
@@ -86,7 +78,7 @@ struct TaskEditor: View {
                         Button("You") { draft.task.owner = "You" }
                         Button("Unassigned") { draft.task.owner = nil }
                         Divider()
-                        ForEach(others, id: \.self) { name in
+                        ForEach(app.taskCatalog.people, id: \.self) { name in
                             Button(name) { draft.task.owner = name }
                         }
                     } label: {

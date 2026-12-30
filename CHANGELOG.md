@@ -15,6 +15,8 @@ All notable user-facing changes to **Grañipa** are documented here.
   owe you and your recent meetings.
 - Tasks has three lists: For me, Waiting on and To sort. Everything else is in
   one Filter menu. To sort answers each question in one click.
+- **Select** in Tasks completes, assigns or deletes several tasks at once, with
+  Undo. A deleted task does not come back when the notes are written again.
 - A meeting is one page: summary, tasks, notes and the follow-up email. The
   tabs go from six to four.
 - **Ask AI** is always in view: a button in the sidebar, a question bar at the

@@ -42,6 +42,7 @@ final class AppState {
         return catalog
     }
     var taskFilters = TaskFilters()
+    var taskUndo: TaskUndo?
     @ObservationIgnored private var reviewCache: (library: Int, organizer: Int, interval: Int, review: TaskReview)?
     @ObservationIgnored private var checkedHistory: [String: String] = [:]
     private var historicalMentions: [String: [OrganizerState.FollowUp]] = [:] {
@@ -1074,7 +1075,7 @@ final class AppState {
         do {
             var added = 0
             try changeMeetingTasks(meetingID) { tasks in
-                added = PlannedTask.append(newItems, to: &tasks)
+                added = PlannedTask.append(newItems, to: &tasks, includingDeleted: true)
             }
             if added == 0 {
                 ToastController.shared.show("Tasks already in Action Items")
@@ -1148,6 +1149,52 @@ final class AppState {
             try database.save(item)
             personalTasks.insert(item, at: 0)
             return .personal(item.id)
+        }
+    }
+
+    /// Changes several tasks at once and keeps how to undo it.
+    @discardableResult
+    func editTasks(_ entries: [TaskEntry], verb: String, change: (inout PlannedTask) -> Void) -> Bool {
+        let changes = entries.compactMap { entry -> TaskChange? in
+            var task = entry.task
+            change(&task)
+            guard task != entry.task else { return nil }
+            if task.owner != entry.task.owner {
+                task.reviewWith = nil
+                if entry.meetingID != nil { task.original = entry.task.original ?? entry.task.action }
+            }
+            return TaskChange(id: entry.id, old: entry.task, new: task)
+        }
+        guard !changes.isEmpty else { return true }
+        guard replaceTasks(changes) else { return false }
+        taskUndo = TaskUndo(message: "\(changes.count) \(changes.count == 1 ? "task" : "tasks") \(verb).", changes: changes)
+        return true
+    }
+
+    func undoTasks() {
+        guard let undo = taskUndo else { return }
+        if replaceTasks(undo.changes.map { TaskChange(id: $0.id, old: $0.new, new: $0.old) }) { taskUndo = nil }
+    }
+
+    private func replaceTasks(_ changes: [TaskChange]) -> Bool {
+        do {
+            guard let database else { throw TaskEditError.changed }
+            var personal = personalTasks
+            var edited: [PersonalTask] = []
+            for change in changes {
+                guard case .personal(let id) = change.id else { continue }
+                guard let index = personal.firstIndex(where: { $0.id == id }), personal[index].content == change.old
+                else { throw TaskEditError.changed }
+                personal[index].content = change.new
+                edited.append(personal[index])
+            }
+            let stored = Dictionary(uniqueKeysWithValues: try database.replaceTasks(changes, personal: edited).map { ($0.id, $0) })
+            if !edited.isEmpty { personalTasks = personal }
+            if !stored.isEmpty { meetings = meetings.map { stored[$0.id] ?? $0 } }
+            return true
+        } catch {
+            loadError = error.localizedDescription
+            return false
         }
     }
 

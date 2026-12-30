@@ -810,6 +810,28 @@ extension AppDatabase {
         }
     }
 
+    /// Replaces tasks from any number of sources, all of them or none.
+    func replaceTasks(_ changes: [TaskChange], personal: [PersonalTask]) throws -> [Meeting] {
+        var byMeeting: [String: [(index: Int, change: TaskChange)]] = [:]
+        for change in changes {
+            if case .meeting(let id, let index) = change.id { byMeeting[id, default: []].append((index, change)) }
+        }
+        return try writer.write { db in
+            for task in personal { try task.update(db) }
+            return try byMeeting.map { id, edits in
+                guard var meeting = try Meeting.fetchOne(db, key: id) else { throw TaskEditError.changed }
+                var tasks = try PlannedTask.read(meeting.actionItemsJSON)
+                for (index, change) in edits {
+                    guard tasks.indices.contains(index), tasks[index] == change.old else { throw TaskEditError.changed }
+                    tasks[index] = change.new
+                }
+                meeting.actionItemsJSON = try PlannedTask.encode(tasks)
+                try meeting.update(db, columns: ["actionItemsJSON"])
+                return meeting
+            }
+        }
+    }
+
     func fetchMeetings(folderID: String? = nil, limit: Int? = nil) throws -> [Meeting] {
         try writer.read { db in
             var request = Meeting.order(Column("createdAt").desc)

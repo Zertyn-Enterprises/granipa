@@ -7,6 +7,8 @@ struct TasksView: View {
     @State private var expanded: [String: Int] = [:]
     @State private var cache = Projection()
     @State private var today = TaskDay(.now)
+    /// Nil when not selecting.
+    @State private var selection: Set<TaskEntry.ID>?
     @FocusState private var searching: Bool
 
     @AppStorage("meetingOrganizer") private var organizer = OrganizerMode.automatic.rawValue
@@ -28,6 +30,7 @@ struct TasksView: View {
         let catalog = app.taskCatalog
         let filters = app.taskFilters
         let results = cache.results(app, filters: filters, today: today)
+        let visible = selection == nil ? [] : results.sections.flatMap(\.rows)
         VStack(alignment: .leading, spacing: 0) {
             DestinationChrome(title: "Tasks", subtitle: summary(filters, results)) {
                 HStack(spacing: 8) {
@@ -56,9 +59,20 @@ struct TasksView: View {
                             .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
                     }
                 Spacer(minLength: 0)
+                if selection == nil, !results.sections.isEmpty {
+                    Button { selection = [] } label: { Label("Select", systemImage: "checkmark.square") }
+                        .granipaSecondaryControl()
+                        .font(.system(size: 13))
+                        .help("Complete, assign or delete several tasks at once")
+                }
                 filterMenu(filters)
             }
             .padding(.vertical, 16)
+            if let undo = app.taskUndo {
+                InlineNoticeBanner(tone: .neutral, icon: "checkmark", text: undo.message, actionTitle: "Undo",
+                                   onAction: { app.undoTasks() }, onDismiss: { app.taskUndo = nil })
+                    .padding(.bottom, 10)
+            }
             if !catalog.unreadable.isEmpty {
                 InlineNoticeBanner(tone: .warning, text: "Couldn’t read task lists in \(catalog.unreadable.count) sources. The originals are unchanged.")
                     .padding(.bottom, 10)
@@ -78,6 +92,8 @@ struct TasksView: View {
                                              reviewScope: filters.scope,
                                              showOwner: section.grouping != .person && filters.scope != .mine,
                                              showSource: !bySource,
+                                             selected: selection?.contains(entry.id),
+                                             select: { toggle([entry.id]) },
                                              edit: { draft = TaskDraft(entry: $0) })
                                 }
                                 if limit < section.rows.count {
@@ -96,6 +112,10 @@ struct TasksView: View {
                 }
                 .id(filters)
                 .scrollIndicators(.hidden)
+            }
+            if let selection {
+                TaskSelectionBar(selected: visible.filter { selection.contains($0.id) }, visible: visible,
+                                 selection: $selection)
             }
         }
         .padding(.horizontal, 32)
@@ -143,6 +163,11 @@ struct TasksView: View {
         return max(3, urgent)
     }
 
+    private func toggle(_ ids: [TaskEntry.ID]) {
+        guard let current = selection else { return }
+        selection = current.isSuperset(of: ids) ? current.subtracting(ids) : current.union(ids)
+    }
+
     private func select(_ scope: TaskScope) {
         app.taskFilters.scope = scope
     }
@@ -187,6 +212,13 @@ struct TasksView: View {
     private func sectionHeader(_ section: TaskFilters.Section, grouping: TaskGrouping) -> some View {
         let closed = collapsed.contains(section.id)
         return HStack(spacing: 10) {
+            if let selection {
+                let ids = section.rows.map(\.id)
+                Button { toggle(ids) } label: { SelectionMark(selected: selection.isSuperset(of: ids)) }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 8)
+                    .accessibilityLabel("Select all in \(section.title)")
+            }
             Button {
                 if closed { collapsed.remove(section.id) } else { collapsed.insert(section.id) }
             } label: {
@@ -309,14 +341,36 @@ struct TaskLine: View {
     var reviewScope: TaskScope?
     var showOwner = true
     var showSource = true
+    /// Nil when the list is not selecting.
+    var selected: Bool?
+    var select: () -> Void = {}
     let edit: (TaskEntry) -> Void
 
     var body: some View {
         // A lazy stack can reuse a row when it changes group. Observe the
         // live catalog here instead of capturing the section's old value.
         if let entry = app.taskCatalog[id] {
-            TaskRow(entry: entry, today: today, reviewScope: reviewScope, showOwner: showOwner, showSource: showSource) {
+            let row = TaskRow(entry: entry, today: today, reviewScope: reviewScope, showOwner: showOwner,
+                              showSource: showSource, selecting: selected != nil) {
                 if let current = app.taskCatalog[id] { edit(current) }
+            }
+            if let selected {
+                Button(action: select) {
+                    HStack(alignment: .top, spacing: 2) {
+                        SelectionMark(selected: selected).padding(.leading, 8).padding(.top, 9)
+                        row.allowsHitTesting(false)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(selected ? Theme.accentLight.opacity(0.08) : .clear,
+                            in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+                .hoverHighlight(cornerRadius: Theme.radiusS)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(entry.task.text)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            } else {
+                row
             }
         }
     }
@@ -330,13 +384,14 @@ private struct TaskRow: View {
     let reviewScope: TaskScope?
     let showOwner: Bool
     let showSource: Bool
+    let selecting: Bool
     let edit: () -> Void
 
     var body: some View {
         let task = entry.task
         let done = task.done == true
         HStack(alignment: .top, spacing: 10) {
-            TaskCheckbox(entry: entry)
+            if !selecting { TaskCheckbox(entry: entry) }
             detail
             if done {
                 if let stamp = task.completedAt {
@@ -446,7 +501,7 @@ private struct TaskRow: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textSecondary)
             }
-            if !done, let reviewScope, let item = app.taskReview(today: today).items[entry.id],
+            if !done, !selecting, let reviewScope, let item = app.taskReview(today: today).items[entry.id],
                reviewScope == .triage || item.mention != nil || !item.repeats.isEmpty || item.groupedWith != nil {
                 ReviewDetail(entry: entry, item: item, today: today, scope: reviewScope)
             }
@@ -476,6 +531,7 @@ private struct TaskRow: View {
         }
         Divider()
         Button(done ? "Reopen" : "Mark complete") { app.editTask(entry) { $0.toggle() } }
+        Button("Delete task", role: .destructive) { app.editTasks([entry], verb: "deleted") { $0.deletedAt = .now } }
     }
 
     private var schedule: some View {
@@ -526,6 +582,18 @@ private struct TaskRow: View {
                 }
             }
         }
+    }
+}
+
+private struct SelectionMark: View {
+    let selected: Bool
+
+    var body: some View {
+        Image(systemName: selected ? "checkmark.square.fill" : "square")
+            .font(.system(size: 15))
+            .foregroundStyle(selected ? Theme.accentLight : Theme.textTertiary)
+            .frame(width: 24, height: 26)
+            .contentShape(Rectangle())
     }
 }
 

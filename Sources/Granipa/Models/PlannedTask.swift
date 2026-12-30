@@ -52,6 +52,9 @@ struct PlannedTask: Codable, Hashable, Sendable {
     var addedAt: Date?
     var reviewedOn: TaskDay?
     var reviewWith: TaskEntry.ID?
+    /// Tasks are addressed by position, and new notes would propose a missing
+    /// one again, so a deleted task stays in the list and is never shown.
+    var deletedAt: Date?
 
     mutating func recordReview(on day: TaskDay) {
         reviewedOn = day
@@ -88,12 +91,14 @@ struct PlannedTask: Codable, Hashable, Sendable {
 
     /// Keep existing positions, user edits and completed items during regeneration.
     /// Equal wording from two different assignees can be two distinct promises.
-    static func append(_ proposed: [ActionItem], to tasks: inout [Self]) -> Int {
+    /// Deleted ones do not come back either, unless the person asks for them.
+    static func append(_ proposed: [ActionItem], to tasks: inout [Self], includingDeleted: Bool = false) -> Int {
         func key(_ item: ActionItem) -> ActionItem {
             return ActionItem(text: normalizedTitle(item.text), owner: TaskOwner(item.owner).key)
         }
-        var seen = Set(tasks.map { key($0.action) })
-        seen.formUnion(tasks.compactMap(\.original).map(key))
+        let known = includingDeleted ? tasks.filter { $0.deletedAt == nil } : tasks
+        var seen = Set(known.map { key($0.action) })
+        seen.formUnion(known.compactMap(\.original).map(key))
         let count = tasks.count
         for item in proposed {
             let signature = key(item)
@@ -119,7 +124,8 @@ enum TaskOwner: Equatable, Sendable {
         let name = owner.contains(where: \.isWhitespace)
             ? owner.split(whereSeparator: \.isWhitespace).joined(separator: " ") : owner
         switch name.lowercased() {
-        case "you", "me", "myself", "yo", "tú", "tu", "usted", "eu", "você", "vous", "moi":
+        case "you", "me", "myself", "yo", "tú", "tu", "usted", "eu", "você", "vous", "moi",
+            "user", "the user", "usuario", "el usuario":
             self = .mine
         case "", "-", "—", "n/a", "tbd", "unknown", "unassigned", "sin asignar", "por asignar", "sin responsable":
             self = .unassigned
@@ -173,6 +179,7 @@ struct TaskCatalog {
     private struct List {
         let json: String
         let rows: [TaskEntry]
+        let shown: [TaskEntry]
         let open: Int
     }
 
@@ -183,12 +190,21 @@ struct TaskCatalog {
     private(set) var openCounts: [String: Int] = [:]
     private(set) var openCount = 0
 
-    func count(for meetingID: String) -> Int { lists[meetingID]?.rows.count ?? 0 }
+    func count(for meetingID: String) -> Int { lists[meetingID]?.shown.count ?? 0 }
+
+    /// Everyone else who has a task, by name.
+    var people: [String] {
+        var names: [String: String] = [:]
+        for entry in entries {
+            if case .other(let name) = entry.owner { names[name.lowercased()] = name }
+        }
+        return names.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
 
     subscript(id: TaskEntry.ID) -> TaskEntry? {
         switch id {
         case .meeting(let source, let index):
-            guard let rows = lists[source]?.rows, rows.indices.contains(index) else { return nil }
+            guard let rows = lists[source]?.rows, rows.indices.contains(index), rows[index].task.deletedAt == nil else { return nil }
             return rows[index]
         case .personal(let key):
             return personalOffsets[key].map { entries[$0] }
@@ -201,6 +217,7 @@ struct TaskCatalog {
         unreadable.removeAll()
         openCounts.removeAll(keepingCapacity: true)
         let previousCount = entries.count
+        let personal = personal.filter { $0.content.deletedAt == nil }
         personalOffsets = Dictionary(uniqueKeysWithValues: personal.enumerated().map { ($0.element.id, $0.offset) })
         entries = personal.map {
             TaskEntry(id: .personal($0.id), task: $0.content, source: "Personal",
@@ -221,7 +238,8 @@ struct TaskCatalog {
                     TaskEntry(id: .meeting(meeting.id, index), task: item,
                               source: meeting.title, createdAt: meeting.createdAt, folderID: meeting.folderID)
                 }
-                list = List(json: json, rows: rows, open: parsed.count { $0.done != true })
+                let shown = rows.filter { $0.task.deletedAt == nil }
+                list = List(json: json, rows: rows, shown: shown, open: shown.count { $0.task.done != true })
             } else {
                 unreadable.insert(meeting.id)
                 continue
@@ -229,10 +247,22 @@ struct TaskCatalog {
             current[meeting.id] = list
             openCounts[meeting.id] = list.open
             openCount += list.open
-            entries.append(contentsOf: list.rows)
+            entries.append(contentsOf: list.shown)
         }
         lists = current
     }
+}
+
+struct TaskChange: Sendable {
+    let id: TaskEntry.ID
+    let old: PlannedTask
+    let new: PlannedTask
+}
+
+/// The last change to several tasks, kept until the next one or a restart.
+struct TaskUndo {
+    let message: String
+    let changes: [TaskChange]
 }
 
 enum TaskEditError: LocalizedError {
