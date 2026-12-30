@@ -30,7 +30,7 @@ struct DictationSettings: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 155), spacing: 8)],
+                        columns: [GridItem(.adaptive(minimum: 190), spacing: 8)],
                         spacing: 8
                     ) {
                         shortcutOption(id: "rightOption", title: "Right Option", key: "⌥")

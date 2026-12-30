@@ -346,8 +346,6 @@ import Testing
     }
 
     @Test func searchUsesLiveResultsOnlyWhileSearchingAndDropsSupersededQueries() {
-        let live = Meeting.new(title: "Live library", language: "auto")
-        let stale = Meeting.new(title: "Stale search", language: "auto")
         #expect(!MeetingLibrary.isSearching("  \n"))
         #expect(MeetingLibrary.isSearching("ship"))
         #expect(

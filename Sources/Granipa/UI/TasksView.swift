@@ -344,27 +344,57 @@ private struct TaskRow: View {
                         .padding(.top, 3)
                 }
             } else {
-                HStack(spacing: 2) {
-                    flag("sun.max", "Today", on: task.inMyDay == true) {
-                        app.editTask(entry) { $0.inMyDay = $0.inMyDay != true }
-                    }
-                    flag("star", "Important", on: task.important == true) {
-                        app.editTask(entry) { $0.important = $0.important != true }
-                    }
-                    schedule.frame(minWidth: 64, alignment: .trailing)
+                HStack(spacing: 6) {
+                    if task.inMyDay == true { Image(systemName: "sun.max.fill") }
+                    if task.important == true { Image(systemName: "star.fill") }
+                    dates
                 }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.accentLight)
                 .fixedSize()
+                .padding(.top, 5)
+                .padding(.trailing, 7)
+                .opacity(hovering ? 0 : 1)
+                .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 9)
         .padding(.horizontal, 8)
+        .overlay(alignment: .topTrailing) {
+            if !done {
+                quickActions
+                    .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .opacity(hovering ? 1 : 0)
+                    .padding(.top, 9)
+                    .padding(.trailing, 8)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .hoverHighlight(cornerRadius: Theme.radiusS)
         .contextMenu { contextActions }
     }
 
-    /// Set flags stay visible; the rest appear when the pointer is on the row.
+    private var quickActions: some View {
+        HStack(spacing: 2) {
+            flag("sun.max", "Today", on: entry.task.inMyDay == true) {
+                app.editTask(entry) { $0.inMyDay = $0.inMyDay != true }
+            }
+            flag("star", "Important", on: entry.task.important == true) {
+                app.editTask(entry) { $0.important = $0.important != true }
+            }
+            schedule
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private var dates: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            if let due = entry.task.due { TaskDateLabel(day: due, today: today) }
+            if let follow = entry.task.followUp { TaskDateLabel(day: follow, today: today, followUp: true) }
+        }
+    }
+
     private func flag(_ symbol: String, _ title: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol + (on ? ".fill" : ""))
@@ -375,7 +405,6 @@ private struct TaskRow: View {
         }
         .buttonStyle(.plain)
         .hoverHighlight(cornerRadius: 6)
-        .opacity(on || hovering ? 1 : 0)
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -391,7 +420,7 @@ private struct TaskRow: View {
                     .font(.system(size: 13.5))
                     .strikethrough(done)
                     .lineSpacing(2)
-                    .lineLimit(2)
+                    .lineLimit(showSource ? 2 : nil)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(done ? Theme.textSecondary : Theme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -458,11 +487,11 @@ private struct TaskRow: View {
             Divider()
             Button("Pick dates…", action: edit)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                if let due = task.due { TaskDateLabel(day: due, today: today) }
-                if let follow = task.followUp { TaskDateLabel(day: follow, today: today, followUp: true) }
+            Group {
                 if task.nextDay == nil {
                     Image(systemName: "calendar").foregroundStyle(Theme.textSecondary)
+                } else {
+                    dates
                 }
             }
             .font(.system(size: 12, weight: .medium))
@@ -473,7 +502,6 @@ private struct TaskRow: View {
         .neutralBorderlessMenu()
         .fixedSize()
         .hoverHighlight(cornerRadius: 6)
-        .opacity(task.nextDay != nil || hovering ? 1 : 0)
         .help("Set a due date or schedule a follow-up")
         .accessibilityLabel(task.nextDay == nil ? "Set date" : "Change dates")
         .accessibilityValue([task.due.map { "Due " + TaskDateLabel.text($0, today: today) },

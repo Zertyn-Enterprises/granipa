@@ -155,7 +155,7 @@ struct MeetingAskView: View {
                         .padding(.horizontal, 28)
                         .padding(.top, 8)
                         .padding(.bottom, 16)
-                        .frame(maxWidth: Theme.maxReadingColumnWidth + 56)
+                        .frame(maxWidth: Theme.maxReadingColumnWidth)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
@@ -254,6 +254,8 @@ struct MeetingAskView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 8)
+        .frame(maxWidth: Theme.maxReadingColumnWidth)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder

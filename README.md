@@ -52,11 +52,11 @@ Grañipa records your meetings **without a bot joining the call**, transcribes t
 - **Personal Vocabulary (Glossary)** — add names, acronyms, companies, or domain terms once in *Settings → AI*; Grañipa biases both Apple Speech recognition and every AI prompt with your exact spelling.
 - **Offline speaker diarization & persistent Voiceprints** — splits remote participants into `Speaker 1`, `Speaker 2`, etc. locally with CoreML (`FluidAudio`), infers names from context, and **remembers voices across meetings**: rename a speaker once and their local 256-dim voiceprint automatically labels them in future calls.
 - **Dual-track waveform player & word-level transcript** — listen to **`Both`** channels synchronized together or isolate **`Mic`** / **`System`** at `1×`, `1.5×`, or `2×`. Consecutive lines by the same speaker are grouped into clean dialogue turns; as audio plays, the **exact spoken word highlights live**, and clicking any word inside a turn jumps playback straight to that word's timestamp.
-- **Calendar briefs, Global Tasks & FTS5 search (`⌘K`)** — upcoming Calendar events appear on **Home** with an automatic **Pre-meeting Brief** (the previous summary and open tasks from that recurring series). Filter Home by `All`, `Notes` or `Recordings`. Open the dedicated Tasks workspace for commitments across meetings. Jump straight to any matching transcript line via SQLite FTS5 instant search.
+- **Calendar briefs, Global Tasks & FTS5 search (`⌘K`)** — upcoming Calendar events appear on **Today** with an automatic **Pre-meeting Brief** (the previous summary and open tasks from that recurring series). **Today** also lists what you have to do and what others owe you, from every meeting. Jump straight to any matching transcript line via SQLite FTS5 instant search.
 
 ### Following up after a meeting
 
-Open **Tasks → Review** to check overdue commitments, unconfirmed dates and work with no recent update. **Waiting on** groups delegated work by person. A matching statement can take you back to the conversation. Use **My day** to pin today's priorities without changing their deadlines.
+**Tasks** has three lists. **For me** is your work, late items first. **Waiting on** groups what others owe you by person. **To sort** holds quick decisions: tasks without an owner, suggested dates and work that sounds finished. The sun icon puts a task in **Today** without changing its deadline.
 
 Use **Notes** for independent documents and link them to the relevant meetings. In a project, **Activity → New review note** collects open tasks by owner, decisions and recent meeting links. See [commitment review](docs/Workspace.md#commitment-review) for the controls.
 
@@ -175,7 +175,7 @@ open "build/Grañipa.app"
 |---|---|---|
 | Microphone | Capture your voice in meetings & dictation | First recording / dictation |
 | System Audio Recording | Capture remote participants' audio | First recording |
-| Calendars | Upcoming meetings & pre-meeting briefs on Home | Launch |
+| Calendars | Upcoming meetings & pre-meeting briefs on Today | Launch |
 | Notifications | "Meeting detected — start recording?" prompt | Launch |
 | Screen Recording | Screen text OCR (`⌥⇧T`) | First OCR capture |
 | Accessibility | Auto-paste dictation/clipboard & window tiling | First use |

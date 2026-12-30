@@ -34,7 +34,7 @@ struct NoteEditor: View {
             controls
                 .padding(.horizontal, 18)
                 .padding(.vertical, 16)
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)
             VStack(alignment: .leading, spacing: 14) {
                 if let error {
                     InlineNoticeBanner(text: error, actionTitle: "Save a copy", onAction: {
@@ -102,7 +102,7 @@ struct NoteEditor: View {
             .padding(.top, 22)
             .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity)
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)
             HStack(spacing: 10) {
                 Text("\(words) words")
                 Spacer()
@@ -193,10 +193,12 @@ struct NoteEditor: View {
             }
             Spacer(minLength: 0)
             let count = app.taskCatalog.openCounts[source.id, default: 0]
-            Button("Tasks \(count)") {
-                if save() { showingTasks = true }
+            if count > 0 {
+                Button(count == 1 ? "1 task" : "\(count) tasks") {
+                    if save() { showingTasks = true }
+                }
+                .granipaSecondaryControl()
             }
-            .granipaSecondaryControl()
             Button {
                 guard save() else { return }
                 var item = TaskDraft(meetingID: source.id)

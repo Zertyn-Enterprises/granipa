@@ -175,15 +175,6 @@ struct PermissionHealth: Equatable, Sendable {
         Self.required.first { snapshot.state(for: $0) != .granted }
     }
 
-    var showsFixRecommended: Bool {
-        !snapshot.isRefreshing && firstActionable != nil
-    }
-
-    var headline: String {
-        if snapshot.isRefreshing { return "Checking permissions" }
-        return attentionCount == 0 ? "All granted" : "Action needed"
-    }
-
     var detail: String {
         if snapshot.isRefreshing { return "Reading current status from macOS." }
         if attentionCount == 0 { return "All \(totalCount) required permissions are granted." }

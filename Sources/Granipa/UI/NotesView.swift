@@ -87,7 +87,7 @@ struct NotesView: View {
                     Button(action: create) {
                         Image(systemName: "square.and.pencil").font(.system(size: 14, weight: .medium))
                     }
-                    .granipaPrimaryControl()
+                    .granipaSecondaryControl()
                     .help("New note (⌘N)")
                     .accessibilityLabel("New note")
                 }
@@ -136,7 +136,7 @@ struct NotesView: View {
                 }
             }
             .padding(.horizontal, 15).padding(.top, 24).padding(.bottom, 12)
-            Divider()
+            Rectangle().fill(Theme.border).frame(height: 1)
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {

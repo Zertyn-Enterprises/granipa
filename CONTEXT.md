@@ -58,6 +58,14 @@ transitional stub `GranipaBatteryHelper`, bundled and Developer ID signed
 
 ## Local development since v2.1.0
 
+- UI simplification (2026-12-30). It replaces the older notes below on Home
+  filters, the Review tab and the six meeting tabs. Sidebar: Today, Tasks,
+  Notes, Dictation, Projects. `TaskScope.tabs` lists the visible lists;
+  `.review`, `.day` and the other raw values stay because the REST and MCP
+  contract depends on them. `TaskBoard` is shared by Today and projects.
+  `MeetingSummaryView` holds the whole meeting page. Asking is never the
+  default of Return in search, because it sends text to the AI provider.
+
 - Local build 2.3.0 (13) adds Tasks → Review and a Home shortcut for
   confirmed delays, check-ins, possible delivery, date hints, inactivity
   and repeats. Default inactivity window is 7 days. Grouping reminders keeps

@@ -2,43 +2,43 @@
 
 This guide covers the **2.3.0 (13) local test build**. The public 2.1.0
 package predates the dedicated workspaces. In 2.3.0 the sidebar lists
-Home, Tasks, Notes and Dictation, followed by Projects.
+Today, Tasks, Notes and Dictation, followed by Projects.
 
 ## Using the workspace
 
 Use **Notes** in the sidebar for a searchable Markdown library. Use ⌘N to create a note, ⌘F to search, the import button for a UTF-8 text or Markdown file, and the eye for preview. You can hide the list while writing. The toolbar inserts headings, emphasis, bullets, checklists and outlines for meeting notes, project briefs and weekly reviews. A leading `# Heading` in an imported file becomes its title. The actions menu copies or saves Markdown, duplicates a note, saves and restores versions and archives or restores the note.
 
-Checklists live in the document. Click a checkbox in preview to edit it. Select text and use **Add task** when you need an owner, due date, follow-up, priority or a place on **My day**. The Tasks button shows the commitments attached to the note. Completing a task leaves the original text intact. A private task comment stays out of agent search, responses, exports, AI action items and webhooks.
+Checklists live in the document. Click a checkbox in preview to edit it. Select text and use **Add task** when you need an owner, due date, follow-up, priority or a place in **Today**. When there are any, the tasks button shows the commitments attached to the note. Completing a task leaves the original text intact. A private task comment stays out of agent search, responses, exports, AI action items and webhooks.
 
 Projects use the existing folders. Click a project for its notes, open work, your tasks and the people you are waiting on. The sidebar context menu opens the filtered Notes or Tasks view. A personal task can have its own project. A task created from a note or meeting inherits its project.
 
-Meeting notes share their text, title and project with the meeting. To work on a separate document, use **New linked note** from the meeting. A separate note can link to several meetings and has its own project. Removing a link leaves both items intact. Saving a library Ask answer includes its cited meeting sources, or the sole selected meeting if available. Archiving only hides a note in active Notes views. Its source is still available in Home, search, the legacy meeting API and linked tasks. In the absence of a manual snapshot, the editor autosaves in place. Agent text changes and restores automatically keep the previous title and Markdown. Versions do not include task status, tags or project membership.
+Meeting notes share their text, title and project with the meeting. To work on a separate document, use **New linked note** from the meeting. A separate note can link to several meetings and has its own project. Removing a link leaves both items intact. Saving a library Ask answer includes its cited meeting sources, or the sole selected meeting if available. Archiving only hides a note in active Notes views. Its source is still available in Today, search, the legacy meeting API and linked tasks. In the absence of a manual snapshot, the editor autosaves in place. Agent text changes and restores automatically keep the previous title and Markdown. Versions do not include task status, tags or project membership.
 
 In the editor, use **Notes** to insert a link to another note. Follow it in preview. The target's **Backlinks** menu lists active documents linking to it. Links use the note ID so a renamed note still opens. **Activity** on a project shows its recent meetings, documents and explicit Decisions or Decisiones sections. **New review note** takes a snapshot of open work by owner, deadlines, check-ins and recent decisions, linked to up to five recent meetings.
 
-Home search defaults to text matches. Turn on **Related results** to add up to eight matches from titles, note excerpts and summaries using an available on-device sentence model. The exact matches remain available when macOS has no model for the query language.
+Search in the sidebar shows text matches first, then adds up to eight related results from titles, note excerpts and summaries found with an available on-device sentence model. Nothing leaves the Mac until you choose **Ask AI** (⌘J). The exact matches remain available when macOS has no model for the query language.
 
 ## Commitment review
 
 | What you want to know | Where to look | What to do |
 | --- | --- | --- |
-| What is late? | **Review → Overdue** | Open the source and check the agreed deadline. |
+| What is late? | **For me → Overdue** | Open the source and check the agreed deadline. |
 | Who owes me an update? | **Waiting on → Person** | Read the latest matching statement or schedule a check-in. |
-| What might have slipped through? | **Review → No recent update** | Log a review, choose a follow-up day or assign an owner. |
-| Was a date mentioned? | **Review → Check date** | Confirm it with **Use date** or open the task to choose another day. |
-| What should I work on today? | **My day** | Pin a suggestion. The star marks importance independently. |
+| What has no owner? | **To sort → No owner** | Choose **It’s mine** or open the task to assign it. |
+| Was a date mentioned? | **To sort → Suggested date** | Accept the date or choose **No date**. |
+| What should I work on today? | **Today** | Pin a task with the sun icon. The star marks importance independently. |
 
-Use **Tasks → Review** or the shortcut on Home or in a project. Filter by person, project or reason. Each task appears once in Review. **Overdue** and **Due today** use confirmed deadlines only. **Follow up** means a check-in is due. **Possible delivery** and **Check date** need confirmation. Select **Use date** to accept a suggestion anchored to the date of the commitment. English and Spanish dates, relative days and unambiguous ISO dates are supported. Conditional, ambiguous or incomplete wording can be missed. Never assume a proposed date was agreed.
+**Overdue** uses confirmed deadlines only. **To sort** gathers what needs one decision: **Possibly done**, **Suggested date**, a possible repeat or no owner. English and Spanish dates, relative days and unambiguous ISO dates are supported. Conditional, ambiguous or incomplete wording can be missed. Never assume a proposed date was agreed.
 
-**No recent update** flags unscheduled work after 7 days by default. Change the interval to 3, 7, 14 or 30 days. The clock uses the task's creation or text change, latest detected mention or last manual review, whichever is later. A later mention in the same project can link directly to the transcript. With the organizer enabled, a shared read-only scan checks older meetings without saving assignments or sending a prompt. Saved organizer decisions take precedence. The scan can miss a paraphrase or a change outside Grañipa.
+A later mention in the same project can link directly to the transcript. With the organizer enabled, a shared read-only scan checks older meetings without saving assignments or sending a prompt. Saved organizer decisions take precedence. The scan can miss a paraphrase or a change outside Grañipa.
 
-- **Actions → Reviewed today** clears a due check-in and restarts the inactivity clock. It leaves the deadline unchanged. Schedule the next follow-up directly in Review or in **Waiting on**. These reminders do not send messages.
-- **Possible repeat → Compare** lets you review similar tasks for the same owner and project together. This groups inactivity reminders. The two records, due dates, follow-ups and completion states stay independent. Use **Separate** to undo.
-- **My day** keeps scheduled work and your pins separate from up to three suggestions. Pin the ones you want. Group **Waiting on** by person to check who owes you an update.
+- **Compare** lets you review similar tasks for the same owner and project together. The two records, due dates, follow-ups and completion states stay independent. Use **Separate** to undo.
+- **Filter** narrows a list to important tasks or one project, changes the grouping and opens **All open** and **Completed**.
+- Agents can still ask for work without a recent update (7 days) through `list_tasks` with `scope=review`.
 
 ## Meeting organizer
 
-Open **Projects → Organizer** in the sidebar. The badge counts meetings with outstanding suggestions or reversible automatic actions. The tray button in a finished meeting opens the same review for that meeting. Settings → General → Meeting organizer controls new recordings.
+**Suggestions** appears under Projects in the sidebar when there is something to review. Use **+ → Organize past meetings…** to look through older ones. **Review suggestions** in a finished meeting opens the same review for that meeting. Settings → General → Meeting organizer controls new recordings.
 
 - **Find projects** suggests names and groups from shared topics or recurring calendar events. It only considers unfiled sources. Rename a proposal, select a subset to split out, add to an existing project of the same name or dismiss the suggestion. **Restore dismissed** makes hidden proposals visible again. Linked tasks follow the source. A changed source cancels the entire operation.
 - **Automatic** (default) checks a new recording after transcription and enhancement, even when the AI provider fails. A consistent recurring calendar series or a distinctive project name in the title or notes can file it. Repeated mentions supported by the summary also count. Competing project mentions, a shared participant alone and similar topics only produce suggestions. An explicit assignment wins. An incomplete transcript only produces suggestions. A total transcription failure skips the analysis.

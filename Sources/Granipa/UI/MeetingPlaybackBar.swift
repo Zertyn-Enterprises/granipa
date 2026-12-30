@@ -30,9 +30,10 @@ struct MeetingPlaybackBar: View {
             if isRecordingThisMeeting {
                 RecordingBar(meeting: meeting)
             } else if hasAudioPaths {
-                playerRow
                 if case .failed(let error) = playback.state {
                     AudioWarningLabel(text: errorLabel(error), icon: "speaker.slash")
+                } else {
+                    playerRow
                 }
             } else {
                 RecordingBar(meeting: meeting)
@@ -61,13 +62,6 @@ struct MeetingPlaybackBar: View {
     }
 
     private var playerRow: some View {
-        ViewThatFits(in: .horizontal) {
-            controls(compact: false)
-            controls(compact: true)
-        }
-    }
-
-    private func controls(compact: Bool) -> some View {
         let enabled = canControl
         let duration = playback.duration
         let transport = HStack(spacing: 8) {
@@ -84,8 +78,8 @@ struct MeetingPlaybackBar: View {
                 playback: playback,
                 peaks: peaks,
                 enabled: duration > 0 && enabled)
-            .frame(minWidth: compact ? 80 : 140)
-            .layoutPriority(1)
+            .frame(minWidth: 80)
+            .clipped()
 
             Text(Self.clock(duration))
                 .font(.system(size: 11.5).monospacedDigit())
@@ -95,7 +89,6 @@ struct MeetingPlaybackBar: View {
                 .frame(minWidth: 36, alignment: .trailing)
                 .accessibilityLabel("Duration \(Self.clock(duration))")
         }
-
 
         return HStack(spacing: 12) {
             transport
@@ -174,7 +167,7 @@ struct MeetingPlaybackBar: View {
     private func errorLabel(_ error: MeetingPlaybackError) -> String {
         switch error {
         case .missingFile: "Audio file missing"
-        case .loadFailed: "This audio can’t be played. The transcript and notes are still here."
+        case .loadFailed: "This audio can’t be played."
         }
     }
 }

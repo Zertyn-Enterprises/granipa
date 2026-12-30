@@ -165,7 +165,7 @@ struct SettingsView: View {
         case .shortcuts:
             SettingsPage(
                 title: "Shortcuts",
-                subtitle: "Macro key and global bindings for tools and windows."
+                subtitle: "Keys that work from any app."
             ) {
                 ShortcutsSettings()
             }
@@ -177,7 +177,7 @@ struct SettingsView: View {
         case .ai:
             SettingsPage(
                 title: "AI",
-                subtitle: "CLI notes providers, speaker labels, and templates."
+                subtitle: "Who writes your notes, who is speaking, and the templates."
             ) {
                 SettingsSubNav(pages: SettingsSection.ai.subPages, selection: $session.aiPane)
                 if session.aiPane == .templates {

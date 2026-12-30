@@ -10,6 +10,17 @@ All notable user-facing changes to **Grañipa** are documented here.
   Bluetooth without Logi Options+: buttons, gestures, thumb wheel, actions
   ring, pointer speed and wheel direction, with different buttons per app. It
   is off until you turn it on and never connects to the internet.
+  Click a part of the drawn mouse to change what it does.
+- Home is now **Today**: the next meeting, what you have to do, what others
+  owe you and your recent meetings.
+- Tasks has three lists: For me, Waiting on and To sort. Everything else is in
+  one Filter menu. To sort answers each question in one click.
+- A meeting is one page: summary, tasks, notes and the follow-up email. The
+  tabs go from six to four.
+- One field in the sidebar searches everything and can ask the AI.
+- Settings are shorter: only the languages you use, and options that do not
+  apply are hidden. Secondary text is easier to read.
+- Audio problems are explained in plain words instead of error codes.
 
 ### 2.3.0 (build 13) · Local testing
 

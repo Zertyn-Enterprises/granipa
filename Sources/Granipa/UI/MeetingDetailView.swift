@@ -501,6 +501,7 @@ struct MeetingDetailView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverHighlight(cornerRadius: 6)
+                .padding(.leading, -6)
                 .accessibilityLabel("Back to \(backLabel)")
 
                 if let folderName, !folderName.isEmpty {
@@ -591,6 +592,8 @@ struct MeetingDetailView: View {
         .padding(.horizontal, 28)
         .padding(.top, 12)
         .padding(.bottom, liveStage ? 14 : 0)
+        .frame(maxWidth: liveStage ? .infinity : Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .background(Theme.canvasBg)
     }
 

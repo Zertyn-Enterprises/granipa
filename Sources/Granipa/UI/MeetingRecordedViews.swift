@@ -348,7 +348,8 @@ struct MeetingTranscriptView: View {
                     }
                     .padding(.horizontal, 28)
                     .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .overlay {
                     if rows.isEmpty && !shown.isEmpty {
@@ -445,6 +446,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .background(Theme.statusFailed.opacity(0.08))
     }
 
@@ -476,7 +479,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private func speakerMenu(speakers: [String]) -> some View {
@@ -529,6 +533,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 8)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .overlay(alignment: .top) { Rectangle().fill(Theme.borderSubtle).frame(height: 1) }
     }
 

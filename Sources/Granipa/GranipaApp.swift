@@ -45,6 +45,9 @@ struct GranipaApp: App {
     @State private var appState: AppState
 
     init() {
+        // Slim scroll bars that do not push the page sideways. Whoever chose
+        // "Always" in System Settings keeps them.
+        UserDefaults.standard.register(defaults: ["AppleShowScrollBars": "WhenScrolling"])
         #if DEBUG
         switch V2FixtureRuntime.resolve(
             arguments: CommandLine.arguments,

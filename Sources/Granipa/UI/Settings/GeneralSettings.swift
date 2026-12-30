@@ -70,7 +70,7 @@ struct GeneralSettings: View {
             SettingsGroup(
                 "Language",
                 footer: defaultLocale == "auto"
-                    ? "Grañipa probes both microphone and computer audio to pick the right language. Each model downloads once on device."
+                    ? "Each language downloads once and stays on this Mac."
                     : nil
             ) {
                 SettingsRow(
@@ -150,11 +150,18 @@ struct GeneralSettings: View {
                 }
             }
 
-            SettingsGroup("Meeting organizer", footer: "Uses project names, local meeting history, calendar series, attendee names and transcript speakers on this Mac. Task completion always needs your confirmation.") {
-                SettingsRow(title: "After recording", subtitle: "Automatically file clear matches, suggest changes for review, or turn off analysis of new meetings.") {
-                    Picker("After recording", selection: $organizer) {
-                        ForEach(OrganizerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().frame(width: 162)
+            SettingsGroup("Meeting organizer", footer: "Works on this Mac. A task is never marked done without asking you.") {
+                SettingsRow(title: "After recording", subtitle: "Files each meeting in its project and finds follow-ups.") {
+                    Menu {
+                        Picker("After recording", selection: $organizer) {
+                            ForEach(OrganizerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } label: {
+                        SettingsMenuLabel(title: organizer.rawValue)
+                    }
+                    .neutralBorderlessMenu()
                 }
             }
 

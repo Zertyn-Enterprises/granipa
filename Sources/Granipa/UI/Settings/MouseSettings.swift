@@ -6,15 +6,16 @@ struct MouseSettings: View {
     @Bindable private var service = LogitechService.shared
     /// Bundle identifier of the app being edited; nil edits every app.
     @State private var scope: String?
+    @State private var highlighted: MousePart?
     @State private var accessibilityTrusted = PasteService.isTrusted
 
     var body: some View {
         SettingsScrollBody {
             device
             if service.config.enabled {
-                pointer
                 buttons
-                ring
+                if usesRing { ring }
+                pointer
                 keyboard
             }
         }
@@ -69,14 +70,19 @@ struct MouseSettings: View {
     private var pointer: some View {
         SettingsGroup("Pointer and wheel") {
             SettingsRow(title: "Pointer speed", subtitle: "Sensor resolution in DPI.") {
-                Picker("Pointer speed", selection: $service.config.dpi) {
-                    Text("Don’t change").tag(Int?.none)
-                    ForEach(Self.speeds(including: service.config.dpi), id: \.self) {
-                        Text(String($0)).tag(Int?.some($0))
+                Menu {
+                    Picker("Pointer speed", selection: $service.config.dpi) {
+                        Text("Don’t change").tag(Int?.none)
+                        ForEach(Self.speeds(including: service.config.dpi), id: \.self) {
+                            Text(String($0)).tag(Int?.some($0))
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    SettingsMenuLabel(title: service.config.dpi.map(String.init) ?? "Don’t change")
                 }
-                .labelsHidden()
-                .frame(width: 160)
+                .neutralBorderlessMenu()
             }
             SettingsDivider()
             SettingsToggleRow(
@@ -96,10 +102,10 @@ struct MouseSettings: View {
     private var buttons: some View {
         SettingsGroup(
             "Buttons",
-            footer: "Hold the gesture button and move the mouse to use the four directions."
+            footer: "Click a part of the mouse to change it. Hold the gesture button and move the mouse to use its four directions."
         ) {
             SettingsRow(title: "Applies to", subtitle: "An app can have its own buttons.") {
-                Menu(scope.map(Self.appName) ?? "All apps") {
+                Menu {
                     Button("All apps") { scope = nil }
                     ForEach(service.config.apps.keys.sorted(), id: \.self) { id in
                         Button(Self.appName(id)) { scope = id }
@@ -112,14 +118,52 @@ struct MouseSettings: View {
                             self.scope = nil
                         }
                     }
+                } label: {
+                    SettingsMenuLabel(title: scope.map(Self.appName) ?? "All apps")
                 }
-                .frame(width: 180)
+                .neutralBorderlessMenu()
             }
-            ForEach(LogitechControl.mouse.filter { scope == nil || $0.canVaryByApp }, id: \.self) {
-                SettingsDivider()
-                row($0)
+            SettingsDivider()
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 0) {
+                    diagram.padding(.horizontal, 14)
+                    controlRows.frame(minWidth: 380)
+                }
+                controlRows
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var parts: [MousePart] {
+        MousePart.allCases.filter { scope == nil || $0.controls.allSatisfy(\.canVaryByApp) }
+    }
+
+    private var diagram: some View {
+        MouseDiagram(highlighted: $highlighted, parts: parts) { part in
+            if part.controls.count == 1, let control = part.controls.first {
+                picker(control).pickerStyle(.inline)
+            } else {
+                ForEach(part.controls, id: \.self) { picker($0).pickerStyle(.menu) }
             }
         }
+    }
+
+    private var controlRows: some View {
+        VStack(spacing: 0) {
+            ForEach(parts, id: \.self) { part in
+                VStack(spacing: 0) {
+                    ForEach(part.controls, id: \.self, content: row)
+                }
+                .background(
+                    highlighted == part ? Theme.accentSoft : .clear,
+                    in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+                .onHover { inside in
+                    if inside { highlighted = part } else if highlighted == part { highlighted = nil }
+                }
+            }
+        }
+        .padding(.trailing, 6)
     }
 
     private var keyboard: some View {
@@ -132,13 +176,31 @@ struct MouseSettings: View {
     }
 
     private func row(_ control: LogitechControl) -> some View {
-        SettingsRow(title: control.title) {
-            Picker(control.title, selection: binding(control, in: scope)) {
-                if scope != nil { Text("Same as all apps").tag(LogitechAction?.none) }
-                ForEach(control.choices, id: \.self) { Text($0.title).tag(LogitechAction?.some($0)) }
-            }
-            .labelsHidden()
-            .frame(width: 180)
+        HStack {
+            Text(control.title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 12)
+            actionMenu(control.title, binding(control, in: scope)) { picker(control) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func actionMenu(
+        _ title: String, _ selection: Binding<LogitechAction?>, @ViewBuilder picker: () -> some View
+    ) -> some View {
+        let current = selection.wrappedValue?.title ?? "Same as all apps"
+        return Menu { picker().pickerStyle(.inline).labelsHidden() } label: { SettingsMenuLabel(title: current) }
+            .neutralBorderlessMenu()
+            .fixedSize()
+            .accessibilityLabel("\(title): \(current)")
+    }
+
+    private func picker(_ control: LogitechControl) -> some View {
+        Picker(control.title, selection: binding(control, in: scope)) {
+            if scope != nil { Text("Same as all apps").tag(LogitechAction?.none) }
+            ForEach(control.choices, id: \.self) { Text($0.title).tag(LogitechAction?.some($0)) }
         }
     }
 
@@ -146,11 +208,11 @@ struct MouseSettings: View {
         _ title: String, _ choices: [LogitechAction], selection: Binding<LogitechAction?>
     ) -> some View {
         SettingsRow(title: title) {
-            Picker(title, selection: selection) {
-                ForEach(choices, id: \.self) { Text($0.title).tag(LogitechAction?.some($0)) }
+            actionMenu(title, selection) {
+                Picker(title, selection: selection) {
+                    ForEach(choices, id: \.self) { Text($0.title).tag(LogitechAction?.some($0)) }
+                }
             }
-            .labelsHidden()
-            .frame(width: 180)
         }
     }
 
@@ -188,13 +250,44 @@ struct MouseSettings: View {
         "Top", "Top right", "Right", "Bottom right", "Bottom", "Bottom left", "Left", "Top left",
     ]
 
+    private var usesRing: Bool { ([service.config.bindings] + service.config.apps.values).contains { $0.values.contains(.actionsRing) } }
+
     private var ring: some View {
-        SettingsGroup("Actions ring", footer: "Opens around the pointer. Assign it to a button above.") {
-            ForEach(Self.positions.indices, id: \.self) { index in
-                if index > 0 { SettingsDivider() }
-                actionPicker(Self.positions[index], LogitechAction.ringChoices, selection: slot(index))
+        SettingsGroup("Actions ring", footer: "Opens around the pointer. Click a position to change it.") {
+            ZStack {
+                Ellipse().stroke(Theme.borderSubtle, lineWidth: 1).frame(width: 380, height: 210)
+                Image(systemName: "cursorarrow").font(.system(size: 18)).foregroundStyle(Theme.textTertiary)
+                ForEach(Self.positions.indices, id: \.self) { index in
+                    let angle = Double(index) / Double(Self.positions.count) * 2 * .pi
+                    ringSlot(index).offset(x: sin(angle) * 190, y: -cos(angle) * 105)
+                }
             }
+            .frame(maxWidth: .infinity)
+            .frame(height: 280)
         }
+    }
+
+    private func ringSlot(_ index: Int) -> some View {
+        let action = slot(index).wrappedValue ?? .nothing
+        return Menu {
+            Picker(Self.positions[index], selection: slot(index)) {
+                ForEach(LogitechAction.ringChoices, id: \.self) { Text($0.title).tag(LogitechAction?.some($0)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(
+                action == .nothing ? "Add" : action.title,
+                systemImage: action == .nothing ? "plus" : action.systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(action == .nothing ? Theme.textSecondary : Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Theme.cardElevated, in: Capsule())
+                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+        }
+        .neutralBorderlessMenu()
+        .fixedSize()
+        .accessibilityLabel("\(Self.positions[index]): \(action.title)")
     }
 
     private func slot(_ index: Int) -> Binding<LogitechAction?> {
@@ -217,11 +310,11 @@ extension LogitechControl {
         case .forward: "Forward button"
         case .wheelButton: "Button behind the wheel"
         case .thumbWheel: "Thumb wheel"
-        case .gestureClick: "Gesture button: click"
-        case .gestureUp: "Gesture button: up"
-        case .gestureDown: "Gesture button: down"
-        case .gestureLeft: "Gesture button: left"
-        case .gestureRight: "Gesture button: right"
+        case .gestureClick: "Gesture button"
+        case .gestureUp: "Hold and move up"
+        case .gestureDown: "Hold and move down"
+        case .gestureLeft: "Hold and move left"
+        case .gestureRight: "Hold and move right"
         case .emojiKey: "Emoji key"
         case .screenCaptureKey: "Screen capture key"
         }

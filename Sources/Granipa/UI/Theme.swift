@@ -49,8 +49,8 @@ enum Theme {
     static let accentBorder = accent.opacity(0.34)
 
     static let textPrimary = Color.white.opacity(0.95)
-    static let textSecondary = Color.white.opacity(0.65)
-    static let textTertiary = Color.white.opacity(0.42)
+    static let textSecondary = Color.white.opacity(0.7)
+    static let textTertiary = Color.white.opacity(0.55)
 
     // High-contrast semantic status tokens matching zertyn-ui status-tokens (dark).
     static let channelMe = Color(hex: 0x60A5FA)
