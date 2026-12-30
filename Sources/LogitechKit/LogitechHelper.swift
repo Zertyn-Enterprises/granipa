@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.hid
+import os
 
 /// The process that owns the mouse and keyboard. It is separate so that a
 /// failure here cannot end a recording. Grañipa talks to it over stdin/stdout,
@@ -8,6 +9,8 @@ import IOKit.hid
 public final class LogitechHelper {
     /// MX Master 3S and MX Keys Mini (also "for Business"), over Bluetooth.
     private static let supported: Set<Int> = [0xB034, 0xB369, 0xB36E]
+
+    private static let log = Logger(subsystem: "com.zertyn.granipa", category: "logitech-helper")
 
     private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
     private var devices: [IOHIDDevice: LogitechDevice] = [:]
@@ -166,7 +169,9 @@ public final class LogitechHelper {
                 case .left: .gestureLeft
                 case .right: .gestureRight
                 }
-            perform(config.action(for: control, app: app), for: control)
+            let action = config.action(for: control, app: app)
+            Self.log.notice("swipe \(control.rawValue, privacy: .public): \(action.rawValue, privacy: .public)")
+            perform(action, for: control)
         case .thumbStep(let forward):
             let action = config.action(for: .thumbWheel, app: app)
             performer.perform(action, forward: forward)

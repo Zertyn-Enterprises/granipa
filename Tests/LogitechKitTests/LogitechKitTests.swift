@@ -54,7 +54,7 @@ import Testing
 
     @Test func swipesInEveryDirectionAndIsNotAlsoAClick() {
         for (x, y, expected) in [
-            (60, 0, GestureTracker.Direction.right), (-60, 0, .left), (0, 60, .down), (0, -60, .up),
+            (160, 0, GestureTracker.Direction.right), (-160, 0, .left), (0, 160, .down), (0, -160, .up),
         ] {
             var tracker = GestureTracker()
             tracker.press(at: 0)
@@ -75,7 +75,7 @@ import Testing
     @Test func diagonalsDoNotSwipe() {
         var tracker = GestureTracker()
         tracker.press(at: 0)
-        #expect(tracker.move(60, 58, at: 0.2) == nil)
+        #expect(tracker.move(160, 150, at: 0.2) == nil)
     }
 
     @Test func aLongStrokeCountsOnce() {
@@ -86,19 +86,23 @@ import Testing
         #expect(swipes == 1)
     }
 
-    @Test func springingBackDoesNotUndoTheSwipe() {
+    @Test func bringingTheHandBackDoesNothingUntilRelease() {
         var tracker = GestureTracker()
         tracker.press(at: 0)
-        #expect(tracker.move(-60, 0, at: 0.2) == .left)
-        #expect(tracker.move(90, 0, at: 0.35) == nil)
-        #expect(tracker.move(60, 0, at: 0.7) == .right)
+        #expect(tracker.move(-160, 0, at: 0.2) == .left)
+        #expect(tracker.move(400, 0, at: 0.9) == nil)
+        #expect(tracker.move(-400, 0, at: 1.5) == nil)
+        let clicked = tracker.release()
+        #expect(!clicked)
+        tracker.press(at: 1.6)
+        #expect(tracker.move(160, 0, at: 1.8) == .right)
     }
 
-    @Test func aRestAllowsTheSameDirectionAgain() {
+    @Test func theNudgeOfPressingDoesNotChooseTheDirection() {
         var tracker = GestureTracker()
         tracker.press(at: 0)
-        #expect(tracker.move(60, 0, at: 0.2) == .right)
-        #expect(tracker.move(60, 0, at: 0.8) == .right)
+        #expect(tracker.move(70, 0, at: 0.2) == nil)
+        #expect(tracker.move(-240, 0, at: 0.3) == .left)
     }
 
     @Test func aFastFlickIsASwipeNotAClick() {
