@@ -14,6 +14,7 @@ struct MeetingAskView: View {
     @AppStorage("llmProvider") private var providerID = "claude"
     let meeting: Meeting
     let segments: [TranscriptSegment]
+    @Binding var pendingQuestion: String?
     let onJumpToSeconds: (Double) -> Void
 
     @State private var transcriptStats: (characters: Int, words: Int, duration: Double?)?
@@ -176,12 +177,14 @@ struct MeetingAskView: View {
         .task(id: meeting.id) {
             loadThreads(selectLatest: true)
             inputFocused = true
+            if let question = pendingQuestion {
+                pendingQuestion = nil
+                loadSavedModel()
+                ask(question)
+            }
         }
         .task(id: "\(manualControls)|\(providerID)") {
-            let savedModel = AskPreferences.savedModel(for: providerID)
-            selectedModel = savedModel
-            selectedEffort = AskPreferences.savedEffort(for: providerID)
-            selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
+            loadSavedModel()
             guard manualControls else {
                 availableModels = []
                 return
@@ -330,6 +333,13 @@ struct MeetingAskView: View {
                 }
             }
         }
+    }
+
+    private func loadSavedModel() {
+        let savedModel = AskPreferences.savedModel(for: providerID)
+        selectedModel = savedModel
+        selectedEffort = AskPreferences.savedEffort(for: providerID)
+        selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
     }
 
     private func loadThreads(selectLatest: Bool) {

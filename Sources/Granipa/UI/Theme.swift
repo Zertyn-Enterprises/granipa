@@ -311,7 +311,7 @@ struct GranipaAskButtonStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = Capsule(style: .continuous)
+        let shape = Capsule(style: .circular)
         configuration.label
             .foregroundStyle(Theme.textPrimary.opacity(isEnabled ? 0.96 : 0.45))
             .padding(.horizontal, 13)
@@ -321,7 +321,7 @@ struct GranipaAskButtonStyle: ButtonStyle {
                 in: shape)
             .overlay(
                 shape
-                    .stroke(
+                    .strokeBorder(
                         hovering && isEnabled
                             ? Theme.accent.opacity(0.52)
                             : Theme.accent.opacity(0.30),

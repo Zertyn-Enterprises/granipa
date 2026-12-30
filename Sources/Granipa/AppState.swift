@@ -1254,9 +1254,9 @@ final class AppState {
         searchQuery = ""
     }
 
-    /// Opens Ask, already asking whatever is in the search field.
-    func askAcrossMeetings() {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Opens Ask, already asking the question or whatever is in the search field.
+    func askAcrossMeetings(_ question: String? = nil) {
+        let query = (question ?? searchQuery).trimmingCharacters(in: .whitespacesAndNewlines)
         pendingQuestion = query.isEmpty ? nil : query
         showGlobalAsk = true
     }

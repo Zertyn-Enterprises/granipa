@@ -199,6 +199,16 @@ struct HomeView: View {
                         .padding(.bottom, 16)
                 }
 
+                if !searching, folder == nil, !app.meetings.isEmpty {
+                    AskBar(
+                        placeholder: "Ask AI about your meetings…",
+                        starters: [
+                            "What should I do first?", "What did we decide this week?",
+                            "Who owes me something?",
+                        ]
+                    ) { app.askAcrossMeetings($0) }
+                    .padding(.bottom, 20)
+                }
                 if !searching, folder == nil, let event = events.first
                 {
                     HeroEventCard(event: event, remainingTodayCount: max(0, events.count - 1))

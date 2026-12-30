@@ -44,6 +44,7 @@ struct MeetingSummaryView: View {
     let meeting: Meeting
     let document: EnhancedNotesDocument
     let isProcessing: Bool
+    let onAsk: (String) -> Void
     var onBeforeEnhance: () -> Void = {}
 
     @State private var emailExpanded = false
@@ -124,6 +125,16 @@ struct MeetingSummaryView: View {
             .padding(.bottom, 44)
             .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !summary.isEmpty || !notes.isEmpty {
+                AskBar(placeholder: "Ask AI about this meeting…", onAsk: onAsk)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: Theme.maxReadingColumnWidth)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.canvasBg)
+            }
         }
         .background(Theme.canvasBg)
         .task(id: meeting.enhancedNotesMarkdown) { document.update(source: meeting.enhancedNotesMarkdown ?? "") }

@@ -33,7 +33,10 @@ struct SidebarView: View {
             Group {
                 if app.recorder.isRecording { liveRecordingPill } else { recordButton }
             }
-            .padding(.bottom, 14)
+            .padding(.bottom, 6)
+
+            askButton
+                .padding(.bottom, 14)
 
             ForEach(SidebarDestination.appDestinations, id: \.self) { destination in
                 SideItem(
@@ -353,21 +356,29 @@ struct SidebarView: View {
         .padding(.trailing, 3)
     }
 
+    private var askButton: some View {
+        Button { app.askAcrossMeetings() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkles").font(.system(size: 12.5, weight: .semibold))
+                Text("Ask AI").font(.system(size: 13, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .granipaAskControl()
+        .keyboardShortcut("j", modifiers: .command)
+        .disabled(app.meetings.isEmpty)
+        .help("Ask across all your meetings (⌘J)")
+    }
+
     private var searchField: some View {
         @Bindable var app = app
         return SearchFieldBar(
-            placeholder: "Search or ask",
+            placeholder: "Search",
             text: $app.searchQuery,
             shortcut: "⌘K",
             focus: $searchFocused
         )
         .background {
-            Button("Ask AI") { app.askAcrossMeetings() }
-                .keyboardShortcut("j", modifiers: .command)
-                .disabled(app.meetings.isEmpty)
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .accessibilityHidden(true)
             Button("Search Grañipa") {
                 searchFocused = true
                 if app.sidebarDestination != .home {

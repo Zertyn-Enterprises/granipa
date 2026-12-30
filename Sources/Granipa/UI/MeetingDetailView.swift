@@ -86,6 +86,8 @@ struct MeetingDetailView: View {
     @State private var selectedSegmentID: String?
     @State private var scrollToSegmentID: String?
     @State private var deferredJump: TranscriptJump?
+    /// Typed on Summary, asked as soon as the Ask tab is ready.
+    @State private var pendingQuestion: String?
     @State private var pendingSeek: Double?
     @State private var jumpHighlightQuery = ""
     @State private var transcriptSearch = ""
@@ -143,8 +145,8 @@ struct MeetingDetailView: View {
 
     enum Tab: String, CaseIterable {
         case summary = "Summary"
+        case ask = "Ask AI"
         case transcript = "Transcript"
-        case ask = "Ask"
         case notes = "My notes"
     }
 
@@ -198,6 +200,10 @@ struct MeetingDetailView: View {
                         meeting: fresh,
                         document: enhancedDocument,
                         isProcessing: postStop,
+                        onAsk: { question in
+                            pendingQuestion = question
+                            selectTab(.ask)
+                        },
                         onBeforeEnhance: { flushPendingSave() })
                 case .transcript:
                     MeetingTranscriptView(
@@ -244,6 +250,7 @@ struct MeetingDetailView: View {
                         MeetingAskView(
                             meeting: fresh,
                             segments: transcript.segments,
+                            pendingQuestion: $pendingQuestion,
                             onJumpToSeconds: { seconds in
                                 applyJump(
                                     TranscriptJump(

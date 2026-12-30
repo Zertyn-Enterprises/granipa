@@ -17,7 +17,9 @@ All notable user-facing changes to **Grañipa** are documented here.
   one Filter menu. To sort answers each question in one click.
 - A meeting is one page: summary, tasks, notes and the follow-up email. The
   tabs go from six to four.
-- One field in the sidebar searches everything and can ask the AI.
+- **Ask AI** is always in view: a button in the sidebar, a question bar at the
+  top of Today and another at the foot of each meeting. While searching, the
+  same words can be sent to the AI in one click.
 - Settings are shorter: only the languages you use, and options that do not
   apply are hidden. Secondary text is easier to read.
 - Audio problems are explained in plain words instead of error codes.
