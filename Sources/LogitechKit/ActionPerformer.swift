@@ -29,7 +29,7 @@ struct ActionPerformer {
         case .paste: press(kVK_ANSI_V, .maskCommand)
         case .undo: press(kVK_ANSI_Z, .maskCommand)
         case .redo: press(kVK_ANSI_Z, [.maskCommand, .maskShift])
-        case .switchTabs: press(kVK_Tab, forward ? [.maskControl, .maskShift] : .maskControl)
+        case .switchTabs: press(kVK_Tab, forward ? .maskControl : [.maskControl, .maskShift])
         }
     }
 

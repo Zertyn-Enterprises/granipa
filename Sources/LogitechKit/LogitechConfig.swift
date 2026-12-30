@@ -22,7 +22,7 @@ public enum LogitechAction: String, Codable, CaseIterable, Sendable {
     case missionControl, appExpose, showDesktop, previousDesktop, nextDesktop
     case captureRegion, actionsRing, calculator
     case cut, copy, paste, undo, redo
-    /// Thumb wheel only: previous tab forwards, next tab backwards.
+    /// Thumb wheel only: next tab forwards, previous tab backwards.
     case switchTabs
 }
 
