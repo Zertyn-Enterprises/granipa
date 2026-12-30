@@ -49,6 +49,7 @@ import Testing
     private func pressed(_ directions: Set<GestureTracker.Direction> = all) -> GestureTracker {
         var tracker = GestureTracker()
         tracker.press(at: 0, directions: directions)
+        _ = tracker.move(0, 0, at: 0.01)
         return tracker
     }
 
@@ -100,6 +101,7 @@ import Testing
         let release = tracker.release()
         #expect(release == .nothing)
         tracker.press(at: 1.6, directions: Self.all)
+        #expect(tracker.move(-900, 0, at: 1.61) == nil)
         #expect(tracker.move(160, 0, at: 1.8) == .right)
     }
 
@@ -107,6 +109,15 @@ import Testing
         var tracker = pressed()
         #expect(tracker.move(70, 0, at: 0.2) == nil)
         #expect(tracker.move(-240, 0, at: 0.3) == .left)
+    }
+
+    /// Recorded on an MX Master 3S: the hand went left, the first report right.
+    @Test func movementFromBeforeThePressIsLeftOut() {
+        var tracker = GestureTracker()
+        tracker.press(at: 0, directions: [.left, .right])
+        #expect(tracker.move(2061, 102, at: 0.014) == nil)
+        #expect(tracker.move(-160, -12, at: 0.04) == nil)
+        #expect(tracker.move(-90, -5, at: 0.06) == .left)
     }
 
     @Test func movementWithoutTheButtonIsIgnored() {

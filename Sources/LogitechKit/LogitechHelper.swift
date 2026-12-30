@@ -141,7 +141,6 @@ public final class LogitechHelper {
     private func stop() {
         guard !isStopping else { return }
         isStopping = true
-        performer.finish()
         var native = LogitechConfig()
         native.bindings = [:]
         var left = devices.count

@@ -22,6 +22,7 @@ struct GestureTracker {
     private(set) var y = 0
     private var directions: Set<Direction> = []
     private var pressedAt: TimeInterval?
+    private var hasStarted = false
     private var swiped = false
 
     mutating func press(at time: TimeInterval, directions: Set<Direction>) {
@@ -32,6 +33,12 @@ struct GestureTracker {
 
     mutating func move(_ dx: Int, _ dy: Int, at time: TimeInterval) -> Direction? {
         guard let pressedAt, !swiped else { return nil }
+        guard hasStarted else {
+            // The first report carries all the movement from before the press:
+            // the hand coming back from the last swipe, so the wrong way.
+            hasStarted = true
+            return nil
+        }
         x += dx
         y += dy
         let needed = time - pressedAt < Self.settling ? Self.earlyDistance : Self.distance

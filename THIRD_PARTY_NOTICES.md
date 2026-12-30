@@ -1,6 +1,6 @@
 # Third-party notices
 
-The HID++ protocol details and the desktop swipe events in `Sources/LogitechKit` are based on
+The HID++ protocol details in `Sources/LogitechKit` are based on
 [OpenLogi](https://github.com/AprilNEA/OpenLogi), used under the MIT License:
 
 ```

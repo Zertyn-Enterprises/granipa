@@ -8,7 +8,9 @@ struct ActionPerformer {
     private static let eventTag: Int64 = 0x4752_4E50
 
     private var pendingLines = 0.0
-    private let slider = DesktopSlider(tag: eventTag)
+    private let desktops = DesktopSwitcher { right in
+        press(right ? kVK_RightArrow : kVK_LeftArrow, .maskControl)
+    }
 
     func perform(_ action: LogitechAction, forward: Bool = true) {
         switch action {
@@ -18,32 +20,21 @@ struct ActionPerformer {
         case .missionControl: tellDock("com.apple.expose.awake")
         case .appExpose: tellDock("com.apple.expose.front.awake")
         case .showDesktop: tellDock("com.apple.showdesktop.awake")
-        case .previousDesktop: switchDesktop(right: false)
-        case .nextDesktop: switchDesktop(right: true)
-        case .captureRegion: press(kVK_ANSI_4, [.maskCommand, .maskControl, .maskShift])
+        case .previousDesktop: desktops.move(right: false)
+        case .nextDesktop: desktops.move(right: true)
+        case .captureRegion: Self.press(kVK_ANSI_4, [.maskCommand, .maskControl, .maskShift])
         case .calculator:
             NSWorkspace.shared.openApplication(
                 at: URL(fileURLWithPath: "/System/Applications/Calculator.app"),
                 configuration: NSWorkspace.OpenConfiguration())
-        case .cut: press(kVK_ANSI_X, .maskCommand)
-        case .copy: press(kVK_ANSI_C, .maskCommand)
-        case .paste: press(kVK_ANSI_V, .maskCommand)
-        case .undo: press(kVK_ANSI_Z, .maskCommand)
-        case .redo: press(kVK_ANSI_Z, [.maskCommand, .maskShift])
-        case .switchTabs: press(kVK_Tab, forward ? .maskControl : [.maskControl, .maskShift])
+        case .cut: Self.press(kVK_ANSI_X, .maskCommand)
+        case .copy: Self.press(kVK_ANSI_C, .maskCommand)
+        case .paste: Self.press(kVK_ANSI_V, .maskCommand)
+        case .undo: Self.press(kVK_ANSI_Z, .maskCommand)
+        case .redo: Self.press(kVK_ANSI_Z, [.maskCommand, .maskShift])
+        case .switchTabs: Self.press(kVK_Tab, forward ? .maskControl : [.maskControl, .maskShift])
         }
     }
-
-    private func switchDesktop(right: Bool) {
-        guard let slider else {
-            press(right ? kVK_RightArrow : kVK_LeftArrow, .maskControl)
-            return
-        }
-        slider.move(right: right)
-    }
-
-    /// Leaves nothing half done before the helper exits.
-    func finish() { slider?.finish() }
 
     mutating func scrollSideways(lines: Double) {
         guard let event = CGEvent(
@@ -56,7 +47,7 @@ struct ActionPerformer {
         pendingLines -= whole
         event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: Int64(whole))
         event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -lines)
-        post(event)
+        Self.post(event)
     }
 
     // MARK: Keys
@@ -68,8 +59,8 @@ struct ActionPerformer {
 
     /// macOS only recognises its own shortcuts when the modifier keys are
     /// pressed too, and arrow keys only with the flags a real keyboard sets.
-    private func press(_ key: Int, _ flags: CGEventFlags) {
-        let needed = Self.modifiers.filter { flags.contains($0.0) }
+    private static func press(_ key: Int, _ flags: CGEventFlags) {
+        let needed = modifiers.filter { flags.contains($0.0) }
         var held: CGEventFlags = []
         for (flag, modifier) in needed {
             held.insert(flag)
@@ -85,16 +76,16 @@ struct ActionPerformer {
         }
     }
 
-    private func postKey(_ key: Int, down: Bool, _ flags: CGEventFlags) {
+    private static func postKey(_ key: Int, down: Bool, _ flags: CGEventFlags) {
         guard let event = CGEvent(
-            keyboardEventSource: Self.source, virtualKey: CGKeyCode(key), keyDown: down)
+            keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: down)
         else { return }
         event.flags = flags
         post(event)
     }
 
-    private func post(_ event: CGEvent) {
-        event.setIntegerValueField(.eventSourceUserData, value: Self.eventTag)
+    private static func post(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: eventTag)
         event.post(tap: .cghidEventTap)
     }
 
@@ -116,7 +107,7 @@ struct ActionPerformer {
                 mouseButton: .center)
             else { return }
             event.setIntegerValueField(.mouseEventButtonNumber, value: forward ? 4 : 3)
-            post(event)
+            Self.post(event)
         }
     }
 
