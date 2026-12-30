@@ -158,18 +158,15 @@ public final class LogitechHelper {
         switch input {
         case .press(let control):
             perform(config.action(for: control, app: app), for: control)
-        case .swipe(let swipe):
+        case .swipe(let direction):
             let control: LogitechControl =
-                switch swipe.direction {
+                switch direction {
                 case .up: .gestureUp
                 case .down: .gestureDown
                 case .left: .gestureLeft
                 case .right: .gestureRight
                 }
-            let action = config.action(for: control, app: app)
-            // Only moving between desktops makes sense more than once per stroke.
-            if swipe.isRepeat, action != .previousDesktop, action != .nextDesktop { return }
-            perform(action, for: control)
+            perform(config.action(for: control, app: app), for: control)
         case .thumbStep(let forward):
             let action = config.action(for: .thumbWheel, app: app)
             performer.perform(action, forward: forward)

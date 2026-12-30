@@ -7,7 +7,7 @@ import IOKit.hid
 final class LogitechDevice {
     enum Input {
         case press(LogitechControl)
-        case swipe(GestureTracker.Swipe)
+        case swipe(GestureTracker.Direction)
         case thumbStep(forward: Bool)
         case thumbScroll(lines: Double)
     }

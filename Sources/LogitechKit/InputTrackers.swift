@@ -1,27 +1,24 @@
 import Foundation
 
-/// Turns movement with the gesture button held into swipes.
-/// Distances are the ones OpenLogi tuned against Logi Options+.
+/// Turns movement with the gesture button held into swipes: one per stroke.
 struct GestureTracker {
     enum Direction: Equatable { case up, down, left, right }
-    struct Swipe: Equatable {
-        var direction: Direction
-        /// The same stroke went on far enough to count again.
-        var isRepeat: Bool
-    }
 
     private static let threshold = 50
-    private static let repeatDistance = 600
+    /// Enough travel to be a flick even before `minimumHold`.
+    private static let flick = 300
     private static let minimumHold: TimeInterval = 0.16
     private static let pause: TimeInterval = 0.25
+    /// The hand springs back when it stops, which must not undo the swipe.
+    /// Logi Options+ leaves the same time between two actions.
+    private static let cooldown: TimeInterval = 0.4
 
     private var pressedAt: TimeInterval?
     private var movedAt: TimeInterval = 0
+    private var swipedAt: TimeInterval = -.infinity
     private var x = 0
     private var y = 0
     private var last: Direction?
-    private var travelled = 0
-    private var drift = 0
     private var swiped = false
 
     mutating func press(at time: TimeInterval) {
@@ -36,7 +33,7 @@ struct GestureTracker {
         return pressedAt != nil && !swiped
     }
 
-    mutating func move(_ dx: Int, _ dy: Int, at time: TimeInterval) -> Swipe? {
+    mutating func move(_ dx: Int, _ dy: Int, at time: TimeInterval) -> Direction? {
         guard let pressedAt else { return nil }
         if time - movedAt >= Self.pause {
             // A rest ends the stroke, so the next one may repeat the direction.
@@ -44,36 +41,26 @@ struct GestureTracker {
             last = nil
         }
         movedAt = time
+        guard time - swipedAt >= Self.cooldown else { return nil }
 
-        if let last {
-            let (along, across) = Self.components(last, dx, dy)
-            travelled += along
-            drift += across
-            if travelled <= 0 { (travelled, drift) = (0, 0) }
-            if travelled >= Self.repeatDistance, Self.isStraight(travelled, drift) {
-                travelled -= Self.repeatDistance
-                drift = 0
-                return Swipe(direction: last, isRepeat: true)
-            }
-            if along > abs(across) {
-                (x, y) = (0, 0)
-                return nil
-            }
-        }
-
-        x += dx
-        y += dy
-        guard time - pressedAt >= Self.minimumHold, let direction = Self.direction(x, y) else {
+        // Still the stroke that already counted.
+        if let last, Self.direction(dx, dy, from: 1) == last {
+            (x, y) = (0, 0)
             return nil
         }
-        (x, y, travelled, drift) = (0, 0, 0, 0)
+        x += dx
+        y += dy
+        let needed = time - pressedAt >= Self.minimumHold ? Self.threshold : Self.flick
+        guard let direction = Self.direction(x, y, from: needed) else { return nil }
+        (x, y) = (0, 0)
         guard direction != last else { return nil }
         last = direction
         swiped = true
-        return Swipe(direction: direction, isRepeat: false)
+        swipedAt = time
+        return direction
     }
 
-    private static func direction(_ x: Int, _ y: Int) -> Direction? {
+    private static func direction(_ x: Int, _ y: Int, from threshold: Int) -> Direction? {
         guard max(abs(x), abs(y)) >= threshold else { return nil }
         if abs(x) > abs(y) {
             return isStraight(abs(x), y) ? (x > 0 ? .right : .left) : nil
@@ -83,15 +70,6 @@ struct GestureTracker {
 
     private static func isStraight(_ along: Int, _ across: Int) -> Bool {
         abs(across) <= max(40, along * 35 / 100)
-    }
-
-    private static func components(_ direction: Direction, _ dx: Int, _ dy: Int) -> (Int, Int) {
-        switch direction {
-        case .right: (dx, dy)
-        case .left: (-dx, dy)
-        case .down: (dy, dx)
-        case .up: (-dy, dx)
-        }
     }
 }
 
