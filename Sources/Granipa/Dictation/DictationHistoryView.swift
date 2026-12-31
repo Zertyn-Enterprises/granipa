@@ -179,7 +179,6 @@ struct DictationHistoryView: View {
                 VStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 12) {
                         filterRow
-                        statsSection
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
@@ -190,8 +189,8 @@ struct DictationHistoryView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        DictationDestinationHeader(dictation: app.dictation)
-                        statsSection
+                        DictationDestinationHeader(
+                            dictation: app.dictation, stats: model.appliedQuery == nil ? nil : model.stats)
                         filterRow
                         listContent
                     }
@@ -267,26 +266,6 @@ struct DictationHistoryView: View {
         }
     }
 
-    /// The real metrics once a snapshot has applied; until then "—" cards of
-    /// the same shape, so zeros never pose as measured data.
-    @ViewBuilder
-    private var statsSection: some View {
-        if model.appliedQuery != nil {
-            DictationStatsGrid(stats: model.stats)
-        } else if model.showsPlaceholderStats {
-            HStack(spacing: 10) {
-                DictationStatCard(value: "—", label: "Words per minute", systemImage: "gauge")
-                DictationStatCard(value: "—", label: "Words", systemImage: "text.word.spacing")
-                DictationStatCard(
-                    value: "—", label: "Est. time saved", systemImage: "clock",
-                    help: "Typing time for these words at 40 words per minute.")
-                DictationStatCard(value: "—", label: "Apps used", systemImage: "app")
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Statistics loading")
-        }
-    }
-
     private var listState: DictationHistoryListState {
         DictationHistoryListState.resolve(
             model: model,
@@ -321,8 +300,7 @@ struct DictationHistoryView: View {
                 ForEach(cachedGroups, id: \.day) { group in
                     VStack(alignment: .leading, spacing: 8) {
                         DaySectionHeader(
-                            title: Theme.dayHeader(group.day),
-                            count: group.entries.count)
+                            title: Theme.dayHeader(group.day))
                         VStack(spacing: 0) {
                             ForEach(Array(group.entries.enumerated()), id: \.element.id) {
                                 index, entry in

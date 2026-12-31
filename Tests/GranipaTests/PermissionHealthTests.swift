@@ -17,7 +17,6 @@ import Testing
         let optionalOnly = PermissionHealth(
             snapshot: snapshot(screenRecording: .denied, accessibility: .notDetermined))
         #expect(optionalOnly.attentionCount == 0)
-        #expect(optionalOnly.headline == "All granted")
 
         let mixed = snapshot(
             microphone: .denied,
@@ -54,19 +53,9 @@ import Testing
         #expect(PermissionHealth(snapshot: systemFirst).firstActionable == .systemAudio)
     }
 
-    @Test func fixRecommendedHidesWhenRefreshingOrAllGranted() {
-        #expect(!PermissionHealth(snapshot: .allGranted).showsFixRecommended)
-        #expect(
-            !PermissionHealth(
-                snapshot: snapshot(microphone: .denied, isRefreshing: true)
-            ).showsFixRecommended)
-        #expect(
-            PermissionHealth(snapshot: snapshot(microphone: .denied)).showsFixRecommended)
-    }
-
-    @Test func refreshingHeadlineDoesNotInventAScanClock() {
+    @Test func refreshingDetailDoesNotInventAScanClock() {
         let health = PermissionHealth(snapshot: snapshot(isRefreshing: true))
-        #expect(health.headline == "Checking permissions")
+        #expect(health.detail == "Reading current status from macOS.")
         #expect(!health.detail.contains("9:41"))
         #expect(!health.detail.lowercased().contains("last scanned"))
     }

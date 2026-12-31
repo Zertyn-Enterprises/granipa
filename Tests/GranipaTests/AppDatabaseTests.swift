@@ -63,6 +63,44 @@ import Testing
         #expect(try db.searchMeetings(query: "100%").isEmpty)
     }
 
+    @Test func librarySearchJumpsToEarliestSpokenMatchEvenWhenNotesAlsoMatch() async throws {
+        let db = try makeDatabase()
+        var meeting = Meeting.new(title: "Budget 100%", language: "en-US")
+        meeting.notesMarkdown = "Budget 100%"
+        try db.save(meeting)
+        let late = TranscriptSegment.new(
+            meetingID: meeting.id, channel: .system, speaker: "Them", text: "Budget 100% later",
+            startSeconds: 100, endSeconds: 101, isFinal: true)
+        let early = TranscriptSegment.new(
+            meetingID: meeting.id, channel: .mic, speaker: "Me", text: "Budget 100% first",
+            startSeconds: 9, endSeconds: 10, isFinal: true)
+        try db.saveSegments([late, early])
+
+        for query in ["budg", "100%"] {
+            let hits = try await db.searchMeetingHits(query: query)
+            #expect(hits.map(\.matchedSegmentID) == [early.id])
+            #expect(hits.first?.matchedSpeaker == "Me")
+            #expect(hits.first?.matchedSnippet == early.text)
+        }
+    }
+
+    @Test func libraryAskRanksMatchesInsideTheRequestedScopeAndKeepsCitationOrder() throws {
+        let db = try makeDatabase()
+        let outside = Meeting.new(title: "Budget outside", language: "en-US")
+        let inside = Meeting.new(title: "Planning", language: "en-US")
+        let recent = Meeting.new(title: "Updates", language: "en-US")
+        for meeting in [outside, inside, recent] { try db.save(meeting) }
+        let line = TranscriptSegment.new(
+            meetingID: inside.id, channel: .mic, speaker: "Me", text: "Budget approved",
+            startSeconds: 63, endSeconds: 64, isFinal: true,
+            words: [TranscriptWord(text: "Budget", start: 63, end: 63.5)])
+        try db.save(line)
+        let (ranked, excerpts) = MeetingAskService.gatherLibraryContext(
+            question: "Budget?", scopedMeetings: [recent, inside], limit: 1, full: false, database: db)
+        #expect(ranked.map(\.id) == [inside.id])
+        #expect(excerpts[inside.id] == "[1:03] Me: Budget approved")
+    }
+
     @Test func deleteCascadesToSegments() throws {
         let db = try makeDatabase()
         let meeting = Meeting.new(title: "Test", language: "en-US")

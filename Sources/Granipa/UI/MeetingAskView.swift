@@ -14,8 +14,10 @@ struct MeetingAskView: View {
     @AppStorage("llmProvider") private var providerID = "claude"
     let meeting: Meeting
     let segments: [TranscriptSegment]
+    @Binding var pendingQuestion: String?
     let onJumpToSeconds: (Double) -> Void
 
+    @State private var transcriptStats: (characters: Int, words: Int, duration: Double?)?
     @State private var threads: [AskThread] = []
     @State private var activeThreadID = UUID().uuidString
     @State private var exchanges: [AskExchange] = []
@@ -53,11 +55,12 @@ struct MeetingAskView: View {
     }
 
     private var maxDuration: Double? {
-        segments.map(\.endSeconds).filter(\.isFinite).max()
+        if let transcriptStats { return transcriptStats.duration }
+        return segments.lazy.map(\.endSeconds).filter(\.isFinite).max()
     }
 
     private var contextBadge: String {
-        let stats = MeetingAskService.transcriptStats(segments: segments)
+        guard let stats = transcriptStats else { return segments.isEmpty ? "Notes only" : "Transcript" }
         let wordPart: String? = stats.words >= 1_000
             ? String(format: "%.1fk words", Double(stats.words) / 1_000)
             : (stats.words > 0 ? "\(stats.words) words" : nil)
@@ -69,9 +72,8 @@ struct MeetingAskView: View {
     }
 
     private var scopeHelpText: String {
-        let stats = MeetingAskService.transcriptStats(segments: segments)
         if effectiveScope == .full {
-            if stats.characters <= MeetingAskService.fullContextCharacters {
+            if let stats = transcriptStats, stats.characters <= MeetingAskService.fullContextCharacters {
                 return "Full: sends complete transcript, summary, AI notes, manual notes, and action items"
             }
             return "Full: sends up to 400k transcript chars (~6.5h), summary, AI notes, and action items"
@@ -154,22 +156,35 @@ struct MeetingAskView: View {
                         .padding(.horizontal, 28)
                         .padding(.top, 8)
                         .padding(.bottom, 16)
-                        .frame(maxWidth: Theme.maxReadingColumnWidth + 56)
+                        .frame(maxWidth: Theme.maxReadingColumnWidth)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
             }
         }
         .background(Theme.canvasBg)
+        .task(id: segments) {
+            // Streaming responses and keystrokes must not recount the whole meeting.
+            let source = segments
+            let stats = await TaskSupport.runDetached {
+                let counts = MeetingAskService.transcriptStats(segments: source)
+                let duration = source.lazy.map(\.endSeconds).filter(\.isFinite).max()
+                return (counts.characters, counts.words, duration)
+            }
+            guard !Task.isCancelled else { return }
+            transcriptStats = stats
+        }
         .task(id: meeting.id) {
             loadThreads(selectLatest: true)
             inputFocused = true
+            if let question = pendingQuestion {
+                pendingQuestion = nil
+                loadSavedModel()
+                ask(question)
+            }
         }
         .task(id: "\(manualControls)|\(providerID)") {
-            let savedModel = AskPreferences.savedModel(for: providerID)
-            selectedModel = savedModel
-            selectedEffort = AskPreferences.savedEffort(for: providerID)
-            selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
+            loadSavedModel()
             guard manualControls else {
                 availableModels = []
                 return
@@ -242,6 +257,8 @@ struct MeetingAskView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 8)
+        .frame(maxWidth: Theme.maxReadingColumnWidth)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder
@@ -316,6 +333,13 @@ struct MeetingAskView: View {
                 }
             }
         }
+    }
+
+    private func loadSavedModel() {
+        let savedModel = AskPreferences.savedModel(for: providerID)
+        selectedModel = savedModel
+        selectedEffort = AskPreferences.savedEffort(for: providerID)
+        selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
     }
 
     private func loadThreads(selectLatest: Bool) {
@@ -635,7 +659,8 @@ struct LibraryAskSheet: View {
                                         onRegenerate: isRunning ? nil : { runAsk(item.question) },
                                         saveToNotesTitle: "Save as Note",
                                         onSaveToNotes: {
-                                            app.createNoteFromAsk(title: item.question, markdown: item.answer)
+                                            let sources = Set(item.citations.compactMap(\.meetingID) + [singleTargetID].compactMap { $0 })
+                                            app.createNoteFromAsk(title: item.question, markdown: item.answer, sources: sources)
                                         },
                                         onExportMarkdown: {
                                             MeetingExporter.exportMarkdownDeliverable(
@@ -728,6 +753,10 @@ struct LibraryAskSheet: View {
             selectedModel = savedModel
             selectedEffort = AskPreferences.savedEffort(for: providerID)
             selectedSpeedTier = AskPreferences.savedSpeedTier(for: providerID, model: savedModel)
+            if let question = app.pendingQuestion {
+                app.pendingQuestion = nil
+                runAsk(question)
+            }
             guard manualControls else {
                 availableModels = []
                 return

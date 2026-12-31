@@ -43,6 +43,7 @@ swift build -c "$CONFIG"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 BIN="$BIN_DIR/Granipa"
 HELPER="$BIN_DIR/GranipaBatteryHelper"
+LOGITECH_HELPER="$BIN_DIR/GranipaLogitechHelper"
 
 # The binary links Sparkle: a bundle without it signs and notarizes fine and
 # then crashes at launch in dyld. Checked before the previous bundle is deleted.
@@ -57,6 +58,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/LaunchDaemons"
 cp "$BIN" "$APP/Contents/MacOS/Granipa"
 cp "$HELPER" "$APP/Contents/MacOS/GranipaBatteryHelper"
+cp "$LOGITECH_HELPER" "$APP/Contents/MacOS/GranipaLogitechHelper"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Battery control was removed. The plist and a no-op stub helper still ship so
@@ -85,6 +87,9 @@ sign_bundle() {
   codesign "${options[@]}" --identifier com.zertyn.granipa.batteryhelper \
     "$@" --sign "$id" \
     "$APP/Contents/MacOS/GranipaBatteryHelper"
+  codesign "${options[@]}" --identifier com.zertyn.granipa.logitechhelper \
+    "$@" --sign "$id" \
+    "$APP/Contents/MacOS/GranipaLogitechHelper"
   codesign "${options[@]}" --entitlements Resources/Granipa.entitlements \
     "$@" --sign "$id" "$APP"
 }

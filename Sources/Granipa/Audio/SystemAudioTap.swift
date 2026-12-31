@@ -2,9 +2,13 @@ import AVFoundation
 import CoreAudio
 import os
 
-struct CoreAudioError: Error {
+struct CoreAudioError: LocalizedError {
     let status: OSStatus
     let stage: String
+
+    var errorDescription: String? {
+        "Grañipa can’t hear this Mac’s audio. Check Settings → Permissions, then try again."
+    }
 }
 
 final class SystemAudioTap {

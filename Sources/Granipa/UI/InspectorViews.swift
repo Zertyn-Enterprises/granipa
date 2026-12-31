@@ -50,7 +50,6 @@ private struct InspectorCard<Content: View>: View {
 private struct InspectorRow: View {
     let label: String
     let value: String
-    var monospaced = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -60,10 +59,7 @@ private struct InspectorRow: View {
             Text(value)
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.trailing)
-                .lineLimit(monospaced ? 1 : nil)
-                .truncationMode(.middle)
                 .textSelection(.enabled)
-                .monospaced(monospaced)
         }
         .font(.system(size: 12))
         .padding(.vertical, 7)
@@ -350,34 +346,11 @@ private struct MeetingInspectorView: View {
     let meeting: Meeting
     // Derived off MainActor once per fetch, not on every body evaluation.
     @State private var talk = SpeakerTalkTime.report(segments: [])
-    @State private var deletingMeetingID: String?
 
     private var folder: Folder? { app.folder(for: meeting) }
-    private var calendarEvent: CalendarMeeting? {
-        guard let id = meeting.calendarEventID else { return nil }
-        return app.calendar.upcoming.first { $0.id == id }
-    }
-    private var summaryText: String? {
-        guard
-            let summary = meeting.summary?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty
-        else { return nil }
-        return summary
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceL) {
-            if let summaryText {
-                InspectorCard(title: "Summary") {
-                    Text(summaryText)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .padding(.vertical, 2)
-                }
-            }
-
             InspectorCard(title: "Meeting details") {
                 InspectorRow(
                     label: "Created",
@@ -389,7 +362,7 @@ private struct MeetingInspectorView: View {
                 if let folder {
                     InspectorHairline()
                     InspectorRow(
-                        label: "Folder",
+                        label: "Project",
                         value: folder.team.map { "\($0) / \(folder.name)" } ?? folder.name)
                 }
                 if let duration = MeetingLibrary.durationLabel(
@@ -398,25 +371,9 @@ private struct MeetingInspectorView: View {
                     InspectorHairline()
                     InspectorRow(label: "Duration", value: duration)
                 }
-                InspectorHairline()
-                InspectorRow(label: "ID", value: meeting.id, monospaced: true)
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Meeting details")
-
-            if let event = calendarEvent {
-                InspectorCard(title: "Calendar") {
-                    InspectorRow(label: "Event", value: event.title)
-                    if let url = event.joinURL {
-                        InspectorHairline()
-                        InspectorRow(label: "Join", value: url.absoluteString)
-                    }
-                }
-            } else if let id = meeting.calendarEventID, !id.isEmpty {
-                InspectorCard(title: "Calendar") {
-                    InspectorRow(label: "Event", value: id)
-                }
-            }
 
             if !talk.rows.isEmpty {
                 InspectorCard(title: "Speakers") {
@@ -469,80 +426,22 @@ private struct MeetingInspectorView: View {
                     }
                 }
             }
-
-            InspectorCard(title: "Quick actions") {
-                actionRow("Export notes", systemImage: "square.and.arrow.up") {
-                    if let db = app.database {
-                        MeetingExporter.exportViaSavePanel(
-                            meeting: meeting, database: db, folder: folder)
-                    }
-                }
-                InspectorHairline()
-                actionRow("Copy transcript", systemImage: "doc.on.doc") {
-                    if let db = app.database {
-                        MeetingExporter.copyTranscript(meeting: meeting, database: db)
-                    }
-                }
-                InspectorHairline()
-                actionRow("Copy for Slack", systemImage: "number") {
-                    MeetingExporter.copyForSlack(meeting: meeting, folder: folder)
-                }
-                if meeting.hasAudio {
-                    InspectorHairline()
-                    actionRow("Export audio (.m4a)", systemImage: "waveform") {
-                        MeetingExporter.exportAudioViaSavePanel(meeting: meeting)
-                    }
-                }
-                if let draft = meeting.emailDraft, !draft.isEmpty {
-                    InspectorHairline()
-                    actionRow("Copy email", systemImage: "envelope") {
-                        MeetingExporter.copyToPasteboard(draft, toast: "Email copied")
-                    }
-                }
-                InspectorHairline()
-                actionRow("Delete meeting", systemImage: "trash", destructive: true) {
-                    deletingMeetingID = meeting.id
-                }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Status and speakerRenameRevision too: reload after processing ends or rename.
-        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.speakerRenameRevision)") {
+        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.speakerRenameRevision)|\(app.transcriptRevisions[meeting.id] ?? 0)") {
             guard let db = app.database else {
                 talk = SpeakerTalkTime.report(segments: [])
                 return
             }
             let meetingID = meeting.id
             let report = await Task.detached(priority: .utility) {
-                let fetched = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+                let fetched = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)) ?? []
                 return SpeakerTalkTime.report(segments: fetched)
             }.value
             guard !Task.isCancelled else { return }
             talk = report
         }
-        .meetingDeletionConfirmation($deletingMeetingID)
-    }
-
-    private func actionRow(
-        _ title: String, systemImage: String, destructive: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Label(title, systemImage: systemImage)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(
-                        destructive ? Theme.statusListening.opacity(0.9) : Theme.textSecondary
-                    )
-                    .labelStyle(.titleAndIcon)
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-            .padding(.vertical, 7)
-        }
-        .buttonStyle(.plain)
-        .hoverHighlight(cornerRadius: 6)
-        .accessibilityLabel(title == "Export notes" ? "Export as Markdown" : title)
     }
 
     private var stackedBar: some View {

@@ -350,9 +350,9 @@ enum MeetingAskService {
             var excerpts: [String: String] = [:]
             if let db = database {
                 for m in ordered {
-                    let finals = (try? db.fetchSegments(meetingID: m.id, finalOnly: true)) ?? []
+                    let finals = (try? db.fetchSegments(meetingID: m.id, finalOnly: true, includeWords: false)) ?? []
                     let segs = finals.isEmpty
-                        ? ((try? db.fetchSegments(meetingID: m.id, finalOnly: false)) ?? [])
+                        ? ((try? db.fetchSegments(meetingID: m.id, finalOnly: false, includeWords: false)) ?? [])
                         : finals
                     if !segs.isEmpty {
                         excerpts[m.id] = selectRelevantTranscript(
@@ -363,15 +363,16 @@ enum MeetingAskService {
             return (ordered, excerpts)
         }
 
-        let allowedIDs = Set(scopedMeetings.map(\.id))
+        let byID = Dictionary(scopedMeetings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var ordered: [Meeting] = []
         var seen = Set<String>()
 
         if let db = database {
             for kw in queryKeywords(from: question).prefix(4) {
-                guard let hits = try? db.searchMeetingHits(query: kw) else { continue }
-                for hit in hits where allowedIDs.contains(hit.meeting.id) && seen.insert(hit.meeting.id).inserted {
-                    ordered.append(hit.meeting)
+                guard let ids = try? db.matchingMeetingIDs(keyword: kw) else { continue }
+                for id in ids {
+                    guard let meeting = byID[id], seen.insert(id).inserted else { continue }
+                    ordered.append(meeting)
                     if ordered.count >= limit { break }
                 }
                 if ordered.count >= limit { break }
@@ -387,7 +388,7 @@ enum MeetingAskService {
                 let hasNotes = !(m.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                     || m.hasEnhancedNotes
                 let charBudget = hasNotes ? (full ? 4_000 : 1_200) : (full ? 8_000 : 2_400)
-                if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true), !segs.isEmpty {
+                if let segs = try? db.fetchSegments(meetingID: m.id, finalOnly: true, includeWords: false), !segs.isEmpty {
                     excerpts[m.id] = selectRelevantTranscript(
                         segments: segs, question: question, limit: charBudget)
                 }

@@ -199,10 +199,10 @@ import Testing
 }
 
 @Suite @MainActor struct MeetingDetailInitialTabTests {
-    @Test func normalEntryLandsOnOverviewWhetherOrNotAudioExists() {
+    @Test func normalEntryLandsOnSummaryWhetherOrNotAudioExists() {
         // Covers completed meetings with mic+system audio, mic-only audio,
         // and no audio at all: all used to divert to Transcript or Notes.
-        #expect(MeetingDetailView.initialTab(preferNotes: false) == .overview)
+        #expect(MeetingDetailView.initialTab(preferNotes: false) == .summary)
     }
 
     @Test func notesLibraryRouteStillLandsOnNotes() {

@@ -1,33 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Runs a detached unit of work while forwarding structured cancellation.
-enum TaskSupport {
-    static func runDetached<T: Sendable>(
-        priority: TaskPriority = .utility,
-        operation: @escaping @Sendable () async throws -> T
-    ) async throws -> T {
-        let task = Task.detached(priority: priority, operation: operation)
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-
-    static func runDetached<T: Sendable>(
-        priority: TaskPriority = .utility,
-        operation: @escaping @Sendable () async -> T
-    ) async -> T {
-        let task = Task.detached(priority: priority, operation: operation)
-        return await withTaskCancellationHandler {
-            await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
-}
-
 /// Thin horizontal progress indicator replacing ad-hoc GeometryReader capsules.
 struct ThinProgressBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -700,13 +673,18 @@ extension View {
             .tint(tint)
     }
 
-    /// Unified frosted dark surface for HUDs, captions, and toast panels.
-    func glassOverlay(cornerRadius: CGFloat = 14, opacity: Double = 0.76) -> some View {
+    /// Keep all drawing inside the rounded outline of transparent capture panels.
+    func capturePanelSurface(cornerRadius: CGFloat = 18) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let surface = LinearGradient(
+            colors: [Theme.cardElevated, Theme.surfaceCard], startPoint: .top, endPoint: .bottom)
+        let edge = LinearGradient(
+            colors: [Color.white.opacity(0.20), Theme.border], startPoint: .top, endPoint: .bottom)
         return self
-            .background(.ultraThinMaterial, in: shape)
-            .background(Theme.canvasBg.opacity(opacity), in: shape)
-            .overlay(shape.stroke(Theme.overlayStroke, lineWidth: 1).allowsHitTesting(false))
+            .background(surface, in: shape)
+            .overlay(shape.strokeBorder(edge, lineWidth: 1).allowsHitTesting(false))
+            .contentShape(shape)
+            .preferredColorScheme(.dark)
     }
 
     /// Recessed multiline `TextEditor` container used in Settings.

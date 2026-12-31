@@ -43,6 +43,28 @@ enum MarkdownParser {
         return (blocks, linesVisited)
     }
 
+    static func checked(_ text: String) -> Bool? {
+        if text.hasPrefix("[ ] ") { return false }
+        if text.hasPrefix("[x] ") || text.hasPrefix("[X] ") { return true }
+        return nil
+    }
+
+    /// Edit only the marker. Preserve original indentation, bullet style and line endings.
+    static func toggleChecklist(at index: Int, in markdown: inout String) {
+        var blockIndex = 0
+        for line in markdown.split(whereSeparator: \.isNewline) {
+            guard let item = block(from: line) else { continue }
+            if index == blockIndex {
+                guard case .bullet(_, let text) = item, let checked = checked(text),
+                      let opening = line.firstIndex(of: "[") else { return }
+                let marker = line.index(after: opening)
+                markdown.replaceSubrange(marker...marker, with: checked ? " " : "x")
+                return
+            }
+            blockIndex += 1
+        }
+    }
+
     private static func block<S: StringProtocol>(from rawLine: S) -> MarkdownBlock? {
         let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return nil }
@@ -134,18 +156,19 @@ enum InlineMarkdownCache {
 /// only instantiates rows as they approach the viewport.
 struct MarkdownBlocksView: View {
     let blocks: [MarkdownBlock]
+    var toggleChecklist: ((Int) -> Void)?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 11) {
             ForEach(blocks.indices, id: \.self) { index in
-                blockView(blocks[index])
+                blockView(blocks[index], index: index)
             }
         }
         .textSelection(.enabled)
     }
 
     @ViewBuilder
-    private func blockView(_ block: MarkdownBlock) -> some View {
+    private func blockView(_ block: MarkdownBlock, index: Int) -> some View {
         switch block {
         case .heading(let level, let text):
             VStack(alignment: .leading, spacing: 6) {
@@ -161,13 +184,25 @@ struct MarkdownBlocksView: View {
             .padding(.top, level <= 2 ? 16 : 10)
         case .bullet(let indent, let text):
             HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(indent == 0 ? "•" : "◦")
+                let checked = MarkdownParser.checked(text)
+                if let checked {
+                    let marker = Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(checked ? Theme.accentLight : Theme.textSecondary)
+                    if let toggleChecklist {
+                        Button { toggleChecklist(index) } label: { marker }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(checked ? "Uncheck item" : "Check item")
+                    } else { marker }
+                } else {
+                    Text(indent == 0 ? "•" : "◦")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                InlineMarkdownCache.text(for: checked == nil ? text : String(text.dropFirst(4)))
                     .font(.system(size: 14))
-                    .foregroundStyle(Theme.textTertiary)
-                InlineMarkdownCache.text(for: text)
-                    .font(.system(size: 14))
+                    .strikethrough(checked == true)
                     .lineSpacing(5)
-                    .foregroundStyle(Theme.textPrimary.opacity(0.9))
+                    .foregroundStyle(checked == true ? Theme.textSecondary : Theme.textPrimary.opacity(0.9))
             }
             .padding(.leading, CGFloat(indent) * 18)
         case .numbered(let indent, let marker, let text):

@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Synchronization
 
 #if canImport(FluidAudio)
 import FluidAudio
@@ -52,11 +53,59 @@ enum DiarizationService {
         return stripped.isEmpty ? trimmed : String(stripped)
     }
 
+    /// Only overlap an installed model load with file ASR. A manager stays
+    /// confined to its job. Do not retain ML models while the notes CLI runs.
+    final class Preparation: Sendable {
+        #if canImport(FluidAudio)
+        private let pending: Mutex<Task<OfflineDiarizerModels?, Never>?>
+
+        init(task: Task<OfflineDiarizerModels?, Never>) { pending = Mutex(task) }
+
+        // A completed Task retains its result. Transfer it into the manager's
+        // scope so the processor cannot hold the models through name inference.
+        func take() -> Task<OfflineDiarizerModels?, Never>? {
+            pending.withLock { task in
+                defer { task = nil }
+                return task
+            }
+        }
+        #endif
+
+        func cancel() {
+            #if canImport(FluidAudio)
+            take()?.cancel()
+            #endif
+        }
+    }
+
+    static func prepareDuringTranscription(systemURL: URL) -> Preparation? {
+        #if canImport(FluidAudio)
+        guard UserDefaults.standard.object(forKey: "diarizationEnabled") as? Bool ?? true,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState == .nominal else { return nil }
+        return Preparation(task: Task.detached(priority: .utility) {
+            guard FileMeetingTranscriber.hasAudioToTranscribe(at: systemURL), !Task.isCancelled else { return nil }
+            let root = OfflineDiarizerModels.defaultModelsDirectory()
+            let directory = root.appending(path: "speaker-diarization")
+            let files = ["Segmentation.mlmodelc", "Embedding.mlmodelc", "FBank.mlmodelc",
+                         "PldaRho.mlmodelc", "plda-parameters.json"]
+            guard files.allSatisfy({ FileManager.default.isReadableFile(atPath: directory.appending(path: $0).path) }),
+                  !Task.isCancelled else { return nil }
+            // Initializing a fresh manager with ready models lets its first
+            // prediction run on actual audio instead of a dummy warm-up.
+            return try? await OfflineDiarizerModels.load(from: root)
+        })
+        #else
+        return nil
+        #endif
+    }
+
     static func diarize(
         meetingID: String,
         audioSystemPath: String?,
         database: AppDatabase,
-        nameInferenceProviderID: String?
+        nameInferenceProviderID: String?,
+        preparation: Preparation? = nil
     ) async throws {
         guard
             let path = audioSystemPath,
@@ -79,7 +128,11 @@ enum DiarizationService {
         // spawning an external LLM CLI for speaker-name inference.
         let (spans, rawEmbeddings): ([SpeakerSpan], [String: [Float]]) = try await {
             let manager = OfflineDiarizerManager(config: diarizerConfig)
-            try await manager.prepareModels()
+            if let models = await preparation?.take()?.value {
+                manager.initialize(models: models)
+            } else {
+                try await manager.prepareModels()
+            }
             log.info("models ready, processing audio")
             let result = try await manager.process(URL(fileURLWithPath: path))
             let speakerIDs = Set(result.segments.map(\.speakerId))

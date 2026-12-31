@@ -576,13 +576,14 @@ import Testing
         #expect(progressEvents.withLock { $0 } == [0, 0.5, 1])
     }
 
-    @Test func tasksFilterMatchesMeetingsWithActionItems() {
+    @Test func taskWorkspaceIncludesOnlySourcesWithActionItems() {
         var withTasks = Meeting.new(title: "Has tasks", language: "en-US")
         withTasks.actionItemsJSON = ActionItem.encodeList([ActionItem(text: "Ship", owner: nil, done: false)])
         let withoutTasks = Meeting.new(title: "Empty", language: "en-US")
-        #expect(
-            MeetingLibrary.shown(in: [withTasks, withoutTasks], filter: .tasks, folderID: nil)
-                .map(\.id) == [withTasks.id])
+        var catalog = TaskCatalog()
+        catalog.update(meetings: [withTasks, withoutTasks], personal: [])
+        #expect(catalog.entries.map(\.meetingID) == [withTasks.id])
+        #expect(catalog.openCount == 1)
     }
 
     // MARK: - Streaming Ask, Voiceprints (v11), Pre-Meeting Brief, Exports, Audio Storage

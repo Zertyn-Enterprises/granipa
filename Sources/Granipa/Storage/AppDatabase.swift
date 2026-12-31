@@ -7,6 +7,7 @@ struct MeetingSearchHit: Equatable, Sendable {
     let matchedSnippet: String?
     let matchedStartSeconds: Double?
     let matchedSpeaker: String?
+    var related = false
 }
 
 struct AppDatabase: Sendable {
@@ -280,6 +281,104 @@ struct AppDatabase: Sendable {
                 CREATE INDEX IF NOT EXISTS idx_askMessage_thread_created
                     ON askMessage(threadID, createdAt ASC);
                 """)
+        }
+        migrator.registerMigration("v13-search-keys") { db in
+            // FTS5's UNINDEXED IDs require a full scan on every delete. Keep a
+            // stable integer key for each document, including the existing ones.
+            // Source tables have text PKs, so their implicit rowids can change.
+            try db.execute(sql: """
+                CREATE INDEX idx_segment_meeting_start ON transcriptSegment(meetingID, startSeconds);
+                CREATE TABLE meetingSearchKey(docID INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE);
+                INSERT INTO meetingSearchKey SELECT rowid, meetingID FROM meeting_fts;
+                CREATE TABLE segmentSearchKey(docID INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE);
+                INSERT INTO segmentSearchKey SELECT rowid, segmentID FROM segment_fts;
+
+                DROP TRIGGER meeting_fts_ai;
+                DROP TRIGGER meeting_fts_au;
+                DROP TRIGGER meeting_fts_ad;
+                CREATE TRIGGER meeting_fts_ai AFTER INSERT ON meeting BEGIN
+                    INSERT INTO meetingSearchKey(id) VALUES (new.id);
+                    INSERT INTO meeting_fts(rowid, meetingID, title, summary, notesMarkdown, enhancedNotesMarkdown)
+                    VALUES (last_insert_rowid(), new.id, new.title, COALESCE(new.summary, ''),
+                            new.notesMarkdown, COALESCE(new.enhancedNotesMarkdown, ''));
+                END;
+                CREATE TRIGGER meeting_fts_au AFTER UPDATE ON meeting
+                WHEN new.title IS NOT old.title OR new.summary IS NOT old.summary
+                    OR new.notesMarkdown IS NOT old.notesMarkdown
+                    OR new.enhancedNotesMarkdown IS NOT old.enhancedNotesMarkdown OR new.id IS NOT old.id
+                BEGIN
+                    UPDATE meeting_fts SET meetingID = new.id, title = new.title,
+                        summary = COALESCE(new.summary, ''), notesMarkdown = new.notesMarkdown,
+                        enhancedNotesMarkdown = COALESCE(new.enhancedNotesMarkdown, '')
+                    WHERE rowid = (SELECT docID FROM meetingSearchKey WHERE id = old.id);
+                    UPDATE meetingSearchKey SET id = new.id WHERE id = old.id AND new.id IS NOT old.id;
+                END;
+                CREATE TRIGGER meeting_fts_ad AFTER DELETE ON meeting BEGIN
+                    DELETE FROM meeting_fts WHERE rowid = (SELECT docID FROM meetingSearchKey WHERE id = old.id);
+                    DELETE FROM meetingSearchKey WHERE id = old.id;
+                END;
+
+                DROP TRIGGER segment_fts_ai;
+                DROP TRIGGER segment_fts_au;
+                DROP TRIGGER segment_fts_ad;
+                CREATE TRIGGER segment_fts_ai AFTER INSERT ON transcriptSegment BEGIN
+                    INSERT INTO segmentSearchKey(id) VALUES (new.id);
+                    INSERT INTO segment_fts(rowid, segmentID, meetingID, text, startSeconds)
+                    VALUES (last_insert_rowid(), new.id, new.meetingID, new.text, new.startSeconds);
+                END;
+                CREATE TRIGGER segment_fts_au AFTER UPDATE OF id, meetingID, text, startSeconds ON transcriptSegment
+                WHEN new.text IS NOT old.text OR new.startSeconds IS NOT old.startSeconds
+                    OR new.meetingID IS NOT old.meetingID OR new.id IS NOT old.id
+                BEGIN
+                    UPDATE segment_fts SET segmentID = new.id, meetingID = new.meetingID,
+                        text = new.text, startSeconds = new.startSeconds
+                    WHERE rowid = (SELECT docID FROM segmentSearchKey WHERE id = old.id);
+                    UPDATE segmentSearchKey SET id = new.id WHERE id = old.id AND new.id IS NOT old.id;
+                END;
+                -- The source FK cascades meeting deletions through this same path.
+                CREATE TRIGGER segment_fts_ad AFTER DELETE ON transcriptSegment BEGIN
+                    DELETE FROM segment_fts WHERE rowid = (SELECT docID FROM segmentSearchKey WHERE id = old.id);
+                    DELETE FROM segmentSearchKey WHERE id = old.id;
+                END;
+                """)
+        }
+        migrator.registerMigration("v14-personal-tasks") { db in
+            try db.create(table: "personalTask") { t in
+                t.primaryKey("id", .text)
+                t.column("createdAt", .datetime).notNull()
+                t.column("content", .text).notNull()
+            }
+        }
+        migrator.registerMigration("v15-note-workspace") { db in
+            try db.create(table: "noteInfo") { t in
+                t.primaryKey("id", .text).references("meeting", onDelete: .cascade)
+                t.column("pinned", .boolean).notNull()
+                t.column("archived", .boolean).notNull()
+                t.column("tags", .text).notNull()
+                t.column("updatedAt", .datetime).notNull()
+            }
+            try db.create(table: "noteLink") { t in
+                t.column("noteID", .text).notNull().references("meeting", onDelete: .cascade)
+                t.column("meetingID", .text).notNull().indexed().references("meeting", onDelete: .cascade)
+                t.primaryKey(["noteID", "meetingID"])
+                t.check(sql: "noteID <> meetingID")
+            }
+            try db.create(table: "noteVersion") { t in
+                t.primaryKey("id", .text)
+                t.column("noteID", .text).notNull().indexed().references("meeting", onDelete: .cascade)
+                t.column("title", .text).notNull()
+                t.column("markdown", .text).notNull()
+                t.column("savedAt", .datetime).notNull()
+            }
+            try db.alter(table: "personalTask") { t in
+                t.add(column: "folderID", .text).references("folder", onDelete: .setNull)
+            }
+        }
+        migrator.registerMigration("v16-meeting-organizer") { db in
+            try db.create(table: "organizerState") { t in
+                t.primaryKey("meetingID", .text).references("meeting", onDelete: .cascade)
+                t.column("payload", .text).notNull()
+            }
         }
         return migrator
     }
@@ -685,9 +784,60 @@ extension AppDatabase {
 }
 
 extension AppDatabase {
-    func fetchMeetings() throws -> [Meeting] {
+    func fetchPersonalTasks() throws -> [PersonalTask] {
+        try writer.read { try PersonalTask.order(Column("createdAt").desc).fetchAll($0) }
+    }
+
+    func save(_ task: PersonalTask, confirmation: OrganizerConfirmation? = nil) throws {
+        try writer.write { db in
+            try confirmation?.persist(in: db)
+            try task.save(db)
+        }
+    }
+
+    func editTasks(meetingID: String, confirmation: OrganizerConfirmation? = nil,
+                   edit: ([PlannedTask]) throws -> [PlannedTask]) throws -> Meeting {
+        try writer.write { db in
+            try confirmation?.persist(in: db)
+            guard var meeting = try Meeting.fetchOne(db, key: meetingID) else { throw TaskEditError.changed }
+            let old = try PlannedTask.read(meeting.actionItemsJSON)
+            let tasks = try edit(old)
+            if tasks != old {
+                meeting.actionItemsJSON = try PlannedTask.encode(tasks)
+                try meeting.update(db, columns: ["actionItemsJSON"])
+            }
+            return meeting
+        }
+    }
+
+    /// Replaces tasks from any number of sources, all of them or none.
+    func replaceTasks(_ changes: [TaskChange], personal: [PersonalTask]) throws -> [Meeting] {
+        var byMeeting: [String: [(index: Int, change: TaskChange)]] = [:]
+        for change in changes {
+            if case .meeting(let id, let index) = change.id { byMeeting[id, default: []].append((index, change)) }
+        }
+        return try writer.write { db in
+            for task in personal { try task.update(db) }
+            return try byMeeting.map { id, edits in
+                guard var meeting = try Meeting.fetchOne(db, key: id) else { throw TaskEditError.changed }
+                var tasks = try PlannedTask.read(meeting.actionItemsJSON)
+                for (index, change) in edits {
+                    guard tasks.indices.contains(index), tasks[index] == change.old else { throw TaskEditError.changed }
+                    tasks[index] = change.new
+                }
+                meeting.actionItemsJSON = try PlannedTask.encode(tasks)
+                try meeting.update(db, columns: ["actionItemsJSON"])
+                return meeting
+            }
+        }
+    }
+
+    func fetchMeetings(folderID: String? = nil, limit: Int? = nil) throws -> [Meeting] {
         try writer.read { db in
-            try Meeting.order(Column("createdAt").desc).fetchAll(db)
+            var request = Meeting.order(Column("createdAt").desc)
+            if let folderID { request = request.filter(Column("folderID") == folderID) }
+            if let limit { request = request.limit(max(0, limit)) }
+            return try request.fetchAll(db)
         }
     }
 
@@ -720,133 +870,138 @@ extension AppDatabase {
         try searchMeetingHits(query: query).map(\.meeting)
     }
 
-    /// Searches meetings and transcripts using SQLite FTS5 (falling back to
-    /// `LIKE` for literal punctuation queries) and attaches the earliest
-    /// matching transcript segment so the UI can jump straight to that line.
+    /// Ask already has the scoped meetings. Ranking only needs matching IDs,
+    /// without fetching a transcript snippet or large note fields for every hit.
+    func matchingMeetingIDs(keyword: String) throws -> [String] {
+        guard let query = Self.ftsQuery(for: keyword) else { return [] }
+        return try writer.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT id FROM meeting WHERE id IN (
+                    SELECT meetingID FROM meeting_fts WHERE meeting_fts MATCH :q
+                    UNION ALL
+                    SELECT meetingID FROM segment_fts WHERE segment_fts MATCH :q
+                ) ORDER BY createdAt DESC
+                """, arguments: ["q": query])
+        }
+    }
+
     func searchMeetingHits(query: String) throws -> [MeetingSearchHit] {
+        try writer.read { try Self.searchMeetingHits(in: $0, query: query) }
+    }
+
+    /// The async reader interrupts SQLite when the user types a new query.
+    func searchMeetingHits(query: String) async throws -> [MeetingSearchHit] {
+        try await writer.read { try Self.searchMeetingHits(in: $0, query: query) }
+    }
+
+    private static func searchMeetingHits(in db: Database, query: String) throws -> [MeetingSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        return try writer.read { db in
-            let meetings: [Meeting]
-            var segmentHitByMeeting: [String: (id: String, text: String, start: Double, speaker: String)] = [:]
-
-            if let fts = Self.ftsQuery(for: trimmed) {
-                meetings = try Meeting.fetchAll(
-                    db,
-                    sql: """
-                        SELECT meeting.* FROM meeting
-                        WHERE meeting.id IN (
-                            SELECT meetingID FROM meeting_fts WHERE meeting_fts MATCH :q
-                            UNION
-                            SELECT meetingID FROM segment_fts WHERE segment_fts MATCH :q
-                        )
-                        ORDER BY meeting.createdAt DESC
-                        """,
-                    arguments: ["q": fts])
-
-                if !meetings.isEmpty {
-                    let rows = try Row.fetchAll(
-                        db,
-                        sql: """
-                            SELECT ts.meetingID, ts.id, ts.text, ts.startSeconds, ts.speaker
-                            FROM segment_fts
-                            INNER JOIN transcriptSegment ts ON ts.id = segment_fts.segmentID
-                            WHERE segment_fts MATCH :q
-                            ORDER BY ts.meetingID, ts.startSeconds ASC
-                            """,
-                        arguments: ["q": fts])
-                    for row in rows {
-                        let mid: String = row["meetingID"]
-                        if segmentHitByMeeting[mid] == nil {
-                            segmentHitByMeeting[mid] = (
-                                id: row["id"],
-                                text: row["text"],
-                                start: row["startSeconds"],
-                                speaker: row["speaker"]
-                            )
-                        }
-                    }
-                }
-            } else {
-                let escaped = trimmed
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "%", with: "\\%")
-                    .replacingOccurrences(of: "_", with: "\\_")
-                let pattern = "%\(escaped)%"
-                meetings = try Meeting.fetchAll(
-                    db,
-                    sql: """
-                        SELECT meeting.* FROM meeting
-                        WHERE meeting.title LIKE :p ESCAPE '\\' COLLATE NOCASE
-                           OR meeting.notesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
-                           OR meeting.enhancedNotesMarkdown LIKE :p ESCAPE '\\' COLLATE NOCASE
-                           OR meeting.summary LIKE :p ESCAPE '\\' COLLATE NOCASE
-                           OR EXISTS (
-                               SELECT 1 FROM transcriptSegment
-                               WHERE transcriptSegment.meetingID = meeting.id
-                                 AND transcriptSegment.text LIKE :p ESCAPE '\\' COLLATE NOCASE
-                           )
-                        ORDER BY meeting.createdAt DESC
-                        """,
-                    arguments: ["p": pattern])
-                if !meetings.isEmpty {
-                    let rows = try Row.fetchAll(
-                        db,
-                        sql: """
-                            SELECT meetingID, id, text, startSeconds, speaker
-                            FROM transcriptSegment
-                            WHERE text LIKE :p ESCAPE '\\' COLLATE NOCASE
-                            ORDER BY meetingID, startSeconds ASC
-                            """,
-                        arguments: ["p": pattern])
-                    for row in rows {
-                        let mid: String = row["meetingID"]
-                        if segmentHitByMeeting[mid] == nil {
-                            segmentHitByMeeting[mid] = (
-                                id: row["id"],
-                                text: row["text"],
-                                start: row["startSeconds"],
-                                speaker: row["speaker"]
-                            )
-                        }
-                    }
-                }
-            }
-
-            return meetings.map { meeting in
-                let hit = segmentHitByMeeting[meeting.id]
-                return MeetingSearchHit(
-                    meeting: meeting,
-                    matchedSegmentID: hit?.id,
-                    matchedSnippet: hit?.text,
-                    matchedStartSeconds: hit?.start,
-                    matchedSpeaker: hit?.speaker)
-            }
+        let sql: String
+        let term: String
+        if let fts = ftsQuery(for: trimmed) {
+            term = fts
+            // SQLite takes segmentID from the row supplying the single MIN.
+            // A title-only match has NULL time and loses to any transcript hit.
+            sql = """
+                WITH matches AS (
+                    SELECT meetingID, NULL AS segmentID, NULL AS startSeconds
+                    FROM meeting_fts WHERE meeting_fts MATCH :q
+                    UNION ALL
+                    SELECT meetingID, segmentID, startSeconds
+                    FROM segment_fts WHERE segment_fts MATCH :q
+                ), earliest AS (
+                    SELECT meetingID, segmentID, MIN(startSeconds) FROM matches GROUP BY meetingID
+                )
+                SELECT m.*, s.id AS hitID, s.text, s.startSeconds, s.speaker
+                FROM earliest e JOIN meeting m ON m.id = e.meetingID
+                LEFT JOIN transcriptSegment s ON s.id = e.segmentID
+                ORDER BY m.createdAt DESC
+                """
+        } else {
+            let escaped = trimmed
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            term = "%\(escaped)%"
+            sql = """
+                SELECT m.*, s.id AS hitID, s.text, s.startSeconds, s.speaker
+                FROM meeting m LEFT JOIN transcriptSegment s ON s.rowid = (
+                    SELECT rowid FROM transcriptSegment
+                    WHERE meetingID = m.id AND text LIKE :q ESCAPE '\\' COLLATE NOCASE
+                    ORDER BY startSeconds LIMIT 1
+                )
+                WHERE s.id IS NOT NULL OR m.title LIKE :q ESCAPE '\\' COLLATE NOCASE
+                   OR m.notesMarkdown LIKE :q ESCAPE '\\' COLLATE NOCASE
+                   OR m.enhancedNotesMarkdown LIKE :q ESCAPE '\\' COLLATE NOCASE
+                   OR m.summary LIKE :q ESCAPE '\\' COLLATE NOCASE
+                ORDER BY m.createdAt DESC
+                """
         }
+        let rows = try Row.fetchCursor(db, sql: sql, arguments: ["q": term])
+        var hits: [MeetingSearchHit] = []
+        while let row = try rows.next() {
+            hits.append(MeetingSearchHit(
+                meeting: try Meeting(row: row), matchedSegmentID: row["hitID"],
+                matchedSnippet: row["text"], matchedStartSeconds: row["startSeconds"],
+                matchedSpeaker: row["speaker"]))
+        }
+        return hits
     }
 
     func meetingIDsWithFinalSegments() throws -> Set<String> {
         try writer.read { db in
             let ids = try String.fetchAll(
                 db,
-                sql: "SELECT DISTINCT meetingID FROM transcriptSegment WHERE isFinal = 1")
+                sql: """
+                    SELECT id FROM meeting WHERE EXISTS (
+                        SELECT 1 FROM transcriptSegment WHERE meetingID = meeting.id AND isFinal = 1
+                    )
+                    """)
             return Set(ids)
         }
     }
 
-    func save(_ meeting: Meeting) throws {
-        try writer.write { db in try meeting.save(db) }
+    func save(_ meeting: Meeting, noteInfo: NoteInfo? = nil, organization: OrganizerState? = nil) throws {
+        try writer.write { db in
+            try meeting.save(db)
+            try noteInfo?.save(db)
+            try organization?.save(db)
+        }
     }
 
     func deleteMeeting(id: String) throws {
         _ = try writer.write { db in try Meeting.deleteOne(db, key: id) }
     }
 
-    func fetchSegments(meetingID: String, finalOnly: Bool = false) throws -> [TranscriptSegment] {
+    func segmentIDs(meetingID: String) throws -> Set<String> {
+        try writer.read { db in
+            try String.fetchSet(db, sql: "SELECT id FROM transcriptSegment WHERE meetingID = ?",
+                                arguments: [meetingID])
+        }
+    }
+
+    /// Text-only consumers never need to decode the recognizer's per-word JSON.
+    /// Keep word timings for playback and every path that writes segments back.
+    func transcriptPage(meetingID: String, limit: Int, offset: Int) throws -> (total: Int, rows: [TranscriptSegment]) {
+        try writer.read { db in
+            let rows = TranscriptSegment.filter(Column("meetingID") == meetingID && Column("isFinal") == true)
+            let page = rows.select(sql: "id, meetingID, channel, speaker, text, startSeconds, endSeconds, isFinal")
+                .order(Column("startSeconds"), Column("id")).limit(limit, offset: offset)
+            return try (rows.fetchCount(db), page.fetchAll(db))
+        }
+    }
+
+    func fetchSegments(
+        meetingID: String, finalOnly: Bool = false, includeWords: Bool = true
+    ) throws -> [TranscriptSegment] {
         try writer.read { db in
             var request = TranscriptSegment
                 .filter(Column("meetingID") == meetingID)
                 .order(Column("startSeconds"))
+            if !includeWords {
+                request = request.select(sql: "id, meetingID, channel, speaker, text, startSeconds, endSeconds, isFinal")
+            }
             if finalOnly {
                 request = request.filter(Column("isFinal") == true)
             }

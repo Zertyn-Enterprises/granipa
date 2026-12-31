@@ -9,7 +9,18 @@ struct ActionItem: Codable, Hashable, Sendable {
         guard let json, !json.isEmpty, json != "[]", let data = json.data(using: .utf8) else {
             return []
         }
-        return (try? JSONDecoder().decode([ActionItem].self, from: data)) ?? []
+        return ((try? JSONDecoder().decode([Stored].self, from: data)) ?? []).compactMap(\.item)
+    }
+
+    /// A deleted task keeps its place in the stored list. Nothing else shows it.
+    private struct Stored: Decodable {
+        private enum Key: CodingKey { case deletedAt }
+        let item: ActionItem?
+
+        init(from decoder: Decoder) throws {
+            let deleted = try decoder.container(keyedBy: Key.self).contains(.deletedAt)
+            item = deleted ? nil : try ActionItem(from: decoder)
+        }
     }
 
     static func encodeList(_ items: [ActionItem]) -> String? {
