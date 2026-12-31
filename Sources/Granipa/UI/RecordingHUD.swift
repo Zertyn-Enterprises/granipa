@@ -1,197 +1,188 @@
+import AppKit
 import SwiftUI
 
-struct RecordingHUD: View {
+/// The recorder owns this panel even when the main window is closed. A SwiftUI
+/// content-sized Window can keep resizing after dismissal as processing changes
+/// phase, re-entering AppKit's updateConstraints pass on macOS 27.
+@MainActor
+final class RecordingHUDPanel: NSPanel {
+    init(app: AppState, meetingID: String, startedAt: Date) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        level = .floating
+        isOpaque = false
+        hasShadow = false
+        backgroundColor = .clear
+        isMovableByWindowBackground = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        animationBehavior = .none
+        title = "Recording"
+
+        let root = RecordingHUD(meetingID: meetingID, startedAt: startedAt)
+            .environment(app)
+            .fixedSize()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { [weak self] size in
+                // Compact mode, warnings and captions can change the ideal size.
+                // Apply it outside layout, never to a detached or subsequent HUD.
+                Task { @MainActor [weak self] in
+                    guard let self, self.contentView != nil else { return }
+                    self.fit(size)
+                }
+            }
+        let host = NSHostingView(rootView: root)
+        let size = host.fittingSize
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: size)
+        host.autoresizingMask = [.width, .height]
+        contentView = host
+        let visible = NSScreen.main?.visibleFrame ?? .zero
+        fit(size, corner: NSPoint(x: visible.maxX - 20, y: visible.maxY - 20))
+    }
+
+    private func fit(_ size: CGSize, corner: NSPoint? = nil) {
+        let size = CGSize(width: ceil(size.width), height: ceil(size.height))
+        guard size.width > 0, size.height > 0, corner != nil || frame.size != size else { return }
+        let anchor = corner ?? NSPoint(x: frame.maxX, y: frame.maxY)
+        var rect = NSRect(x: anchor.x - size.width, y: anchor.y - size.height,
+                          width: size.width, height: size.height)
+        if let bounds = (corner == nil ? screen : NSScreen.main)?.visibleFrame {
+            rect.origin.x = max(bounds.minX, min(rect.minX, bounds.maxX - rect.width))
+            rect.origin.y = max(bounds.minY, min(rect.minY, bounds.maxY - rect.height))
+        }
+        setFrame(rect, display: true, animate: false)
+    }
+
+    func endRecording() {
+        orderOut(nil)
+        contentView = nil
+    }
+}
+
+private struct RecordingHUD: View {
     @Environment(AppState.self) private var app
-    @Environment(\.dismiss) private var dismiss
     @AppStorage("hudCompact") private var compact = false
+    let meetingID: String
+    let startedAt: Date
 
     private var meetingTitle: String {
-        guard let id = app.recorder.meetingID else { return "" }
-        return app.meetings.first { $0.id == id }?.title ?? ""
+        let title = app.meetings.first { $0.id == meetingID }?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled meeting"
     }
 
-    private var transcriptionFailed: Bool {
-        if case .failed = app.transcription?.phase { return true }
-        return false
+    private var live: TranscriptionCoordinator? {
+        app.transcription?.meetingID == meetingID ? app.transcription : nil
     }
 
-    private var processingMeetingTitle: String? {
-        app.processingMeetingID.flatMap { id in
-            app.meetings.first { $0.id == id }?.title
-        }
-    }
-
-    private var processingStageTitle: String {
-        app.processingMeetingID.flatMap { app.processingStage(for: $0)?.title }
-            ?? "Processing notes…"
+    private var warning: String? {
+        if let message = app.recorder.captureWarningText ?? live?.systemWarning { return message }
+        if case .failed(let message) = live?.phase { return message }
+        return nil
     }
 
     var body: some View {
-        Group {
-            if app.recorder.isRecording {
-                if compact {
-                    compactPill
+        if compact {
+            HStack(spacing: 10) {
+                recordingDot
+                clock.help(meetingTitle)
+                if let warning {
+                    Button { compact = false } label: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.statusFailed)
+                            .frame(width: 46, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(warning)
+                    .accessibilityLabel("Recording problem. " + warning)
+                    .accessibilityHint("Show details")
                 } else {
-                    expandedCard
+                    LiveWaveformSparkline(recorder: app.recorder, compact: true)
+                        .frame(width: 46)
                 }
-            } else if let title = processingMeetingTitle {
-                let activeID = app.processingMeetingID
-                let progress = activeID.flatMap { app.processingProgress(for: $0) }
-                let started = activeID.flatMap { app.workStartedAt(for: $0) }
-                let isEnhancing = activeID.map { app.enhancingMeetingIDs.contains($0) } ?? false
-                let stageText = progress.flatMap {
-                    $0 > 0 ? "\(processingStageTitle) \(Int(($0 * 100).rounded()))%" : nil
-                } ?? processingStageTitle
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 10) {
-                        PixelGridLoader(variant: .drive, cellSize: 3.5, gap: 1.5, color: Theme.accentLight)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                ThinkingShimmer(text: stageText, fontSize: 12.5)
-                                if let started {
-                                    ElapsedClockText(since: started)
-                                }
-                            }
-                            Text(title)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 8)
-                        if isEnhancing, let activeID {
-                            IconActionButton(
-                                systemImage: "stop.fill",
-                                help: "Stop writing notes",
-                                size: 22,
-                                iconSize: 8.5,
-                                destructive: true
-                            ) {
-                                app.cancelEnhancement(meetingID: activeID)
-                                dismiss()
-                            }
-                        }
-                        IconActionButton(
-                            systemImage: "xmark",
-                            help: "Hide floating status",
-                            size: 22,
-                            iconSize: 9.5
-                        ) {
-                            dismiss()
-                        }
-                    }
-                    if let progress {
-                        ThinProgressBar(progress: progress, trackColor: Color.white.opacity(0.08), height: 2.5)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .frame(minWidth: 280, maxWidth: 340)
-                .glassOverlay(cornerRadius: 16, opacity: 0.84)
-                .shadow(color: Theme.surfaceShadow, radius: 18, y: 8)
-                .gesture(WindowDragGesture())
-            } else {
-                VStack(spacing: 8) {
-                    Text("Not recording")
-                        .foregroundStyle(.secondary)
-                    Button("Close") { dismiss() }
-                        .granipaSecondaryControl()
-                        .controlSize(.small)
-                }
-                .padding(Theme.spaceL)
-                .glassOverlay(cornerRadius: Theme.radiusOverlay, opacity: 0.74)
+                Divider().frame(height: 18)
+                sizeButton
+                stopButton
             }
+            .padding(.leading, 17)
+            .padding(.trailing, 7)
+            .frame(height: 46)
+            .capturePanelSurface(cornerRadius: 23)
+        } else {
+            expandedCard
         }
-        .preferredColorScheme(.dark)
-        .containerBackground(.clear, for: .window)
     }
 
-    private var compactPill: some View {
-        VStack(spacing: 12) {
-            if let started = app.recorder.startedAt {
-                RecordingTimer(startedAt: started)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(transcriptionFailed ? .orange : Theme.textPrimary)
-            }
-            if let warning = app.recorder.captureWarningText {
-                Button {
-                    compact = false
-                } label: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.statusFailed)
+    private var recordingDot: some View {
+        Circle()
+            .fill(Theme.statusListening)
+            .frame(width: 8, height: 8)
+            .background(Circle().fill(Theme.statusListening.opacity(0.15)).padding(-4))
+            .accessibilityHidden(true)
+    }
+
+    private var clock: some View {
+        RecordingTimer(startedAt: startedAt)
+            .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+            .foregroundStyle(Theme.textPrimary)
+            .accessibilityHint("Elapsed recording time")
+    }
+
+    private var sizeButton: some View {
+        IconActionButton(
+            systemImage: compact ? "chevron.down" : "chevron.up",
+            help: compact ? "Show recording details" : "Collapse to recording bar",
+            size: 26, iconSize: 12
+        ) { compact.toggle() }
+    }
+
+    private var stopButton: some View {
+        Button {
+            Task { await app.stopRecording() }
+        } label: {
+            HStack(spacing: 7) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .frame(width: 10, height: 10)
+                if !compact {
+                    Text("Stop").font(.system(size: 13, weight: .semibold))
                 }
-                .buttonStyle(.plain)
-                .help(warning)
-                .accessibilityLabel("Recording problem: \(warning)")
-                .accessibilityHint("Expands the recording window")
             }
-            HUDCompactDots(recorder: app.recorder)
-            Button {
-                Task { await app.stopRecording() }
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(Theme.statusListening, in: Circle())
-            }
-            .buttonStyle(PressFadeButtonStyle())
-            .help("Stop recording")
-            Button {
-                compact = false
-            } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .buttonStyle(.plain)
-            .help("Expand")
+            .foregroundStyle(.white)
+            .frame(width: compact ? 32 : 82, height: 32)
+            .background(Color(hex: 0xD73D3A), in: Capsule())
+            .contentShape(Capsule())
         }
-        .padding(.vertical, Theme.spaceL)
-        .padding(.horizontal, Theme.spaceL)
-        .background(.ultraThinMaterial, in: Capsule())
-        .background(Theme.canvasBg.opacity(0.74), in: Capsule())
-        .overlay(Capsule().stroke(Theme.overlayStroke, lineWidth: 1))
-        .contentShape(Capsule())
-        .gesture(WindowDragGesture())
+        .buttonStyle(PressFadeButtonStyle())
+        .help("Stop recording and process the meeting")
+        .accessibilityLabel("Stop recording")
     }
 
     private var expandedCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "record.circle.fill")
-                    .font(.system(size: 17))
-                    .foregroundStyle(Theme.statusListening)
-                Text(meetingTitle)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Spacer()
-                if let started = app.recorder.startedAt {
-                    RecordingTimer(startedAt: started)
-                        .font(.system(size: 15, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 9) {
+                recordingDot.padding(.leading, 4)
+                Text("Recording")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                clock
+                Spacer(minLength: 8)
+                sizeButton
+                IconActionButton(systemImage: "xmark", help: "Hide panel and keep recording") {
+                    app.hideRecordingHUD()
                 }
-                Button {
-                    compact = true
-                } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                        .font(Theme.fontCaption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Shrink to pill")
             }
-            HStack(spacing: 16) {
-                HUDMetersRow(recorder: app.recorder)
-                Spacer()
-                Button("Stop", systemImage: "stop.fill") {
-                    Task { await app.stopRecording() }
-                }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.statusListening)
+            Text(meetingTitle)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+                .lineSpacing(1)
+                .help(meetingTitle)
+            Rectangle().fill(Theme.border).frame(height: 1)
+            HStack(spacing: 10) {
+                LiveMetersStrip(recorder: app.recorder)
+                Spacer(minLength: 4)
+                stopButton
             }
             if let warning = app.recorder.micWarning {
                 AudioWarningLabel(text: warning, icon: "mic.slash")
@@ -199,66 +190,27 @@ struct RecordingHUD: View {
             if let warning = app.recorder.systemAudioWarning {
                 AudioWarningLabel(text: warning)
             }
-            if let warning = app.transcription?.systemWarning {
+            if let warning = live?.systemWarning {
                 AudioWarningLabel(text: warning)
             }
-            if let live = app.transcription {
+            if let live {
                 switch live.phase {
                 case .preparing:
-                    Label(
-                        "Preparing the speech model — the first recording on this Mac downloads it, which can take a few minutes.",
-                        systemImage: "arrow.down.circle")
-                        .font(Theme.fontCaption)
-                        .foregroundStyle(.secondary)
+                    Label("Preparing live transcription…", systemImage: "arrow.down.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textSecondary)
                 case .failed(let message):
-                    TranscriptionFailedLabel(message: message) {
-                        app.transcription?.retryIfFailed()
-                    }
+                    TranscriptionFailedLabel(message: message) { live.retryIfFailed() }
                 default:
                     HUDLiveSnippet(live: live)
                 }
-            } else if app.recorder.isRecording {
-                Text("Transcript after you stop")
-                    .font(Theme.fontCaption)
-                    .foregroundStyle(Theme.textTertiary)
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 18)
-        .frame(width: 520)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-        .background(
-            Theme.canvasBg.opacity(0.76),
-            in: RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusOverlay, style: .continuous)
-                .stroke(Theme.overlayStroke, lineWidth: 1))
-        .gesture(WindowDragGesture())
-    }
-}
-
-private struct HUDCompactDots: View {
-    let recorder: RecordingEngine
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ActivityDot(level: recorder.micLevel, hasWarning: recorder.micWarning != nil)
-            ActivityDot(
-                level: recorder.systemLevel, hasWarning: recorder.systemAudioWarning != nil)
-        }
-    }
-}
-
-private struct HUDMetersRow: View {
-    let recorder: RecordingEngine
-
-    var body: some View {
-        HStack(spacing: 16) {
-            LevelMeter(label: "Mic", level: recorder.micLevel)
-            LevelMeter(label: "System", level: recorder.systemLevel)
-        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .frame(width: 380)
+        .capturePanelSurface()
     }
 }
 
@@ -266,24 +218,12 @@ private struct HUDLiveSnippet: View {
     let live: TranscriptionCoordinator
 
     var body: some View {
+        // Reserve two lines. Partial words must not resize the panel.
         LiveTranscriptSnippet(
             lastSegment: live.liveSegments.last,
             volatileSystem: live.volatileSystem,
             volatileMic: live.volatileMic,
             style: .hud)
-    }
-}
-
-// A channel with a warning shows the failure colour at full strength, so a
-// dead channel never looks like a quiet one.
-private struct ActivityDot: View {
-    let level: Float
-    let hasWarning: Bool
-
-    var body: some View {
-        Circle()
-            .fill(hasWarning ? Theme.statusFailed : Theme.statusDone)
-            .frame(width: 5, height: 5)
-            .opacity(hasWarning ? 1 : 0.25 + Double(min(level * 6, 0.75)))
+            .frame(height: 38, alignment: .leading)
     }
 }

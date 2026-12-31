@@ -24,39 +24,39 @@ import Testing
                 == true)
         #expect(
             ShellLayout.presentation(
-                windowWidth: ShellLayout.defaultWindowWidth, userExpanded: nil, kind: .meeting)
+                windowWidth: ShellLayout.defaultWindowWidth, userExpanded: nil, kind: .dictationLive)
                 == .column)
     }
 
     @Test func compactWidthsKeepInspectorCollapsed() {
         #expect(
-            ShellLayout.presentation(windowWidth: 1120, userExpanded: nil, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1120, userExpanded: nil, kind: .dictationLive)
                 == .hidden)
         #expect(
-            ShellLayout.presentation(windowWidth: 1279, userExpanded: nil, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1279, userExpanded: nil, kind: .dictationLive)
                 == .hidden)
         #expect(ShellLayout.defaultInspectorExpanded(windowWidth: 1120) == false)
     }
 
     @Test func wideDefaultShowsColumnWhenContentExists() {
         #expect(
-            ShellLayout.presentation(windowWidth: 1280, userExpanded: nil, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1280, userExpanded: nil, kind: .dictationLive)
                 == .column)
         #expect(
-            ShellLayout.presentation(windowWidth: 1440, userExpanded: nil, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1440, userExpanded: nil, kind: .dictationLive)
                 == .column)
         #expect(ShellLayout.defaultInspectorExpanded(windowWidth: 1280) == true)
     }
 
     @Test func toolbarOverrideDoesNotDuplicateBreakpointState() {
         #expect(
-            ShellLayout.presentation(windowWidth: 1120, userExpanded: true, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1120, userExpanded: true, kind: .dictationLive)
                 == .overlay)
         #expect(
-            ShellLayout.presentation(windowWidth: 1280, userExpanded: false, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1280, userExpanded: false, kind: .dictationLive)
                 == .hidden)
         #expect(
-            ShellLayout.presentation(windowWidth: 1280, userExpanded: true, kind: .meeting)
+            ShellLayout.presentation(windowWidth: 1280, userExpanded: true, kind: .dictationLive)
                 == .column)
     }
 
@@ -86,13 +86,13 @@ import Testing
                 windowWidth: 1440, userExpanded: false, kind: .dictationIdle) == .hidden)
     }
 
-    @Test func liveAndMeetingInspectorsStillExpandOnWideWindows() {
+    @Test func onlyLiveDictationExpandsOnWideWindows() {
         #expect(
             ShellLayout.presentation(
                 windowWidth: 1280, userExpanded: nil, kind: .dictationLive) == .column)
         #expect(
             ShellLayout.presentation(
-                windowWidth: 1440, userExpanded: nil, kind: .meeting) == .column)
+                windowWidth: 1440, userExpanded: nil, kind: .dictationLive) == .column)
         #expect(
             ShellLayout.presentation(
                 windowWidth: 1120, userExpanded: nil, kind: .dictationLive) == .hidden)
@@ -101,7 +101,7 @@ import Testing
                 windowWidth: 1120, userExpanded: true, kind: .dictationLive) == .overlay)
         #expect(!InspectorContentKind.dictationIdle.expandsByDefault)
         #expect(InspectorContentKind.dictationLive.expandsByDefault)
-        #expect(InspectorContentKind.meeting.expandsByDefault)
+        #expect(!InspectorContentKind.meeting.expandsByDefault)
         #expect(!InspectorContentKind.none.expandsByDefault)
     }
 

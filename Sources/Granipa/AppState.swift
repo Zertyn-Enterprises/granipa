@@ -11,11 +11,13 @@ final class AppState {
     let recorder = RecordingEngine()
     let calendar = CalendarService()
     let detector = MeetingDetector()
+    @ObservationIgnored private var workspaceAPI: WorkspaceAPI?
     @ObservationIgnored private let apiServer = APIServer()
     @ObservationIgnored private var apiRestartTask: Task<Void, Never>?
     @ObservationIgnored private var webhookLoop: Task<Void, Never>?
     @ObservationIgnored private var clipboardMonitor: ClipboardMonitor?
     @ObservationIgnored private var autoStopTask: Task<Void, Never>?
+    @ObservationIgnored private var recordingHUD: RecordingHUDPanel?
     @ObservationIgnored private var recordingStartTask: Task<Void, Never>?
     @ObservationIgnored private var newlyCreatedRecordingID: String?
     /// Segments the meeting already had when the current pass started.
@@ -23,15 +25,145 @@ final class AppState {
     private(set) var transcription: TranscriptionCoordinator?
     private(set) var processor: MeetingProcessor?
     let dictation = DictationController.shared
-    var meetings: [Meeting] = []
+    private(set) var libraryRevision = 0
+    var meetings: [Meeting] = [] {
+        didSet { libraryRevision &+= 1 }
+    }
+    private(set) var personalTasks: [PersonalTask] = [] {
+        didSet { libraryRevision &+= 1 }
+    }
+    @ObservationIgnored private var catalog = TaskCatalog()
+    @ObservationIgnored private var catalogRevision = -1
+    var taskCatalog: TaskCatalog {
+        if catalogRevision != libraryRevision {
+            catalog.update(meetings: meetings, personal: personalTasks)
+            catalogRevision = libraryRevision
+        }
+        return catalog
+    }
+    var taskFilters = TaskFilters()
+    var taskUndo: TaskUndo?
+    @ObservationIgnored private var reviewCache: (library: Int, organizer: Int, interval: Int, review: TaskReview)?
+    @ObservationIgnored private var checkedHistory: [String: String] = [:]
+    private var historicalMentions: [String: [OrganizerState.FollowUp]] = [:] {
+        didSet { organizerRevision &+= 1 }
+    }
+    private var historyScan: Task<Void, Never>?
+    var checkingHistory: Bool { historyScan != nil }
+    private(set) var historyCheckFailed = false
+
+    // A read-only pass fills gaps in older libraries. Persisted organizer decisions,
+    // including dismissals, always take precedence over this in-memory snapshot.
+    func checkTaskHistory() async {
+        guard OrganizerMode.current != .off else {
+            historyScan?.cancel()
+            checkedHistory.removeAll()
+            if !historicalMentions.isEmpty { historicalMentions.removeAll() }
+            historyCheckFailed = false
+            return
+        }
+        if let historyScan {
+            await historyScan.value
+            return
+        }
+        guard let database, taskCatalog.openCount > 0 else { return }
+        let history = meetings.filter { $0.isMeetingSource && $0.status == .ready &&
+            organizerStates[$0.id]?.payload.scanned != true && checkedHistory[$0.id] != ($0.folderID ?? "") }
+        guard !history.isEmpty else { return }
+        historyCheckFailed = false
+        // Home, Tasks and agent reads share one pass, even across a tab switch.
+        let scan = Task {
+            defer { historyScan = nil }
+            await scanTaskHistory(history, database: database)
+        }
+        historyScan = scan
+        await scan.value
+    }
+
+    private func scanTaskHistory(_ history: [Meeting], database: AppDatabase) async {
+        let snapshot = organizerSnapshot
+        do {
+            let findings = try await TaskSupport.runDetached {
+                var values: [String: [OrganizerState.FollowUp]] = [:]
+                for meeting in history {
+                    try Task.checkCancellation()
+                    let segments = try database.fetchSegments(meetingID: meeting.id, finalOnly: true, includeWords: false)
+                    values[meeting.id] = try snapshot.analyze(meeting, segments: segments, automatic: false).payload.followUps
+                }
+                return values
+            }
+            try Task.checkCancellation()
+            guard OrganizerMode.current != .off else { return }
+            let current = Dictionary(uniqueKeysWithValues: meetings.map { ($0.id, $0) })
+            var updated = historicalMentions
+            for meeting in history where current[meeting.id] == meeting {
+                checkedHistory[meeting.id] = meeting.folderID ?? ""
+                if let matches = findings[meeting.id], !matches.isEmpty { updated[meeting.id] = matches }
+                else { updated[meeting.id] = nil }
+            }
+            if updated != historicalMentions { historicalMentions = updated }
+        } catch is CancellationError {
+            return
+        } catch { historyCheckFailed = true }
+    }
+
+    /// My tasks that are due, late or planned for today.
+    var tasksDue: Int {
+        let today = TaskDay(.now)
+        return taskCatalog.entries.count {
+            $0.owner == .mine && $0.task.done != true
+                && ($0.task.inMyDay == true || $0.task.nextDay.map { $0 <= today } == true)
+        }
+    }
+
+    func taskReview(today: TaskDay, interval: Int = TaskReview.interval) -> TaskReview {
+        if let cache = reviewCache, cache.library == libraryRevision, cache.organizer == organizerRevision,
+           cache.interval == interval, cache.review.today == today { return cache.review }
+        let catalog = taskCatalog
+        var latest: [TaskEntry.ID: TaskReview.Mention] = [:]
+        for meeting in meetings where meeting.status == .ready {
+            let state = organizerStates[meeting.id]?.payload
+            let matches = state?.scanned == true ? state?.followUps : historicalMentions[meeting.id]
+            for evidence in matches ?? [] where !evidence.generated {
+                guard let row = catalog[evidence.id], evidence.matches(row), row.folderID == meeting.folderID,
+                      meeting.createdAt > (row.task.addedAt ?? row.createdAt),
+                      latest[row.id].map({ $0.date < meeting.createdAt }) ?? true else { continue }
+                latest[row.id] = .init(meetingID: meeting.id, date: meeting.createdAt, evidence: evidence)
+            }
+        }
+        let review = TaskReview(entries: catalog.entries, today: today, interval: interval, mentions: latest)
+        reviewCache = (libraryRevision, organizerRevision, interval, review)
+        return review
+    }
+
+    var noteIndex = NoteIndex()
+    var organizerStates: [String: OrganizerState] = [:] {
+        didSet { organizerRevision &+= 1 }
+    }
+    private(set) var organizerRevision = 0
+    @ObservationIgnored private var reviewsCache: (library: Int, organizer: Int, values: [String: OrganizerState])?
+    var organizerReviews: [String: OrganizerState] {
+        if let reviewsCache, reviewsCache.library == libraryRevision, reviewsCache.organizer == organizerRevision {
+            return reviewsCache.values
+        }
+        let reviews = activeOrganizerReviews()
+        reviewsCache = (libraryRevision, organizerRevision, reviews)
+        return reviews
+    }
+    var organizing = Set<String>()
+    var notesSelection: String?
+    var noteFilters = NoteFilters()
+    var pendingEdits: Set<String> = []
+    var unsavedNotes: [String: WorkspaceNote] = [:]
     var templates: [MeetingTemplate] = []
     var webhooks: [Webhook] = []
-    var folders: [Folder] = []
+    var folders: [Folder] = [] {
+        didSet { organizerRevision &+= 1 }
+    }
     var selectedFolderID: String?
     var searchQuery = ""
     var selectedMeetingID: String?
     var sidebarDestination: SidebarDestination = .home
-    var homeLibraryFilter: HomeLibraryFilter = .all
     var loadError: String?
     /// One-shot target consumed by `MeetingDetailView` when opening a search hit or Ask citation.
     var pendingTranscriptJump: TranscriptJump?
@@ -39,7 +171,7 @@ final class AppState {
     private(set) var aiProviderIssue: String?
     /// True once the user explicitly dismissed the current provider notice this session.
     var dismissedProviderIssue = false
-    /// Active sequential batch enhancement progress (`(completed, total)`), nil when idle.
+    /// Current position in a sequential enhancement batch, nil when idle.
     private(set) var batchEnhanceProgress: (current: Int, total: Int)?
     @ObservationIgnored private var batchEnhanceTask: Task<Void, Never>?
     @ObservationIgnored private var healthCheckTask: Task<Void, Never>?
@@ -50,6 +182,8 @@ final class AppState {
     private(set) var askHistoryRevision = 0
     /// Opens the cross-meeting Ask AI workspace modal from anywhere (⌘J / Sidebar / Home).
     var showGlobalAsk = false
+    /// Asked as soon as the Ask window opens.
+    var pendingQuestion: String?
     /// Why the local REST API is not listening, or nil when it is (or is disabled).
     private(set) var apiServerError: String?
 
@@ -162,9 +296,9 @@ final class AppState {
     }
 
     func cancelBatchEnhance() {
+        // The task owns its slot until cancellation has reached the active CLI.
+        // Otherwise its defer could clear the next batch's progress.
         batchEnhanceTask?.cancel()
-        batchEnhanceTask = nil
-        batchEnhanceProgress = nil
     }
 
     func enhancementError(for meetingID: String) -> String? {
@@ -199,6 +333,9 @@ final class AppState {
             webhooks = try db.fetchWebhooks()
             folders = try db.fetchFolders()
             startServices(database: db)
+            personalTasks = try db.fetchPersonalTasks()
+            noteIndex = try db.fetchNoteIndex()
+            organizerStates = try db.organizerStates()
         } catch {
             loadError = error.localizedDescription
         }
@@ -259,6 +396,9 @@ final class AppState {
                 fixture, into: db,
                 audioDirectory: { try AppPaths.audioDirectory(meetingID: $0) })
             meetings = try db.fetchMeetings()
+            personalTasks = try db.fetchPersonalTasks()
+            noteIndex = try db.fetchNoteIndex()
+            organizerStates = try db.organizerStates()
             templates = try db.fetchTemplates()
             webhooks = try db.fetchWebhooks()
             folders = try db.fetchFolders()
@@ -272,11 +412,25 @@ final class AppState {
         MeetingProcessor(
             database: db,
             host: .init(
-                update: { [weak self] in self?.update($0) },
+                update: { [weak self] meeting in
+                    guard let self else { throw CancellationError() }
+                    try self.persist(meeting, in: db)
+                },
                 folder: { [weak self] in self?.folder(for: $0) },
                 reportError: { [weak self] in self?.loadError = $0 },
                 onWebhookEnqueued: { [weak self] in self?.scheduleWebhookLoop() },
-                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) }),
+                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) },
+                onOrganize: { [weak self] id, complete in
+                    guard let self, self.organizerStates[id] != nil else { return }
+                    let mode = OrganizerMode.current
+                    do {
+                        try await self.organizeMeeting(id, mode: !complete && mode == .automatic ? .review : mode)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        self.loadError = "Couldn’t organize this meeting. " + error.localizedDescription
+                    }
+                }),
             transcriptBackups: { try AppPaths.transcriptBackupDirectory(create: $0) })
     }
 
@@ -295,6 +449,7 @@ final class AppState {
         }
         registerDictationHotkey()
         ShortcutHub.shared.rebind()
+        LogitechService.shared.start()
         refreshAIProviderHealth()
     }
 
@@ -438,49 +593,57 @@ final class AppState {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    static func newAPIToken() -> String {
+        (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
     static func apiToken() -> String {
         let defaults = UserDefaults.standard
         if let token = defaults.string(forKey: "apiToken"), !token.isEmpty {
             return token
         }
-        let token = (UUID().uuidString + UUID().uuidString)
-            .replacingOccurrences(of: "-", with: "")
-            .lowercased()
+        let token = newAPIToken()
         defaults.set(token, forKey: "apiToken")
         return token
     }
 
     func startServices(database db: AppDatabase) {
-        startAPIServerIfEnabled(database: db)
+        apiRestartTask = Task { [weak self] in await self?.startAPIServerIfEnabled(database: db) }
         scheduleWebhookLoop()
     }
 
-    private func startAPIServerIfEnabled(database db: AppDatabase) {
+    private func startAPIServerIfEnabled(database db: AppDatabase) async {
         let defaults = UserDefaults.standard
         let apiEnabled = defaults.object(forKey: "apiEnabled") as? Bool ?? false
         apiServerError = nil
         guard apiEnabled else { return }
         let port = APIServer.port(stored: defaults.integer(forKey: "apiPort"))
         let token = Self.apiToken()
-        Task {
-            do {
-                try await apiServer.start(
-                    port: port,
-                    token: token,
-                    database: db,
-                    enhanceTrigger: { meetingID in
-                        Task { @MainActor [weak self] in
-                            await self?.enhance(meetingID: meetingID)
-                        }
-                    },
-                    onFailure: { error in
-                        Task { @MainActor [weak self] in
-                            self?.reportAPIServerFailure(port: port, error: error)
-                        }
-                    })
-            } catch {
-                reportAPIServerFailure(port: port, error: error)
-            }
+        let access = WorkspaceAccess(rawValue: defaults.string(forKey: "workspaceAccess") ?? "") ?? .off
+        let agentToken = access == .off ? nil : KeychainStore.get(account: KeychainStore.workspaceTokenAccount)
+        let workspace = agentToken.map { _ in WorkspaceAPI(app: self, access: access) }
+        workspaceAPI = workspace
+        if access != .off && agentToken == nil {
+            apiServerError = "Agent access needs a separate token. Check Keychain or create a token below."
+        }
+        do {
+            try await apiServer.start(
+                port: port,
+                token: token,
+                database: db,
+                enhanceTrigger: { meetingID in
+                    Task { @MainActor [weak self] in
+                        await self?.enhance(meetingID: meetingID)
+                    }
+                },
+                workspace: workspace, workspaceToken: agentToken,
+                onFailure: { error in
+                    Task { @MainActor [weak self] in
+                        self?.reportAPIServerFailure(port: port, error: error)
+                    }
+                })
+        } catch {
+            reportAPIServerFailure(port: port, error: error)
         }
     }
 
@@ -500,14 +663,17 @@ final class AppState {
                     return
                 }
                 let delay = nextDate.timeIntervalSinceNow
-                if delay > 0.25 {
+                if delay > 0 {
                     let waitSeconds = min(delay, 3_600)
                     try? await Task.sleep(
                         for: .seconds(waitSeconds),
                         tolerance: .seconds(min(5, max(0.5, waitSeconds * 0.1))))
                     guard !Task.isCancelled, self != nil else { return }
                 }
-                await WebhookService.deliverDue(database: db)
+                // Rescheduling a timer must not cancel a POST already in flight.
+                await Task.detached(priority: .utility) {
+                    await WebhookService.deliverDue(database: db)
+                }.value
             }
         }
     }
@@ -519,13 +685,17 @@ final class AppState {
     }
 
     func restartAPIServer() {
+        workspaceAPI?.revoke()
+        workspaceAPI = nil
         guard let db = database else { return }
         let previous = apiRestartTask
         apiRestartTask = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
+            self.workspaceAPI?.revoke()
+            self.workspaceAPI = nil
             await self.apiServer.stop()
-            self.startAPIServerIfEnabled(database: db)
+            await self.startAPIServerIfEnabled(database: db)
         }
     }
 
@@ -533,6 +703,10 @@ final class AppState {
         self.database = database
         processor = makeProcessor(database: database)
         meetings = (try? database.fetchMeetings()) ?? []
+        personalTasks = (try? database.fetchPersonalTasks()) ?? []
+        folders = (try? database.fetchFolders()) ?? []
+        noteIndex = (try? database.fetchNoteIndex()) ?? NoteIndex()
+        organizerStates = (try? database.organizerStates()) ?? [:]
         templates = (try? database.fetchTemplates()) ?? []
     }
 
@@ -540,48 +714,78 @@ final class AppState {
         guard let db = database else { return }
         do {
             meetings = try db.fetchMeetings()
+            personalTasks = try db.fetchPersonalTasks()
+            noteIndex = try db.fetchNoteIndex()
+            organizerStates = try db.organizerStates()
         } catch {
             loadError = error.localizedDescription
         }
     }
 
-    func createMeeting(title: String = "Untitled meeting", calendarEventID: String? = nil) {
-        guard let db = database else { return }
+    @discardableResult
+    func createMeeting(title: String = "Untitled meeting", calendarEventID: String? = nil,
+                       recordingParticipants: [String]? = nil) -> String? {
+        guard let db = database else { return nil }
         let language = UserDefaults.standard.string(forKey: "defaultLocale") ?? "auto"
         var meeting = Meeting.new(title: title, language: language)
         meeting.calendarEventID = calendarEventID
         meeting.folderID = selectedFolderID
+        var state: OrganizerState?
+        if let recordingParticipants, OrganizerMode.current != .off {
+            state = OrganizerState(meetingID: meeting.id)
+            state?.payload.people = recordingParticipants
+            state?.payload.manuallyFiled = selectedFolderID != nil
+        }
         do {
-            try db.save(meeting)
+            try db.save(meeting, organization: state)
+            if let state { organizerStates[meeting.id] = state }
             meetings.insert(meeting, at: 0)
             if sidebarDestination == .dictation || sidebarDestination == .settings {
                 sidebarDestination = .home
             }
             selectedMeetingID = meeting.id
+            return meeting.id
         } catch {
             loadError = error.localizedDescription
+            return nil
         }
     }
 
-    func startRecording(fromEvent event: CalendarMeeting) {
-        createMeeting(title: event.title, calendarEventID: event.id)
-        guard let id = selectedMeetingID else { return }
-        startRecording(meetingID: id)
+    func persist(_ meeting: Meeting, in db: AppDatabase) throws {
+        let index = meetings.firstIndex { $0.id == meeting.id }
+        var organization: OrganizerState?
+        if let index, meetings[index].folderID != meeting.folderID {
+            organization = manualOrganization(for: meeting.id)
+        }
+        if meeting.status == .recording, organizerStates[meeting.id] == nil, OrganizerMode.current != .off {
+            organization = OrganizerState(meetingID: meeting.id)
+            organization?.payload.manuallyFiled = meeting.folderID != nil
+        }
+        if let index, meetings[index].notesMarkdown != meeting.notesMarkdown {
+            var info = noteIndex.document(meeting).info
+            info.updatedAt = .now
+            try db.save(meeting, noteInfo: info, organization: organization)
+            noteIndex.info[meeting.id] = info
+        } else {
+            try db.save(meeting, organization: organization)
+        }
+        if let organization { organizerStates[meeting.id] = organization }
+        if let index { meetings[index] = meeting }
     }
 
-    func update(_ meeting: Meeting) {
-        guard let db = database else { return }
+    @discardableResult
+    func update(_ meeting: Meeting) -> Bool {
+        guard let db = database else { return false }
         do {
-            try db.save(meeting)
-            if let index = meetings.firstIndex(where: { $0.id == meeting.id }) {
-                meetings[index] = meeting
-            }
+            try persist(meeting, in: db)
+            return true
         } catch {
             loadError = error.localizedDescription
+            return false
         }
     }
 
-    func startRecording(meetingID: String? = nil) {
+    func startRecording(meetingID: String? = nil, fromEvent selectedEvent: CalendarMeeting? = nil) {
         #if DEBUG
         if V2FixtureRuntime.isActive { return }
         #endif
@@ -598,11 +802,11 @@ final class AppState {
             targetID = meetingID
             createdHere = false
         } else {
-            let event = calendar.currentEvent()
-            createMeeting(
-                title: event?.title ?? "Untitled meeting",
-                calendarEventID: event?.id)
-            guard let id = selectedMeetingID else { return }
+            let event = selectedEvent ?? calendar.currentEvent()
+            guard let id = createMeeting(
+                title: event?.title ?? "Untitled meeting", calendarEventID: event?.id,
+                recordingParticipants: event?.participants ?? [])
+            else { return }
             targetID = id
             createdHere = true
         }
@@ -622,9 +826,11 @@ final class AppState {
             current.status == .ready,
             current.audioMicPath == nil,
             current.audioSystemPath == nil,
+            current.actionItemsJSON == nil,
             current.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
         try? db.deleteMeeting(id: id)
+        organizerStates[id] = nil
         meetings.removeAll { $0.id == id }
         if selectedMeetingID == id {
             selectedMeetingID = nil
@@ -633,8 +839,7 @@ final class AppState {
 
     private func activateRecording(targetID: String, createdHere: Bool) async {
         guard meetings.contains(where: { $0.id == targetID }) else { return }
-        earlierPassSegmentIDs = Set(
-            (try? database?.fetchSegments(meetingID: targetID))?.map(\.id) ?? [])
+        earlierPassSegmentIDs = (try? database?.segmentIDs(meetingID: targetID)) ?? []
         // Snapshot the live-ASR toggle once so toggling Settings mid-start can
         // never attach a coordinator to a session with fanOutChunks == false.
         let usesLiveASR = MeetingASRPolicy.usesLiveASR()
@@ -662,18 +867,19 @@ final class AppState {
             // Linked now so a crash still leaves the row pointing at its audio folder.
             meeting.audioMicPath = session.micURL.path
             meeting.audioSystemPath = session.systemURL.path
-            update(meeting)
+            let linked = update(meeting)
             if sidebarDestination == .dictation || sidebarDestination == .settings {
                 sidebarDestination = .home
             }
             selectedMeetingID = targetID
             startMeetingEndWatch()
             dictation.meetingIsRecording = true
+            showRecordingHUD()
             CaptionsOverlayController.shared.resetDismissed()
             if usesLiveASR, !dictation.phase.isActive {
                 CaptionsOverlayController.shared.setVisible(true)
             }
-            if let db = database, webhooks.contains(where: { $0.enabled && $0.subscribes(to: .meetingStarted) }) {
+            if linked, let db = database, webhooks.contains(where: { $0.enabled && $0.subscribes(to: .meetingStarted) }) {
                 let folder = folder(for: meeting)
                 Task.detached(priority: .utility) { [weak self] in
                     WebhookService.enqueue(
@@ -682,7 +888,6 @@ final class AppState {
                             timestamp: .now,
                             meeting: MeetingSummaryDTO(meeting, folder: folder)),
                         database: db)
-                    await WebhookService.deliverDue(database: db)
                     await self?.scheduleWebhookLoop()
                 }
             }
@@ -692,6 +897,20 @@ final class AppState {
             if createdHere { removeOrphanDraftMeeting(id: targetID) }
             loadError = error.localizedDescription
         }
+    }
+
+    func showRecordingHUD() {
+        guard recorder.isRecording, !recorder.isStopping, let startedAt = recorder.startedAt,
+              let id = recorder.meetingID else { return }
+        if recordingHUD == nil {
+            recordingHUD = RecordingHUDPanel(app: self, meetingID: id, startedAt: startedAt)
+        }
+        recordingHUD?.orderFrontRegardless()
+    }
+
+    func hideRecordingHUD() {
+        recordingHUD?.endRecording()
+        recordingHUD = nil
     }
 
     func stopRecording() async {
@@ -753,6 +972,9 @@ final class AppState {
         let wasStarting = recorder.isStarting && !recorder.isRecording
         recordingStartTask?.cancel()
         dictation.meetingIsRecording = false
+        // All Stop paths, including quit and automatic stops, converge here.
+        // Detach the HUD before the recorder clears its state or a job starts.
+        hideRecordingHUD()
         CaptionsOverlayController.shared.setVisible(false)
         guard let id = recorder.meetingID, let urls = await recorder.stop() else { return nil }
         if wasStarting {
@@ -768,12 +990,15 @@ final class AppState {
         }
         // Re-fetch: the transcription coordinator may have written the detected
         // language while the array copy was stale.
-        guard var meeting = try? database?.fetchMeeting(id: id) else { return (id, urls, nil) }
+        guard var meeting = try? database?.fetchMeeting(id: id) else {
+            loadError = "Couldn’t load the meeting after recording. Audio folder: \(urls.micURL.deletingLastPathComponent().path)"
+            return (id, urls, nil)
+        }
         meeting.status = .processing
         meeting.endedAt = .now
         meeting.audioMicPath = urls.micURL.path
         meeting.audioSystemPath = urls.systemURL.path
-        update(meeting)
+        guard update(meeting) else { return (id, urls, nil) }
         return (id, urls, meeting)
     }
 
@@ -823,23 +1048,21 @@ final class AppState {
         let block = cleanHeading.isEmpty ? body : "## \(cleanHeading)\n\n\(body)"
         let existing = current.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
         current.notesMarkdown = existing.isEmpty ? block : "\(existing)\n\n---\n\n\(block)"
-        update(current)
-        ToastController.shared.show("Added to Notes")
+        if update(current) { ToastController.shared.show("Added to Notes") }
     }
 
-    func createNoteFromAsk(title: String, markdown: String) {
+    func createNoteFromAsk(title: String, markdown: String, sources: Set<String> = []) {
         let body = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var note = Meeting.new(
-            title: cleanTitle.isEmpty ? "AI Brief" : String(cleanTitle.prefix(80)),
-            language: UserDefaults.standard.string(forKey: "meetingLanguage") ?? "es-ES")
-        note.folderID = selectedFolderID
-        note.notesMarkdown = body
-        guard let db = database else { return }
+        let meetings = self.meetings.filter { sources.contains($0.id) && $0.isMeetingSource }
+        let projects = Set(meetings.map(\.folderID))
+        let note = WorkspaceNote(
+            title: cleanTitle.isEmpty ? "AI Brief" : String(cleanTitle.prefix(80)), markdown: body,
+            projectID: selectedFolderID ?? (projects.count == 1 ? projects.first ?? nil : nil),
+            info: NoteInfo(id: UUID().uuidString, updatedAt: .now), meetingIDs: Set(meetings.map(\.id)))
         do {
-            try db.save(note)
-            meetings.insert(note, at: 0)
+            try storeNote(note, previous: nil)
             ToastController.shared.show("Saved as new note")
         } catch {
             loadError = error.localizedDescription
@@ -848,30 +1071,146 @@ final class AppState {
 
     @discardableResult
     func appendActionItems(_ newItems: [ActionItem], toMeetingID meetingID: String) -> Int {
-        guard !newItems.isEmpty,
-            var current = (try? database?.fetchMeeting(id: meetingID))
-                ?? meetings.first(where: { $0.id == meetingID })
-        else { return 0 }
-        var items = ActionItem.decodeList(from: current.actionItemsJSON)
-        var seen = Set(
-            items.map {
-                $0.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            })
-        var added = 0
-        for candidate in newItems {
-            let key = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !key.isEmpty, seen.insert(key).inserted else { continue }
-            items.append(candidate)
-            added += 1
-        }
-        guard added > 0 else {
-            ToastController.shared.show("Tasks already in Action Items")
+        guard !newItems.isEmpty else { return 0 }
+        do {
+            var added = 0
+            try changeMeetingTasks(meetingID) { tasks in
+                added = PlannedTask.append(newItems, to: &tasks, includingDeleted: true)
+            }
+            if added == 0 {
+                ToastController.shared.show("Tasks already in Action Items")
+            } else {
+                ToastController.shared.show(added == 1 ? "Added 1 action item" : "Added \(added) action items")
+            }
+            return added
+        } catch {
+            loadError = error.localizedDescription
             return 0
         }
-        current.actionItemsJSON = ActionItem.encodeList(items)
-        update(current)
-        ToastController.shared.show(added == 1 ? "Added 1 action item" : "Added \(added) action items")
-        return added
+    }
+
+    private func changeMeetingTasks(_ id: String, confirmation: OrganizerConfirmation? = nil, edit: (inout [PlannedTask]) throws -> Void) throws {
+        guard let database, let index = meetings.firstIndex(where: { $0.id == id })
+        else { throw TaskEditError.changed }
+        let stored = try database.editTasks(meetingID: id, confirmation: confirmation) { old in
+            var items = old
+            try edit(&items)
+            return items
+        }
+        meetings[index] = stored
+    }
+
+    @discardableResult
+    func saveTask(_ task: PlannedTask, replacing entry: TaskEntry? = nil, meetingID: String? = nil,
+                  projectID: String? = nil, confirmation: OrganizerConfirmation? = nil) throws -> TaskEntry.ID {
+        guard let database else { throw TaskEditError.changed }
+        guard !task.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw TaskEditError.empty }
+        var task = task
+        if let entry {
+            if task.text != entry.task.text {
+                task.reviewedOn = nil
+                task.addedAt = .now
+            }
+            if task.text != entry.task.text || task.owner != entry.task.owner { task.reviewWith = nil }
+            switch entry.id {
+            case .meeting(let id, let index):
+                try changeMeetingTasks(id, confirmation: confirmation) { items in
+                    guard items.indices.contains(index), items[index] == entry.task
+                    else { throw TaskEditError.changed }
+                    var edited = task
+                    if edited.action.text != entry.task.text || edited.owner != entry.task.owner {
+                        edited.original = entry.task.original ?? entry.task.action
+                    }
+                    items[index] = edited
+                }
+            case .personal(let id):
+                guard let index = personalTasks.firstIndex(where: { $0.id == id }),
+                    personalTasks[index].content == entry.task,
+                    personalTasks[index].folderID == entry.folderID else { throw TaskEditError.changed }
+                var updated = personalTasks[index]
+                updated.content = task
+                if let projectID { updated.folderID = projectID.isEmpty ? nil : projectID }
+                try database.save(updated, confirmation: confirmation)
+                personalTasks[index] = updated
+            }
+            return entry.id
+        } else if let meetingID {
+            var index = 0
+            task.addedAt = .now
+            try changeMeetingTasks(meetingID) { items in
+                index = items.count
+                items.append(task)
+            }
+            return .meeting(meetingID, index)
+        } else {
+            let item = PersonalTask(id: UUID().uuidString, createdAt: .now, content: task,
+                                    folderID: projectID == "" ? nil : projectID)
+            try database.save(item)
+            personalTasks.insert(item, at: 0)
+            return .personal(item.id)
+        }
+    }
+
+    /// Changes several tasks at once and keeps how to undo it.
+    @discardableResult
+    func editTasks(_ entries: [TaskEntry], verb: String, change: (inout PlannedTask) -> Void) -> Bool {
+        let changes = entries.compactMap { entry -> TaskChange? in
+            var task = entry.task
+            change(&task)
+            guard task != entry.task else { return nil }
+            if task.owner != entry.task.owner {
+                task.reviewWith = nil
+                if entry.meetingID != nil { task.original = entry.task.original ?? entry.task.action }
+            }
+            return TaskChange(id: entry.id, old: entry.task, new: task)
+        }
+        guard !changes.isEmpty else { return true }
+        guard replaceTasks(changes) else { return false }
+        taskUndo = TaskUndo(message: "\(changes.count) \(changes.count == 1 ? "task" : "tasks") \(verb).", changes: changes)
+        return true
+    }
+
+    func undoTasks() {
+        guard let undo = taskUndo else { return }
+        if replaceTasks(undo.changes.map { TaskChange(id: $0.id, old: $0.new, new: $0.old) }) { taskUndo = nil }
+    }
+
+    private func replaceTasks(_ changes: [TaskChange]) -> Bool {
+        do {
+            guard let database else { throw TaskEditError.changed }
+            var personal = personalTasks
+            var edited: [PersonalTask] = []
+            for change in changes {
+                guard case .personal(let id) = change.id else { continue }
+                guard let index = personal.firstIndex(where: { $0.id == id }), personal[index].content == change.old
+                else { throw TaskEditError.changed }
+                personal[index].content = change.new
+                edited.append(personal[index])
+            }
+            let stored = Dictionary(uniqueKeysWithValues: try database.replaceTasks(changes, personal: edited).map { ($0.id, $0) })
+            if !edited.isEmpty { personalTasks = personal }
+            if !stored.isEmpty { meetings = meetings.map { stored[$0.id] ?? $0 } }
+            return true
+        } catch {
+            loadError = error.localizedDescription
+            return false
+        }
+    }
+
+    func editTask(_ entry: TaskEntry, change: (inout PlannedTask) -> Void) {
+        do {
+            // Quick actions change only their own field. A second tap can reach
+            // us before the first one has moved the row to its new section.
+            guard let current = taskCatalog[entry.id], current.folderID == entry.folderID,
+                  current.task.action == entry.task.action, current.task.original == entry.task.original
+            else { throw TaskEditError.changed }
+            var edited = current.task
+            change(&edited)
+            try saveTask(edited, replacing: current)
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
     /// The meeting's recorded files when at least one is still on disk.
@@ -932,7 +1271,7 @@ final class AppState {
             meeting.language = languageOverride
         }
         meeting.status = .processing
-        update(meeting)
+        guard update(meeting) else { return }
         processor.submit(
             meetingID: meetingID,
             source: .files(
@@ -944,7 +1283,7 @@ final class AppState {
             let urls = recordedAudio(of: meeting)
         else { return }
         meeting.status = .processing
-        update(meeting)
+        guard update(meeting) else { return }
         await processor.process(
             meetingID: meetingID,
             source: .files(
@@ -956,19 +1295,43 @@ final class AppState {
     }
 
     func reveal(_ destination: SidebarDestination) {
-        let next = AppNavigation.reveal(destination, currentFilter: homeLibraryFilter)
-        sidebarDestination = next.destination
-        homeLibraryFilter = next.filter
+        sidebarDestination = destination
         selectedFolderID = nil
         selectedMeetingID = nil
         searchQuery = ""
     }
 
+    /// Opens Ask, already asking the question or whatever is in the search field.
+    func askAcrossMeetings(_ question: String? = nil) {
+        let query = (question ?? searchQuery).trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingQuestion = query.isEmpty ? nil : query
+        showGlobalAsk = true
+    }
+
     func revealFolder(id: String) {
-        sidebarDestination = AppNavigation.folderRevealDestination
+        sidebarDestination = .home
         selectedFolderID = id
         selectedMeetingID = nil
         searchQuery = ""
+    }
+
+    func showProjectNotes(_ id: String) {
+        reveal(.notes)
+        notesSelection = nil
+        noteFilters = NoteFilters(projectID: id)
+    }
+
+    func showProjectTasks(_ id: String?, scope: TaskScope = .open) {
+        reveal(.tasks)
+        taskFilters = TaskFilters(scope: scope, folderID: id)
+    }
+
+    func openSource(_ id: String) {
+        if let source = meetings.first(where: { $0.id == id }), !source.isMeetingSource, noteIndex.contains(source) {
+            openNote(id)
+        } else {
+            selectedMeetingID = id
+        }
     }
 
     private func performDB(_ operation: (AppDatabase) throws -> Void) {
@@ -984,8 +1347,7 @@ final class AppState {
         guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         performDB { db in
             let folder = Folder.new(name: name, team: team)
-            try db.save(folder)
-            folders = try db.fetchFolders()
+            try saveProject(folder)
             revealFolder(id: folder.id)
         }
     }
@@ -995,8 +1357,7 @@ final class AppState {
         guard !trimmed.isEmpty, var folder = folders.first(where: { $0.id == id }) else { return }
         folder.name = trimmed
         performDB { db in
-            try db.save(folder)
-            folders = try db.fetchFolders()
+            try saveProject(folder)
         }
     }
 
@@ -1005,6 +1366,8 @@ final class AppState {
             try db.deleteFolder(id: id)
             folders = try db.fetchFolders()
             if selectedFolderID == id { selectedFolderID = nil }
+            if taskFilters.folderID == id { taskFilters.folderID = nil }
+            if noteFilters.projectID == id { noteFilters.projectID = nil }
             refreshMeetings()
         }
     }
@@ -1016,12 +1379,14 @@ final class AppState {
     }
 
     func toggleActionItem(meetingID: String, index: Int) {
-        guard var meeting = meetings.first(where: { $0.id == meetingID }) else { return }
-        var items = ActionItem.decodeList(from: meeting.actionItemsJSON)
-        guard items.indices.contains(index) else { return }
-        items[index].done = !(items[index].done ?? false)
-        meeting.actionItemsJSON = ActionItem.encodeList(items)
-        update(meeting)
+        do {
+            try changeMeetingTasks(meetingID) { items in
+                guard items.indices.contains(index) else { throw TaskEditError.changed }
+                items[index].toggle()
+            }
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
     func saveWebhook(_ webhook: Webhook) {
@@ -1067,6 +1432,11 @@ final class AppState {
             try EchoBleedFilter.removeBackups(
                 meetingID: id, from: try AppPaths.transcriptBackupDirectory(create: false))
             try db.deleteMeeting(id: id)
+            noteIndex.remove(id)
+            organizerStates[id] = nil
+            pendingEdits.remove(id)
+            unsavedNotes[id] = nil
+            if notesSelection == id { notesSelection = nil }
             processor?.forgetMeeting(id: id)
             if let dir = try? AppPaths.audioDirectoryURL(meetingID: id) {
                 Task.detached(priority: .utility) {

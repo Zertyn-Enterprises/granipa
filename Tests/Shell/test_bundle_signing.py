@@ -66,6 +66,7 @@ bin_dir="$STUB_HOME/.build/$3"
 mkdir -p "$bin_dir"
 : > "$bin_dir/Granipa"
 : > "$bin_dir/GranipaBatteryHelper"
+: > "$bin_dir/GranipaLogitechHelper"
 [ -n "${STUB_NO_SPARKLE:-}" ] && exit 0
 fw="$STUB_HOME/.build/macos/$3/Sparkle.framework"
 mkdir -p "$fw/XPCServices/org.sparkle-project.SparkleUpdater.xpc" \\
@@ -189,6 +190,7 @@ class BundleSigningTests(unittest.TestCase):
             "updater": fw / "Versions" / "A" / "Updater.app",
             "framework": fw,
             "helper": self.app() / "Contents" / "MacOS" / "GranipaBatteryHelper",
+            "logitech": self.app() / "Contents" / "MacOS" / "GranipaLogitechHelper",
             "app": self.app(),
         }
 
@@ -207,8 +209,8 @@ class BundleSigningTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Built", proc.stdout)
         signs = self.codesign_signs()
-        # 3 Sparkle nested targets + framework + helper + app
-        self.assertEqual(len(signs), 6)
+        # 3 Sparkle nested targets + framework + 2 helpers + app
+        self.assertEqual(len(signs), 7)
         for sign_id, _ in signs:
             self.assertEqual(sign_id, DR_NAME)
 
@@ -300,6 +302,9 @@ class BundleSigningTests(unittest.TestCase):
 
     def test_helper_sign_failure_aborts(self):
         self.assert_sign_failure_aborts("helper")
+
+    def test_logitech_helper_sign_failure_aborts(self):
+        self.assert_sign_failure_aborts("logitech")
 
     def test_app_sign_failure_aborts(self):
         self.assert_sign_failure_aborts("app")

@@ -65,6 +65,19 @@ import Testing
         #expect(filteredBody.contains("Carbon sync"))
         #expect(!filteredBody.contains("Other"))
 
+        var newer = Meeting.new(title: "Follow-up", language: "auto")
+        newer.folderID = folder.id
+        newer.createdAt = inFolder.createdAt.addingTimeInterval(60)
+        try db.save(newer)
+        var newest = Meeting.new(title: "Another folder", language: "auto")
+        newest.createdAt = newer.createdAt.addingTimeInterval(60)
+        try db.save(newest)
+        let first = get("/v1/meetings", query: ["folder": folder.id, "limit": "1"])
+        let rows = try #require(JSONSerialization.jsonObject(with: first.body) as? [[String: Any]])
+        #expect(rows.compactMap { $0["id"] as? String } == [newer.id])
+        let negative = get("/v1/meetings", query: ["limit": "-1"])
+        #expect(String(decoding: negative.body, as: UTF8.self) == "[]")
+
         let detail = get("/v1/meetings/\(inFolder.id)")
         let detailBody = String(decoding: detail.body, as: UTF8.self)
         #expect(detailBody.contains("\"folder\":{"))

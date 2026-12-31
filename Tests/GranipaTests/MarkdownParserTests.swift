@@ -3,6 +3,14 @@ import Testing
 @testable import Granipa
 
 @Suite struct MarkdownParserTests {
+    @Test func checklistEditsOnlyTheChosenMarkdownMarker() {
+        var text = "# Week\r\n\r\n  - [ ] Send\r\n  - [ ] Send\r\n"
+        MarkdownParser.toggleChecklist(at: 2, in: &text)
+        #expect(text == "# Week\r\n\r\n  - [ ] Send\r\n  - [x] Send\r\n")
+        MarkdownParser.toggleChecklist(at: 2, in: &text)
+        #expect(text == "# Week\r\n\r\n  - [ ] Send\r\n  - [ ] Send\r\n")
+    }
+
     @Test func parsesHeadingsBulletsAndParagraphs() {
         let blocks = MarkdownParser.parse(
             """

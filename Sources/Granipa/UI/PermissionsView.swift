@@ -58,30 +58,18 @@ struct PermissionsSettings: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    header
-                    PermissionHealthStrip(health: health) {
-                        guard let kind = health.firstActionable else { return }
-                        if reduceMotion {
-                            proxy.scrollTo(kind, anchor: .center)
-                        } else {
-                            withAnimation(.easeOut(duration: Theme.motionNormal)) {
-                                proxy.scrollTo(kind, anchor: .center)
-                            }
-                        }
-                    }
-                    requiredSection
-                    optionalSection
-                    bottomCards
-                    footer
-                }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 26)
-                .frame(maxWidth: 880, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                requiredSection
+                optionalSection
+                bottomCards
+                footer
             }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 26)
+            .frame(maxWidth: SettingsLayout.contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.canvasBg)
@@ -114,7 +102,7 @@ struct PermissionsSettings: View {
                     .font(Theme.pageTitleFont)
                     .tracking(-0.4)
                     .foregroundStyle(Theme.textPrimary)
-                Text("Grant macOS permissions needed to capture and transcribe meetings.")
+                Text(health.detail)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +140,6 @@ struct PermissionsSettings: View {
                 rows: health.rows.filter(\.kind.isRequired),
                 onAction: perform,
                 onOpenPane: openPermissionPane)
-            PermissionLegend()
         }
     }
 
@@ -273,117 +260,6 @@ struct PermissionsListView: View {
             ) { _ in
                 Task { await center.refresh() }
             }
-    }
-}
-
-private struct PermissionHealthStrip: View {
-    let health: PermissionHealth
-    let onFix: () -> Void
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
-                identity
-                stripDivider
-                dots
-                    .accessibilityHidden(true)
-                if health.showsFixRecommended {
-                    stripDivider
-                    fixButton
-                }
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 12) {
-                    identity
-                    Spacer(minLength: 0)
-                    if health.showsFixRecommended { fixButton }
-                }
-                dots
-                    .frame(maxWidth: .infinity)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusL)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Permission health, \(health.headline), \(health.detail)")
-    }
-
-    private var identity: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(shieldColor.opacity(0.16))
-                    .frame(width: 44, height: 44)
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(shieldColor)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Permission health")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.textTertiary)
-                HStack(spacing: 6) {
-                    Text(health.headline)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                    Circle()
-                        .fill(shieldColor)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
-                Text(health.detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textSecondary)
-                    .monospacedDigit()
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var dots: some View {
-        HStack(spacing: 12) {
-            ForEach(health.rows) { row in
-                VStack(spacing: 6) {
-                    Image(systemName: row.kind.systemImage)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(
-                            row.tone == .granted ? Theme.textSecondary : Theme.accent)
-                        .frame(width: 22, height: 18)
-                    Circle()
-                        .fill(toneColor(row.tone, state: row.state))
-                        .frame(width: 6, height: 6)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(row.kind.title), \(row.statusLabel)")
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var fixButton: some View {
-        Button(action: onFix) {
-            Text("Fix recommended")
-                .font(.system(size: 12, weight: .semibold))
-        }
-        .granipaPrimaryControl()
-        .controlSize(.small)
-        .accessibilityLabel("Fix recommended")
-        .help("Jump to the first permission that still needs attention.")
-    }
-
-    private var stripDivider: some View {
-        Rectangle()
-            .fill(Theme.border)
-            .frame(width: 1, height: 36)
-            .accessibilityHidden(true)
-    }
-
-    private var shieldColor: Color {
-        if health.snapshot.isRefreshing { return Theme.statusLoading }
-        if health.attentionCount == 0 { return Theme.statusDone }
-        return Theme.statusFailed
     }
 }
 
@@ -528,28 +404,6 @@ private struct PermissionStatusBadge: View {
     }
 }
 
-private struct PermissionLegend: View {
-    var body: some View {
-        HStack(spacing: 14) {
-            legendItem(Theme.statusDone, "Granted")
-            legendItem(Theme.statusListening, "Denied")
-            legendItem(Theme.statusFailed, "Unchecked")
-            legendItem(Theme.statusLoading, "Not granted")
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(Theme.textTertiary)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Legend: Granted, Denied, Unchecked, Not granted")
-    }
-
-    private func legendItem(_ color: Color, _ title: String) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(title)
-        }
-    }
-}
-
 @MainActor
 @Observable
 private final class PermissionLanguagesState {
@@ -608,7 +462,7 @@ private struct PermissionLanguagesCard: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
             Text(
-                "Automatic detection uses up to \(LanguageDetection.maxProbeLocales) locales. Change them in Settings → General."
+                "Change them in Settings → General."
             )
             .font(.system(size: 11))
             .foregroundStyle(Theme.textSecondary)

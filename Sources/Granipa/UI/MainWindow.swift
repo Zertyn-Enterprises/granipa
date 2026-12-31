@@ -3,7 +3,6 @@ import SwiftUI
 struct MainWindow: View {
     @Environment(AppState.self) private var app
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("onboardingCompleted") private var onboardingCompleted = false
     @State private var isWideWindow =
@@ -139,9 +138,7 @@ struct MainWindow: View {
                 let snap = AppNavigation.SettingsReturn.snapshot(
                     destination: old,
                     selectedMeetingID: app.selectedMeetingID,
-                    selectedFolderID: app.selectedFolderID,
-                    libraryFilter: AppNavigation.activeLibraryFilter(
-                        destination: old, stored: app.homeLibraryFilter))
+                    selectedFolderID: app.selectedFolderID)
             {
                 settingsReturn = snap
             }
@@ -156,21 +153,6 @@ struct MainWindow: View {
                 .disabled(!AppNavigation.inspectorToggleEnabled(kind: inspectorKind))
                 .help(inspectorToggleHelp)
                 .accessibilityLabel(inspectorToggleHelp)
-            }
-        }
-        .onChange(of: app.recorder.isRecording) {
-            if app.recorder.isRecording {
-                CaptionsOverlayController.shared.resetDismissed()
-                openWindow(id: "recording-hud")
-            } else {
-                // Never leave a floating system-wide overlay stuck on screen after recording ends;
-                // post-meeting progress lives inside the sidebar and meeting view.
-                dismissWindow(id: "recording-hud")
-            }
-        }
-        .onChange(of: app.processingMeetingID) {
-            if app.processingMeetingID == nil, !app.recorder.isRecording {
-                dismissWindow(id: "recording-hud")
             }
         }
         .alert(
@@ -225,15 +207,17 @@ struct MainWindow: View {
                 } else if let meeting = app.selectedMeeting {
                     MeetingDetailView(
                         meeting: meeting,
-                        preferNotes: AppNavigation.activeLibraryFilter(
-                            destination: app.sidebarDestination,
-                            stored: app.homeLibraryFilter) == .notes
+                        preferNotes: app.sidebarDestination == .tasks && !meeting.hasAudio
                     )
                     .id(meeting.id)
                 } else {
                     switch app.sidebarDestination {
-                    case .home, .meetings, .notes, .files:
+                    case .home:
                         HomeView()
+                    case .notes:
+                        NotesView()
+                    case .tasks:
+                        TasksView()
                     case .dictation:
                         DictationHistoryView()
                     case .settings:
@@ -289,7 +273,6 @@ struct MainWindow: View {
         app.sidebarDestination = restored.destination
         app.selectedMeetingID = restored.selectedMeetingID
         app.selectedFolderID = restored.selectedFolderID
-        app.homeLibraryFilter = restored.libraryFilter
     }
 }
 

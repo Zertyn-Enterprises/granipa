@@ -19,8 +19,8 @@ struct AISettings: View {
         let termCount = Glossary.parse(glossaryRaw).count
         SettingsScrollBody {
             SettingsGroup(
-                "Notes provider",
-                footer: "Runs your local CLI subscription directly — no API keys or extra billing. Grañipa never reads your credentials.",
+                "Who writes the notes",
+                footer: "Uses the subscription you already have. No API keys and nothing extra to pay.",
                 accessory: {
                     Button {
                         LLMProviders.invalidateExecutableCache()
@@ -55,12 +55,12 @@ struct AISettings: View {
             }
 
             SettingsGroup(
-                "Ask & AI Notes controls",
-                footer: "Applies to both Ask chats and AI Notes generation. Off keeps the simple Fast / Full toggle; Full sends the entire transcript (up to 400k chars, ~6.5h) with summary, AI notes, manual notes, and action items."
+                "Advanced",
+                footer: "For questions and for notes. When off, Grañipa picks for you."
             ) {
                 SettingsToggleRow(
-                    title: "Manual model, effort & speed",
-                    subtitle: "Choose model, reasoning effort, Codex Ultrafast tier, and Full or Part transcript.",
+                    title: "Choose model and speed",
+                    subtitle: "Model, reasoning effort, speed, and how much of the transcript to send.",
                     isOn: $askManualControls)
                 if askManualControls, let activeSpec = LLMProviders.spec(id: llmProvider) {
                     SettingsDivider()
@@ -186,7 +186,7 @@ struct AISettings: View {
             SettingsGroup("Speakers") {
                 SettingsToggleRow(
                     title: "Identify individual speakers",
-                    subtitle: "Separates remote participants into Speaker 1, 2, 3… offline after the meeting (~20 MB CoreML model).",
+                    subtitle: "Tells the other people apart after the meeting. Works on this Mac.",
                     isOn: $diarizationEnabled)
                 SettingsDivider()
                 SettingsToggleRow(
@@ -196,22 +196,20 @@ struct AISettings: View {
                     disabled: !diarizationEnabled)
                 if !voiceprints.isEmpty {
                     SettingsDivider()
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Remembered voices")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                            Spacer()
-                            Text("\(voiceprints.count)")
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        ForEach(voiceprints) { vp in
-                            VoiceprintRow(voiceprint: vp) {
-                                try? app.database?.deleteVoiceprint(id: vp.id)
-                                voiceprints.removeAll { $0.id == vp.id }
+                    DisclosureGroup {
+                        VStack(spacing: 8) {
+                            ForEach(voiceprints) { vp in
+                                VoiceprintRow(voiceprint: vp) {
+                                    try? app.database?.deleteVoiceprint(id: vp.id)
+                                    voiceprints.removeAll { $0.id == vp.id }
+                                }
                             }
                         }
+                        .padding(.top, 8)
+                    } label: {
+                        Text("Remembered voices (\(voiceprints.count))")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -379,17 +377,12 @@ private struct ProviderRow: View {
                             .fill(installed ? Theme.statusDone : Theme.textTertiary.opacity(0.5))
                             .frame(width: 5, height: 5)
                         Text(installed ? "Installed" : "Not found")
+                            .help(installedPath ?? "")
                             .font(.system(size: 11))
                             .foregroundStyle(installed ? Theme.textSecondary : Theme.textTertiary)
                     }
                 }
-                if let installedPath {
-                    Text(installedPath)
-                        .font(.system(size: 11).monospaced())
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                } else if let install = spec.installCommand {
+                if !installed, let install = spec.installCommand {
                     Text(install)
                         .font(.system(size: 11).monospaced())
                         .foregroundStyle(Theme.textTertiary)

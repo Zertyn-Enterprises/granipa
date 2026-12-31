@@ -15,7 +15,7 @@ final class RecordingEngine {
 
     private(set) var session: RecordingSession?
     @ObservationIgnored private let levelGate = LevelGate()
-    @ObservationIgnored private var isStopping = false
+    @ObservationIgnored private(set) var isStopping = false
     @ObservationIgnored private var startingSession: RecordingSession?
     @ObservationIgnored private var channelWatchTask: Task<Void, Never>?
 

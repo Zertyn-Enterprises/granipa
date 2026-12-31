@@ -4,6 +4,7 @@ import SwiftUI
 
 struct GeneralSettings: View {
     @Environment(AppState.self) private var app
+    @AppStorage("meetingOrganizer") private var organizer = OrganizerMode.automatic
     @AppStorage("defaultLocale") private var defaultLocale = "auto"
     @AppStorage("liveMeetingASR") private var liveMeetingASR = false
     @AppStorage("meetingCaptionsEnabled") private var meetingCaptions = true
@@ -26,12 +27,50 @@ struct GeneralSettings: View {
             .filter { !$0.isEmpty }
     }
 
+    private func languageChip(_ id: String) -> some View {
+        HStack(spacing: 5) {
+            Text(LanguageDetection.displayName(id))
+            if probeSelection.count > 1 {
+                Button { setLanguage(id, enabled: false) } label: {
+                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Stop detecting \(LanguageDetection.displayName(id))")
+                .accessibilityLabel("Remove \(LanguageDetection.displayName(id))")
+            }
+        }
+        .toolbarControl(active: true)
+    }
+
+    private var addLanguageMenu: some View {
+        Menu {
+            ForEach(supportedLocales, id: \.identifier) { locale in
+                let id = locale.identifier(.bcp47)
+                if !LanguageDetection.probeIncludesLanguage(probeSelection, of: id) {
+                    Button(LanguageDetection.displayName(id)) { setLanguage(id, enabled: true) }
+                }
+            }
+        } label: {
+            Label("Add", systemImage: "plus").toolbarControl()
+        }
+        .neutralBorderlessMenu()
+        .fixedSize()
+        .disabled(supportedLocales.isEmpty)
+        .accessibilityLabel("Add language")
+    }
+
+    private func setLanguage(_ id: String, enabled: Bool) {
+        let next = LanguageDetection.toggleProbeLanguage(probeSelection, localeID: id, enabled: enabled)
+        if !next.isEmpty { probeLocalesRaw = next.joined(separator: ",") }
+    }
+
     var body: some View {
         SettingsScrollBody {
             SettingsGroup(
                 "Language",
                 footer: defaultLocale == "auto"
-                    ? "Grañipa probes both microphone and computer audio to pick the right language. Each model downloads once on device."
+                    ? "Each language downloads once and stays on this Mac."
                     : nil
             ) {
                 SettingsRow(
@@ -58,83 +97,13 @@ struct GeneralSettings: View {
                 }
 
                 if defaultLocale == "auto" {
-                    let selectedProbes = probeSelection
-                    let atLimit = selectedProbes.count >= LanguageDetection.maxProbeLocales
                     SettingsDivider()
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Languages to detect")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                            Spacer()
-                            Text("\(selectedProbes.count) of \(LanguageDetection.maxProbeLocales)")
-                                .font(.system(size: 11.5).monospacedDigit())
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        if supportedLocales.isEmpty {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.mini)
-                                Text("Loading available languages…")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.textTertiary)
-                            }
-                            .padding(.vertical, 4)
-                        } else {
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 116), spacing: 6)],
-                                alignment: .leading,
-                                spacing: 6
-                            ) {
-                                ForEach(supportedLocales, id: \.identifier) { locale in
-                                    let id = locale.identifier(.bcp47)
-                                    let included = LanguageDetection.probeIncludesLanguage(
-                                        selectedProbes, of: id)
-                                    let canDisable = selectedProbes.count > 1
-                                    let disabled = (!included && atLimit) || (included && !canDisable)
-                                    Button {
-                                        let next = LanguageDetection.toggleProbeLanguage(
-                                            selectedProbes, localeID: id, enabled: !included)
-                                        if !next.isEmpty {
-                                            probeLocalesRaw = next.joined(separator: ",")
-                                        }
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            if included {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .bold))
-                                                    .foregroundStyle(Theme.accent)
-                                            }
-                                            Text(LanguageDetection.displayName(id))
-                                                .font(.system(size: 12, weight: included ? .medium : .regular))
-                                                .foregroundStyle(
-                                                    included ? Theme.textPrimary : Theme.textSecondary)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 0)
-                                        }
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 6)
-                                        .background(
-                                            included
-                                                ? Color.white.opacity(0.09)
-                                                : Theme.surfaceInput,
-                                            in: RoundedRectangle(
-                                                cornerRadius: 7, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .stroke(
-                                                    included ? Theme.borderHover : Theme.borderSubtle,
-                                                    lineWidth: 1))
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(disabled)
-                                    .opacity(!included && atLimit ? 0.38 : 1)
-                                }
-                            }
+                    SettingsRow(title: "Languages to detect", subtitle: "Up to \(LanguageDetection.maxProbeLocales). Fewer is more accurate.") {
+                        HStack(spacing: 6) {
+                            ForEach(probeSelection, id: \.self) { id in languageChip(id) }
+                            if probeSelection.count < LanguageDetection.maxProbeLocales { addLanguageMenu }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
                 }
             }
 
@@ -145,42 +114,54 @@ struct GeneralSettings: View {
                     isOn: $liveMeetingASR)
                 .onChange(of: liveMeetingASR) { syncLiveCaptionsOverlay() }
 
-                SettingsDivider()
+                if liveMeetingASR {
+                    SettingsDivider()
 
-                SettingsToggleRow(
-                    title: "Live captions overlay",
-                    subtitle: liveMeetingASR
-                        ? "Floating captions while recording. Stays on this Mac."
-                        : "Requires live transcription.",
-                    isOn: $meetingCaptions,
-                    disabled: !liveMeetingASR)
-                .onChange(of: meetingCaptions) { syncLiveCaptionsOverlay() }
+                    SettingsToggleRow(
+                        title: "Live captions overlay",
+                        subtitle: "Floating captions while recording. Stays on this Mac.",
+                        isOn: $meetingCaptions)
+                    .onChange(of: meetingCaptions) { syncLiveCaptionsOverlay() }
 
-                SettingsDivider()
+                    SettingsDivider()
 
-                SettingsRow(
-                    title: "Remote audio engine",
-                    subtitle: computerAudioHelp,
-                    disabled: !liveMeetingASR
-                ) {
+                    SettingsRow(
+                        title: "Remote audio engine",
+                        subtitle: computerAudioHelp
+                    ) {
+                        Menu {
+                            Button("On-device (Apple)") { meetingSystemEngine = "local" }
+                            Button("Muse (remote audio only)") { meetingSystemEngine = "muse" }
+                        } label: {
+                            SettingsMenuLabel(
+                                title: meetingSystemEngine == "muse"
+                                    ? "Muse (cloud)" : "On-device (Apple)")
+                        }
+                        .neutralBorderlessMenu()
+                    }
+
+                    if meetingSystemEngine == "muse", !KeychainStore.hasMuseKey() {
+                        SettingsNotice(
+                            text: "No Muse API key saved. Remote audio stays on this Mac until you add one in Settings → Dictation."
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+
+            SettingsGroup("Meeting organizer", footer: "Works on this Mac. A task is never marked done without asking you.") {
+                SettingsRow(title: "After recording", subtitle: "Files each meeting in its project and finds follow-ups.") {
                     Menu {
-                        Button("On-device (Apple)") { meetingSystemEngine = "local" }
-                        Button("Muse (remote audio only)") { meetingSystemEngine = "muse" }
+                        Picker("After recording", selection: $organizer) {
+                            ForEach(OrganizerMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
                     } label: {
-                        SettingsMenuLabel(
-                            title: meetingSystemEngine == "muse"
-                                ? "Muse (cloud)" : "On-device (Apple)")
+                        SettingsMenuLabel(title: organizer.rawValue)
                     }
                     .neutralBorderlessMenu()
-                    .disabled(!liveMeetingASR)
-                }
-
-                if meetingSystemEngine == "muse", !KeychainStore.hasMuseKey() {
-                    SettingsNotice(
-                        text: "No Muse API key saved. Remote audio stays on this Mac until you add one in Settings → Dictation."
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
                 }
             }
 
