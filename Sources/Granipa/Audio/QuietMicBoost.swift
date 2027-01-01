@@ -29,9 +29,9 @@ enum QuietMicBoost {
     /// Without anyone else to compare with, a normal speaking level.
     private static let usualLevel: Float = -20
     /// Below this the mic has nothing but its own noise.
-    private static let silence: Float = -72
+    static let silence: Float = -72
     /// The system track is digital: nobody talks under this.
-    private static let systemQuiet: Float = -50
+    static let systemQuiet: Float = -50
 
     // MARK: - Opening the recordings
 
@@ -45,7 +45,7 @@ enum QuietMicBoost {
         return try? AVAudioFile(forReading: url)
     }
 
-    private static func duration(_ url: URL) -> TimeInterval? {
+    static func duration(_ url: URL) -> TimeInterval? {
         guard let file = open(url), file.fileFormat.sampleRate > 0 else { return nil }
         return Double(file.length) / file.fileFormat.sampleRate
     }
@@ -245,11 +245,11 @@ enum QuietMicBoost {
     // MARK: - Arithmetic
 
     private static func linear(_ decibels: Float) -> Float { pow(10, decibels / 20) }
-    private static func power(_ decibels: Float) -> Float { pow(10, decibels / 10) }
+    static func power(_ decibels: Float) -> Float { pow(10, decibels / 10) }
 
     /// Running totals on purpose: a sliding sum was miscompiled by Swift 6.3.2
     /// in release builds, where no test runs, and saturated everything.
-    private static func movingAverage(_ values: [Float], radius: Int) -> [Float] {
+    static func movingAverage(_ values: [Float], radius: Int) -> [Float] {
         var sums: [Double] = [0]
         sums.reserveCapacity(values.count + 1)
         for value in values { sums.append(sums[sums.count - 1] + Double(value)) }
