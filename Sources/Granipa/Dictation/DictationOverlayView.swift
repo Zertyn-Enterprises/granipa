@@ -13,12 +13,7 @@ struct DictationOverlayView: View {
         VStack(alignment: .leading, spacing: 6) {
             header.frame(height: 22)
 
-            Text(bodyText)
-                .font(.system(size: 15.5, weight: .medium))
-                .foregroundStyle(textColor)
-                .lineSpacing(2)
-                .lineLimit(2)
-                .truncationMode(.head)
+            words
                 .frame(maxWidth: .infinity, minHeight: 42, maxHeight: 42, alignment: .topLeading)
 
             DictationOverlayWaveform(
@@ -35,21 +30,42 @@ struct DictationOverlayView: View {
             value: dictation.phase)
     }
 
+    @ViewBuilder
+    private var words: some View {
+        let text = Text(dictation.bodyText)
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(textColor)
+        if case .failed = dictation.phase {
+            text.lineLimit(2).minimumScaleFactor(0.8)
+        } else {
+            LastLines(text: text, lines: 2)
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 7) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 7, height: 7)
 
-            Text(statusTitle)
+            // Nothing while it fades out.
+            Text(dictation.phase == .idle ? "" : dictation.statusTitle)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
 
-            Text("· \(engineLabel)")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textTertiary)
+            if let hint = dictation.finishHint {
+                Text(hint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
 
             Spacer(minLength: 8)
+            // The only one that sends the voice out of this Mac.
+            if dictation.engineID == .muse {
+                Text("Muse")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
+            }
             trailingAction
         }
     }
@@ -63,10 +79,8 @@ struct DictationOverlayView: View {
                 Button("Retry") {
                     dictation.retry()
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
-                .controlSize(.regular)
+                .font(.system(size: 12, weight: .semibold))
+                .granipaPrimaryControl()
             }
             if actions.contains(.cancel) || actions.contains(.dismiss) {
                 Button {
@@ -85,33 +99,6 @@ struct DictationOverlayView: View {
         }
     }
 
-    private var statusTitle: String {
-        switch dictation.phase {
-        case .preparing: "Preparing"
-        case .listening: "Listening"
-        case .processing: dictation.isRewriting ? "Rewriting" : "Processing"
-        case .done: dictation.lastCommitWasPasted ? "Pasted" : "Copied"
-        case .failed: "Needs attention"
-        case .idle: ""
-        }
-    }
-
-    private var engineLabel: String {
-        dictation.engineID == .muse ? "Muse" : "On device"
-    }
-
-    private var bodyText: String {
-        if case .failed(let message) = dictation.phase { return message }
-        if !dictation.preview.isEmpty { return dictation.preview }
-        switch dictation.phase {
-        case .preparing: return "Getting the microphone ready…"
-        case .listening: return dictation.isToggle ? "Speak — press again to finish" : "Speak now…"
-        case .processing: return "Finishing your dictation…"
-        case .done: return dictation.preview
-        default: return ""
-        }
-    }
-
     private var textColor: Color {
         dictation.preview.isEmpty ? Theme.textSecondary : Theme.textPrimary
     }
@@ -125,6 +112,43 @@ struct DictationOverlayView: View {
         case .failed: Theme.statusFailed
         case .idle: Theme.textTertiary
         }
+    }
+}
+
+/// What a dictation says of itself, the same in the floating panel and beside
+/// the Dictation page.
+extension DictationController {
+    var statusTitle: String {
+        switch phase {
+        case .preparing: "Preparing"
+        case .listening: "Listening"
+        case .processing: isRewriting ? "Rewriting" : "Finishing"
+        case .done: lastCommitWasPasted ? "Pasted" : "Copied"
+        case .failed: "Needs attention"
+        case .idle: "Dictation off"
+        }
+    }
+
+    /// The words heard so far or, until there are any, what it is doing.
+    var bodyText: String {
+        if case .failed(let message) = phase { return message }
+        if !preview.isEmpty { return preview }
+        switch phase {
+        case .preparing: return "Getting the microphone ready…"
+        case .listening: return "Speak now"
+        case .processing: return "Writing down what you said…"
+        case .done, .failed, .idle: return ""
+        }
+    }
+
+    /// How to finish, in sight for as long as it listens.
+    var finishHint: String? {
+        Self.finishHint(phase: phase, isToggle: isToggle, shortcut: Self.shortcutLabel)
+    }
+
+    static func finishHint(phase: DictationPhase, isToggle: Bool, shortcut: String) -> String? {
+        guard phase == .listening else { return nil }
+        return isToggle ? "Press \(shortcut) to finish" : "Let go of \(shortcut) to finish"
     }
 }
 

@@ -22,3 +22,16 @@ import Testing
         #expect(DictationOverlayAction.available(for: .idle, retryable: false).isEmpty)
     }
 }
+
+@Suite @MainActor struct DictationFinishHintTests {
+    @Test func saysHowToFinishOnlyWhileItListens() {
+        func hint(_ phase: DictationPhase, toggle: Bool) -> String? {
+            DictationController.finishHint(phase: phase, isToggle: toggle, shortcut: "Right ⌥")
+        }
+        #expect(hint(.listening, toggle: true) == "Press Right ⌥ to finish")
+        #expect(hint(.listening, toggle: false) == "Let go of Right ⌥ to finish")
+        for phase in [DictationPhase.idle, .preparing, .processing, .done, .failed("No")] {
+            #expect(hint(phase, toggle: true) == nil)
+        }
+    }
+}

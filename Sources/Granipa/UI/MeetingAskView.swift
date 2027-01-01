@@ -327,13 +327,9 @@ struct MeetingAskView: View {
                     .padding(.vertical, 22)
                     .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
+                    .id(AskScroll.end)
                 }
-                .onChange(of: exchanges.last?.answer.count) {
-                    if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-                .onChange(of: exchanges.count) {
-                    if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
+                .followsLastAnswer(exchanges, proxy)
             }
         }
     }
@@ -347,7 +343,7 @@ struct MeetingAskView: View {
 
     private func loadThreads(selectLatest: Bool) {
         guard let db = app.database else { return }
-        threads = (try? db.fetchAskThreads(scopeKey: scopeKey)) ?? []
+        threads = (try? db.fetchAskThreads(scopeKey: scopeKey, limit: AskHistory.limit)) ?? []
         if selectLatest, let first = threads.first, exchanges.isEmpty {
             activeThreadID = first.id
             exchanges = ((try? db.fetchAskMessages(threadID: first.id)) ?? []).map { $0.toExchange() }
@@ -487,7 +483,7 @@ struct MeetingAskView: View {
                             scopeTitle: meeting.title,
                             exchange: completed,
                             providerID: selectedProvider)
-                        threads = (try? db.fetchAskThreads(scopeKey: key)) ?? threads
+                        threads = (try? db.fetchAskThreads(scopeKey: key, limit: AskHistory.limit)) ?? threads
                         app.noteAskHistoryChanged()
                     }
                 }
@@ -575,11 +571,11 @@ struct LibraryAskSheet: View {
     }
 
     private var activeLibraryLoadingLabel: String {
-        let count = pinnedMeetings.count
-        if count > 0 {
-            return "Reading \(count) chosen \(count == 1 ? "meeting" : "meetings")…"
+        // Looking through the library takes a moment; the AI, all the rest.
+        guard let chosen = exchanges.last.flatMap({ rankedMeetingsByExchange[$0.id] }) else {
+            return "Finding the meetings to read…"
         }
-        return "Searching \(min(meetings.count, maxMeetings)) meetings…"
+        return "\(askProviderLabel(providerID)) is reading \(chosen.count == 1 ? "1 meeting" : "\(chosen.count) meetings")…"
     }
 
     private var libraryScopeHelp: String {
@@ -685,13 +681,9 @@ struct LibraryAskSheet: View {
                             .padding(.horizontal, 24)
                             .padding(.vertical, 20)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(AskScroll.end)
                         }
-                        .onChange(of: exchanges.last?.answer.count) {
-                            if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                        }
-                        .onChange(of: exchanges.count) {
-                            if let last = exchanges.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                        }
+                        .followsLastAnswer(exchanges, proxy)
                     }
                 }
 
@@ -980,7 +972,7 @@ struct LibraryAskSheet: View {
     }
 
     private func loadHistory() {
-        threads = (try? app.database?.fetchLibraryAskThreads()) ?? []
+        threads = (try? app.database?.fetchLibraryAskThreads(limit: AskHistory.limit)) ?? []
         showHistory = !threads.isEmpty
     }
 
@@ -1141,7 +1133,7 @@ struct LibraryAskSheet: View {
                             scopeTitle: scope,
                             exchange: completed,
                             providerID: selectedProvider)
-                        threads = (try? db.fetchLibraryAskThreads()) ?? threads
+                        threads = (try? db.fetchLibraryAskThreads(limit: AskHistory.limit)) ?? threads
                         app.noteAskHistoryChanged()
                     }
                 }
@@ -1222,10 +1214,30 @@ private func askThinkingLabel(
     {
         parts.append(speedTier.shortTitle)
     }
-    return "Thinking with \(parts.joined(separator: " · "))…"
+    return "\(parts.joined(separator: " · ")) is reading the meeting…"
+}
+
+/// The saved conversations, and how their filter finds one.
+enum AskHistory {
+    /// Old conversations stay reachable: this only bounds what is read.
+    static let limit = 2_000
+
+    /// Looks in everything that was asked, not in the shortened title. Until
+    /// the questions are read, the title stands in.
+    static func matching(
+        _ filter: String, in threads: [AskThread], questions: [String: [String]]
+    ) -> [AskThread] {
+        let text = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return threads }
+        return threads.filter { thread in
+            thread.scopeTitle.localizedStandardContains(text)
+                || (questions[thread.id] ?? [thread.title]).contains { $0.localizedStandardContains(text) }
+        }
+    }
 }
 
 private struct AskHistoryRail: View {
+    @Environment(AppState.self) private var app
     let threads: [AskThread]
     let activeThreadID: String
     let showScope: Bool
@@ -1233,11 +1245,10 @@ private struct AskHistoryRail: View {
     let onSelect: (AskThread) -> Void
     let onDelete: (AskThread) -> Void
     @State private var filter = ""
+    @State private var questions: [String: [String]] = [:]
 
     private var visibleThreads: [AskThread] {
-        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return threads }
-        return threads.filter { $0.title.lowercased().contains(q) || $0.scopeTitle.lowercased().contains(q) }
+        AskHistory.matching(filter, in: threads, questions: questions)
     }
 
     var body: some View {
@@ -1280,6 +1291,7 @@ private struct AskHistoryRail: View {
                         ForEach(visibleThreads) { thread in
                             AskHistoryRow(
                                 thread: thread,
+                                question: questions[thread.id]?.first ?? thread.title,
                                 isActive: thread.id == activeThreadID,
                                 showScope: showScope,
                                 onSelect: { onSelect(thread) },
@@ -1291,24 +1303,29 @@ private struct AskHistoryRail: View {
             }
         }
         .background(Theme.sidebarBg)
+        .task(id: threads) {
+            guard let db = app.database else { return }
+            let ids = threads.map(\.id)
+            let read = await TaskSupport.runDetached { try? db.fetchAskQuestions(threadIDs: ids) }
+            if let read, !Task.isCancelled { questions = read }
+        }
     }
 }
 
 private struct AskHistoryRow: View {
-    @Environment(AppState.self) private var app
     let thread: AskThread
+    let question: String
     let isActive: Bool
     let showScope: Bool
     let onSelect: () -> Void
     let onDelete: () -> Void
-    @State private var question: String?
     @State private var hovering = false
 
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .center, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(question ?? thread.title)
+                    Text(question)
                         .font(.system(size: 12, weight: isActive ? .medium : .regular))
                         .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
                         .multilineTextAlignment(.leading)
@@ -1348,12 +1365,6 @@ private struct AskHistoryRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .task(id: thread.id) {
-            // Saved titles stop at 80 characters; the question itself does not.
-            guard thread.title.hasSuffix("…"), let db = app.database else { return }
-            let id = thread.id
-            question = await TaskSupport.runDetached { try? db.fetchAskMessages(threadID: id).first?.question }
-        }
     }
 }
 
@@ -2027,5 +2038,17 @@ private struct AskPromptComposer: View {
             in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize(horizontal: true, vertical: true)
+    }
+}
+
+private enum AskScroll { case end }
+
+extension View {
+    /// Keeps the end of the conversation in sight as it grows, also when an
+    /// answer finishes and its row of actions appears under it.
+    fileprivate func followsLastAnswer(_ exchanges: [AskExchange], _ proxy: ScrollViewProxy) -> some View {
+        onChange(of: [exchanges.count, exchanges.last?.answer.count ?? 0, exchanges.last?.isStreaming == true ? 1 : 0]) {
+            proxy.scrollTo(AskScroll.end, anchor: .bottom)
+        }
     }
 }

@@ -203,6 +203,17 @@ final class MeetingProcessor {
         }
     }
 
+    #if DEBUG
+    /// An invented recording has nothing to transcribe: the step is set by hand.
+    /// Nil ends it.
+    func rehearse(_ stage: Stage?, progress: Double? = nil, meetingID id: String?) {
+        if processingMeetingID != id { workStartedAt = id.map { [$0: .now] } ?? [:] }
+        processingMeetingID = id
+        self.stage = stage
+        stageProgress = progress
+    }
+    #endif
+
     private enum TranscriptionStatus {
         case succeeded
         case partialFailure

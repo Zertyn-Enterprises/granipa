@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import GRDB
 import Testing
 
@@ -196,5 +197,96 @@ import Testing
         #expect(templates.count == MeetingTemplate.builtins.count)
         #expect(templates.allSatisfy { $0.isBuiltin })
         #expect(templates.contains { $0.name == "Interview" })
+    }
+}
+
+/// An answer shows as it is written, and ends up letter for letter the same.
+@Suite struct LLMOutputTests {
+    private final class Pieces: Sendable {
+        private let all = Mutex<[String]>([])
+        func add(_ piece: String) { all.withLock { $0.append(piece) } }
+        var value: [String] { all.withLock { $0 } }
+    }
+
+    private func run(_ script: String, _ pieces: Pieces? = nil, timeout: TimeInterval = 20) async throws -> String {
+        var onPiece: (@Sendable (String) -> Void)?
+        if let pieces { onPiece = { pieces.add($0) } }
+        return try await LLMRunner.run(
+            executable: URL(fileURLWithPath: "/bin/bash"), arguments: ["-c", script], stdin: nil,
+            timeout: timeout, onStdoutChunk: onPiece
+        ).stdout
+    }
+
+    /// The program only goes on once the app has shown the previous piece, so
+    /// this cannot pass by being fast.
+    @Test func eachPieceArrivesBeforeTheNextIsWritten() async throws {
+        let seen = FileManager.default.temporaryDirectory.appendingPathComponent("granipa-seen-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: seen) }
+        let pieces = Pieces()
+        let output = try await LLMRunner.run(
+            executable: URL(fileURLWithPath: "/bin/bash"),
+            arguments: ["-c", "printf first; until [ -e '\(seen.path)' ]; do sleep 0.02; done; printf second"],
+            stdin: nil, timeout: 20,
+            onStdoutChunk: { piece in
+                pieces.add(piece)
+                FileManager.default.createFile(atPath: seen.path, contents: nil)
+            })
+        #expect(output.stdout == "firstsecond")
+        #expect(pieces.value.joined() == "firstsecond")
+        #expect(pieces.value.count > 1)
+    }
+
+    @Test func aLongOutputIsTheSameWithAndWithoutPieces() async throws {
+        let script = "for i in $(seq 1 30000); do echo \"línea $i 🙂 ñandú\"; done"
+        let pieces = Pieces()
+        let whole = try await run(script)
+        #expect(whole.utf8.count > 700_000)
+        let streamed = try await run(script, pieces)
+        #expect(streamed == whole)
+        #expect(pieces.value.joined() == whole)
+    }
+
+    @Test func lettersSplitBetweenReadsArriveWhole() async throws {
+        // é is C3 A9 and 🙂 is F0 9F 99 82, each cut by a pause.
+        let script = #"printf 'caf\303'; sleep 0.15; printf '\251 \360\237'; sleep 0.15; printf '\231\202!'"#
+        let pieces = Pieces()
+        let streamed = try await run(script, pieces)
+        #expect(streamed == "café 🙂!")
+        #expect(pieces.value.joined() == "café 🙂!")
+        #expect(pieces.value.allSatisfy { !$0.contains("\u{FFFD}") })
+    }
+
+    @Test func theSizeLimitCutsAtTheSamePlace() async throws {
+        let script = "head -c 9000000 /dev/zero | tr '\\0' a"
+        let pieces = Pieces()
+        let whole = try await run(script)
+        #expect(whole.utf8.count == 8 * 1024 * 1024)
+        let streamed = try await run(script, pieces)
+        #expect(streamed == whole)
+        #expect(pieces.value.joined() == whole)
+    }
+
+    private func failure(of script: String, _ pieces: Pieces, timeout: TimeInterval = 20) async -> String {
+        do {
+            return "no failure: " + (try await run(script, pieces, timeout: timeout))
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    @Test func aProgramThatBreaksHalfwayFailsAndWhatItWroteWasSeen() async {
+        for (script, expected) in [("printf half; exit 3", "code 3"), ("printf half; kill -9 $$", "signal 9")] {
+            let pieces = Pieces()
+            let message = await failure(of: script, pieces)
+            #expect(message.contains(expected))
+            #expect(pieces.value.joined() == "half")
+        }
+    }
+
+    @Test func aProgramThatNeverEndsStillTimesOut() async {
+        let pieces = Pieces()
+        let message = await failure(of: "printf half; sleep 30", pieces, timeout: 0.6)
+        #expect(message.contains("timed out"))
+        #expect(pieces.value.joined() == "half")
     }
 }

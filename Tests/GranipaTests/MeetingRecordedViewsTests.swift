@@ -208,7 +208,7 @@ import Testing
         }
         #expect(message(true, false, true).contains("from the transcript"))
         #expect(message(false, true, false).contains("what you wrote"))
-        #expect(message(false, false, true).contains("Transcribe it"))
+        #expect(message(false, false, true).contains("transcribe it again"))
         #expect(message(false, false, false).hasPrefix("Record the meeting"))
     }
 

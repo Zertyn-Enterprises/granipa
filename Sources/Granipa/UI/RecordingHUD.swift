@@ -77,7 +77,7 @@ private struct RecordingHUD: View {
 
     private var warning: String? {
         if let message = app.recorder.captureWarningText ?? live?.systemWarning { return message }
-        if case .failed(let message) = live?.phase { return message }
+        if case .failed(let message) = live?.phase { return RecordingProblems.noLiveText(message) }
         return nil
     }
 
@@ -138,24 +138,8 @@ private struct RecordingHUD: View {
     }
 
     private var stopButton: some View {
-        Button {
-            Task { await app.stopRecording() }
-        } label: {
-            HStack(spacing: 7) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .frame(width: 10, height: 10)
-                if !compact {
-                    Text("Stop").font(.system(size: 13, weight: .semibold))
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(width: compact ? 32 : 82, height: 32)
-            .background(Color(hex: 0xD73D3A), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressFadeButtonStyle())
-        .help("Stop recording and process the meeting")
-        .accessibilityLabel("Stop recording")
+        StopRecordingButton(compact: compact)
+            .help("Stop recording and process the meeting")
     }
 
     private var expandedCard: some View {
@@ -184,23 +168,15 @@ private struct RecordingHUD: View {
                 Spacer(minLength: 4)
                 stopButton
             }
-            if let warning = app.recorder.micWarning {
-                AudioWarningLabel(text: warning, icon: "mic.slash")
-            }
-            if let warning = app.recorder.systemAudioWarning {
-                AudioWarningLabel(text: warning)
-            }
-            if let warning = live?.systemWarning {
-                AudioWarningLabel(text: warning)
-            }
+            RecordingProblems(recorder: app.recorder, live: live)
             if let live {
                 switch live.phase {
                 case .preparing:
-                    Label("Preparing live transcription…", systemImage: "arrow.down.circle")
+                    Label("Getting the live text ready…", systemImage: "captions.bubble")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.textSecondary)
-                case .failed(let message):
-                    TranscriptionFailedLabel(message: message) { live.retryIfFailed() }
+                case .failed:
+                    EmptyView()
                 default:
                     HUDLiveSnippet(live: live)
                 }
@@ -224,6 +200,6 @@ private struct HUDLiveSnippet: View {
             volatileSystem: live.volatileSystem,
             volatileMic: live.volatileMic,
             style: .hud)
-            .frame(height: 38, alignment: .leading)
+            .frame(height: 36, alignment: .topLeading)
     }
 }

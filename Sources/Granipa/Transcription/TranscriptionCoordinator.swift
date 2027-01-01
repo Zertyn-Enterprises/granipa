@@ -55,7 +55,27 @@ final class TranscriptionCoordinator {
         self.systemChunks = session.systemChunks
     }
 
+    #if DEBUG
+    @ObservationIgnored private var isRehearsed = false
+
+    /// An invented recording has no model hearing it: what it shows is set by hand.
+    func rehearse(
+        _ phase: Phase, segments: [TranscriptSegment] = [], mic: String = "", system: String = "",
+        warning: String? = nil
+    ) {
+        isRehearsed = true
+        self.phase = phase
+        liveSegments = segments
+        volatileMic = mic
+        volatileSystem = system
+        systemWarning = warning
+    }
+    #endif
+
     func start(adoptedLocale: String? = nil) {
+        #if DEBUG
+        if isRehearsed { return rehearse(.live) }
+        #endif
         let locales: [String]
         if let adoptedLocale {
             locales = [adoptedLocale]

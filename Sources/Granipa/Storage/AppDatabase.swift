@@ -1184,6 +1184,20 @@ extension AppDatabase {
         }
     }
 
+    /// What was asked in each conversation, in order and in full: a thread's
+    /// title only keeps the first 80 characters of its first question.
+    func fetchAskQuestions(threadIDs: [String]) throws -> [String: [String]] {
+        try writer.read { db in
+            let rows = try AskMessageRecord
+                .filter(threadIDs.contains(Column("threadID")))
+                .order(Column("createdAt"))
+                .select(Column("threadID"), Column("question"), as: Row.self)
+                .fetchAll(db)
+            return Dictionary(grouping: rows) { $0["threadID"] as String }
+                .mapValues { $0.map { $0["question"] as String } }
+        }
+    }
+
     func askMessageCount(forMeetingID meetingID: String) throws -> Int {
         try writer.read { db in
             try Int.fetchOne(
