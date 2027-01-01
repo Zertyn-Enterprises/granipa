@@ -51,6 +51,7 @@ struct SegmentRow: View {
                     .opacity(showPlay ? 1 : 0)
                     .allowsHitTesting(showPlay)
                     .accessibilityLabel("Play from \(timestamp)")
+                    .help("Play from \(timestamp)")
                 }
                 Text(timestamp)
                     .font(.system(size: 11.5).monospacedDigit())

@@ -7,7 +7,8 @@ struct AISettings: View {
     @AppStorage("diarizationEnabled") private var diarizationEnabled = true
     @AppStorage("inferSpeakerNames") private var inferSpeakerNames = true
     @AppStorage(Glossary.defaultsKey) private var glossaryRaw = ""
-    @State private var resolvedPaths: [String: String] = [:]
+    /// Nil while looking for the installed programs.
+    @State private var resolvedPaths: [String: String]?
     @State private var discoveredModels: [String] = []
     @State private var defaultModelDraft = ""
     @State private var defaultEffort: LLMReasoningEffort = .auto
@@ -20,25 +21,29 @@ struct AISettings: View {
         SettingsScrollBody {
             SettingsGroup(
                 "Who writes the notes",
-                footer: "Uses the subscription you already have. No API keys and nothing extra to pay.",
+                footer: "After each meeting it gets the transcript and your notes, never the audio. Uses the subscription you already have: no API keys and nothing extra to pay.",
                 accessory: {
                     Button {
                         LLMProviders.invalidateExecutableCache()
+                        resolvedPaths = nil
                         refreshTick += 1
                     } label: {
-                        Label("Rescan", systemImage: "arrow.clockwise")
+                        Label(resolvedPaths == nil ? "Checking…" : "Rescan", systemImage: "arrow.clockwise")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .buttonStyle(.plain)
                     .hoverHighlight(cornerRadius: 5)
+                    .disabled(resolvedPaths == nil)
+                    .help("Look again for the installed programs")
                 }
             ) {
                 ForEach(Array(LLMProviders.all.enumerated()), id: \.element.id) { index, spec in
                     ProviderRow(
                         spec: spec,
                         isSelected: llmProvider == spec.id,
-                        installedPath: resolvedPaths[spec.id],
+                        checking: resolvedPaths == nil,
+                        installedPath: resolvedPaths?[spec.id],
                         onSelect: {
                             llmProvider = spec.id
                             app.refreshAIProviderHealth(force: true)
@@ -60,13 +65,13 @@ struct AISettings: View {
             ) {
                 SettingsToggleRow(
                     title: "Choose model and speed",
-                    subtitle: "Model, reasoning effort, speed, and how much of the transcript to send.",
+                    subtitle: "Adds the model, effort, speed and how much of the transcript to read.",
                     isOn: $askManualControls)
                 if askManualControls, let activeSpec = LLMProviders.spec(id: llmProvider) {
                     SettingsDivider()
                     SettingsRow(
                         title: "Default model (\(activeSpec.id.capitalized))",
-                        subtitle: "Leave on Default to use your CLI's configured model, or type a custom ID below."
+                        subtitle: "Default uses the model set in the program itself. You can also type another one below."
                     ) {
                         Menu {
                             Button {
@@ -75,9 +80,9 @@ struct AISettings: View {
                                 clampSpeedTier(for: activeSpec, model: "")
                             } label: {
                                 if AskPreferences.normalizedModel(defaultModelDraft) == nil {
-                                    Label("Default (CLI)", systemImage: "checkmark")
+                                    Label("Default", systemImage: "checkmark")
                                 } else {
-                                    Text("Default (CLI)")
+                                    Text("Default")
                                 }
                             }
                             if !modelMenuItems(for: activeSpec).isEmpty {
@@ -98,7 +103,7 @@ struct AISettings: View {
                             }
                         } label: {
                             SettingsMenuLabel(
-                                title: AskPreferences.normalizedModel(defaultModelDraft) ?? "Default (CLI)")
+                                title: AskPreferences.normalizedModel(defaultModelDraft) ?? "Default")
                         }
                         .neutralBorderlessMenu()
                     }
@@ -132,7 +137,7 @@ struct AISettings: View {
                         SettingsDivider()
                         SettingsRow(
                             title: "Default reasoning effort",
-                            subtitle: "Overridable directly in each chat composer."
+                            subtitle: "You can change it in each conversation."
                         ) {
                             Menu {
                                 ForEach(activeSpec.supportedEfforts) { level in
@@ -159,7 +164,7 @@ struct AISettings: View {
                         SettingsDivider()
                         SettingsRow(
                             title: "Default speed tier",
-                            subtitle: "Ultrafast delivers the lowest latency on gpt-6.2-sol and supported GPT-6 models."
+                            subtitle: "Ultrafast answers sooner, with the models that support it."
                         ) {
                             Menu {
                                 ForEach(speedTiers) { tier in
@@ -218,7 +223,7 @@ struct AISettings: View {
 
             SettingsGroup(
                 "Vocabulary",
-                footer: "Team names, clients, and product terms (comma or newline separated, up to \(Glossary.maxTerms)). Guides on-device transcription and AI notes.",
+                footer: "Names and words that are often misheard, separated by commas or lines. Up to \(Glossary.maxTerms). They help the transcript and the notes.",
                 accessory: {
                     if termCount > 0 {
                         Text(termCount == 1 ? "1 term" : "\(termCount) terms")
@@ -232,7 +237,7 @@ struct AISettings: View {
                     .recessedEditor(minHeight: 76, maxHeight: 130)
                     .overlay(alignment: .topLeading) {
                         if glossaryRaw.isEmpty {
-                            Text("e.g. Zertyn, Grañipa, Paveto, Brian")
+                            Text("e.g. Northwind, Priya Raman, quarterly review")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(Theme.textTertiary)
                                 .padding(.horizontal, 15)
@@ -294,6 +299,7 @@ struct AISettings: View {
 private struct ProviderRow: View {
     let spec: LLMProviderSpec
     let isSelected: Bool
+    let checking: Bool
     let installedPath: String?
     let onSelect: () -> Void
     var onTestSucceeded: () -> Void = {}
@@ -376,13 +382,13 @@ private struct ProviderRow: View {
                         Circle()
                             .fill(installed ? Theme.statusDone : Theme.textTertiary.opacity(0.5))
                             .frame(width: 5, height: 5)
-                        Text(installed ? "Installed" : "Not found")
+                        Text(checking ? "Checking…" : installed ? "Installed" : "Not installed")
                             .help(installedPath ?? "")
                             .font(.system(size: 11))
                             .foregroundStyle(installed ? Theme.textSecondary : Theme.textTertiary)
                     }
                 }
-                if !installed, let install = spec.installCommand {
+                if !installed, !checking, let install = spec.installCommand {
                     Text(install)
                         .font(.system(size: 11).monospaced())
                         .foregroundStyle(Theme.textTertiary)
@@ -400,6 +406,7 @@ private struct ProviderRow: View {
             switch testState {
             case .idle:
                 Button("Test") { runTest() }
+                    .help("Ask \(spec.displayName) for a short answer to check it works")
                     .font(.system(size: 12, weight: .medium))
                     .granipaSecondaryControl()
             case .running:
@@ -422,10 +429,11 @@ private struct ProviderRow: View {
                     .font(.system(size: 12, weight: .medium))
                     .granipaSecondaryControl()
             }
-        } else if let install = spec.installCommand {
-            Button("Copy install") {
+        } else if !checking, let install = spec.installCommand {
+            Button("Copy install command") {
                 MeetingExporter.copyToPasteboard(install, toast: "Install command copied")
             }
+            .help("Paste it in Terminal to install \(spec.displayName)")
             .font(.system(size: 11.5, weight: .medium))
             .granipaSecondaryControl()
         }
@@ -519,8 +527,10 @@ struct TemplateSettings: View {
             }
 
             if let template = selectedTemplate {
-                SettingsGroup("Prompt") {
-                    TemplateEditor(template: draftBinding(template)) { updated in
+                SettingsGroup("Instructions") {
+                    TemplateEditor(
+                        template: draftBinding(template), changed: drafts[template] != template
+                    ) { updated in
                         app.saveTemplate(updated)
                         drafts.remove(id: updated.id)
                         editingID = updated.id
@@ -545,6 +555,7 @@ struct TemplateSettings: View {
 
 private struct TemplateEditor: View {
     @Binding var template: MeetingTemplate
+    let changed: Bool
     let onSave: (MeetingTemplate) -> Void
     let onDelete: () -> Void
 
@@ -577,6 +588,8 @@ private struct TemplateEditor: View {
             Button("Save") { onSave(template) }
                 .font(.system(size: 12, weight: .semibold))
                 .granipaPrimaryControl()
+                .disabled(!changed)
+                .help(changed ? "Save this template" : "Nothing to save yet")
             if !template.isBuiltin {
                 Button("Delete", role: .destructive, action: onDelete)
                     .font(.system(size: 12, weight: .medium))

@@ -58,21 +58,25 @@ struct ReviewDetail: View {
         case .delivery:
             Button("Mark done") { app.editTask(entry) { $0.toggle() } }
             Button("Still open") { app.editTask(entry) { $0.recordReview(on: today) } }
+                .help("Keep the task open and stop asking")
         case .dateHint:
             if let hint = item.hint {
-                Button("Due " + hint.day.shortLabel) { app.editTask(entry) { $0.due = hint.day } }
+                Button("Set due date: " + hint.day.shortLabel) { app.editTask(entry) { $0.due = hint.day } }
                     .help("Mentioned as “\(hint.phrase)”")
-                Button("No date") { app.editTask(entry) { $0.recordReview(on: today) } }
+                Button("Leave without date") { app.editTask(entry) { $0.recordReview(on: today) } }
+                    .help("Keep the task as it is and stop suggesting a date")
             }
         case .duplicate:
             if let id = item.duplicate, let original = app.taskCatalog[id] {
                 Button("Compare") { comparing = true }
+                    .help("See it next to the task it looks like")
                     .popover(isPresented: $comparing) { compare(with: original) }
             }
         default: EmptyView()
         }
         if entry.owner == .unassigned {
             Button("It’s mine") { app.editTask(entry) { $0.owner = "You" } }
+                .help("Assign it to you. Open the task to assign it to someone else.")
         }
     }
 

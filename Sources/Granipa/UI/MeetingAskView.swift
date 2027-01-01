@@ -14,6 +14,7 @@ struct MeetingAskView: View {
     @AppStorage("llmProvider") private var providerID = "claude"
     let meeting: Meeting
     let segments: [TranscriptSegment]
+    var audioUsable = true
     @Binding var pendingQuestion: String?
     let onJumpToSeconds: (Double) -> Void
 
@@ -65,20 +66,20 @@ struct MeetingAskView: View {
             ? String(format: "%.1fk words", Double(stats.words) / 1_000)
             : (stats.words > 0 ? "\(stats.words) words" : nil)
         if let dur = maxDuration, dur >= 60 {
-            let mins = "\(Int((dur / 60).rounded()))m transcript"
+            let mins = "\(Int((dur / 60).rounded())) min transcript"
             return wordPart.map { "\(mins) · \($0)" } ?? mins
         }
-        return segments.isEmpty ? "Notes only" : (wordPart ?? "\(segments.count) lines")
+        return segments.isEmpty ? "Notes only" : "Transcript · " + (wordPart ?? "\(segments.count) lines")
     }
 
     private var scopeHelpText: String {
         if effectiveScope == .full {
             if let stats = transcriptStats, stats.characters <= MeetingAskService.fullContextCharacters {
-                return "Full: sends complete transcript, summary, AI notes, manual notes, and action items"
+                return "Full: reads the whole transcript, the notes and the tasks"
             }
-            return "Full: sends up to 400k transcript chars (~6.5h), summary, AI notes, and action items"
+            return "Full: reads up to about 6 hours of transcript, the notes and the tasks"
         }
-        return "Part: sends top relevant transcript excerpts (~20k chars) with summary, AI notes, and action items"
+        return "\(manualControls ? "Part" : "Fast"): reads the parts of the transcript that match your question, the notes and the tasks"
     }
 
     private var activeLoadingLabel: String {
@@ -95,7 +96,9 @@ struct MeetingAskView: View {
                 EmptyStateView(
                     icon: "sparkles",
                     title: "Nothing to ask yet",
-                    message: "Record audio or write notes in this meeting first, then ask questions here.")
+                    message: OverviewPresentation.noTextMessage(
+                        hasAudio: meeting.hasAudio, audioUsable: audioUsable)
+                        ?? "Record the meeting or write something in My notes first. Then you can ask about it here.")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
@@ -229,7 +232,7 @@ struct MeetingAskView: View {
             }
             .buttonStyle(PressFadeButtonStyle())
             .hoverHighlight(cornerRadius: 6)
-            .help("Toggle conversation history")
+            .help(showHistory ? "Hide past conversations" : "Show past conversations")
 
             Text("·")
                 .font(.system(size: 11.5))
@@ -265,10 +268,10 @@ struct MeetingAskView: View {
     private var conversationCanvas: some View {
         if exchanges.isEmpty {
             VStack(spacing: 0) {
-                Spacer(minLength: 16)
+                Spacer(minLength: 12)
                 AskStarterPanel(
                     title: "Ask about this meeting",
-                    subtitle: "Grounded answers with clickable timestamps from your transcript and notes.",
+                    subtitle: "Answers come from the transcript and your notes, and link to the moment it was said.",
                     starters: [
                         ("checkmark.seal", "What were the key decisions?"),
                         ("exclamationmark.circle", "Any open risks or blockers?"),
@@ -279,7 +282,7 @@ struct MeetingAskView: View {
                 )
                 .frame(maxWidth: 520)
                 .padding(.horizontal, 28)
-                Spacer(minLength: 16)
+                Spacer(minLength: 12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -524,6 +527,8 @@ struct LibraryAskSheet: View {
     let scopeTitle: String
     var folderID: String? = nil
     let meetings: [Meeting]
+    /// Why there is nothing to ask about, from `AskScope`.
+    let blocked: String?
 
     @State private var threads: [AskThread] = []
     @State private var activeThreadID = UUID().uuidString
@@ -572,7 +577,7 @@ struct LibraryAskSheet: View {
     private var activeLibraryLoadingLabel: String {
         let count = pinnedMeetings.count
         if count > 0 {
-            return "Analyzing \(count) pinned \(count == 1 ? "meeting" : "meetings")…"
+            return "Reading \(count) chosen \(count == 1 ? "meeting" : "meetings")…"
         }
         return "Searching \(min(meetings.count, maxMeetings)) meetings…"
     }
@@ -580,16 +585,18 @@ struct LibraryAskSheet: View {
     private var libraryScopeHelp: String {
         let pinnedCount = pinnedMeetings.count
         if pinnedCount > 0 {
-            let noun = pinnedCount == 1 ? "meeting" : "meetings"
+            let noun = pinnedCount == 1 ? "chosen meeting" : "\(pinnedCount) chosen meetings"
             return effectiveScope == .full
-                ? "Full: analyzes complete transcripts for \(pinnedCount) pinned \(noun) (up to 400k chars)"
-                : "Part: analyzes key excerpts for \(pinnedCount) pinned \(noun) (up to 48k chars)"
+                ? "Full: reads up to about 6 hours of transcript from the \(noun)"
+                    + (pinnedCount == 1 ? "" : ", shared equally")
+                : "\(partName): reads the key parts of the \(noun)"
         }
         return effectiveScope == .full
-            ? "Full: searches up to 20 meetings with expanded transcripts (up to 160k chars)"
-            : "Part: searches up to 8 meetings with concise excerpts (up to 24k chars)"
+            ? "Full: reads more of each transcript, in up to 20 meetings"
+            : "\(partName): reads the key parts of up to 8 meetings"
     }
 
+    private var partName: String { manualControls ? "Part" : "Fast" }
     private var maxMeetings: Int { effectiveScope == .full ? 20 : 8 }
     private var isRunning: Bool { askTask != nil }
     private var scopeKey: String { AskThread.libraryScopeKey(folderID: folderID) }
@@ -619,15 +626,15 @@ struct LibraryAskSheet: View {
                         Spacer(minLength: 16)
                         AskStarterPanel(
                             title: "What do you want to know?",
-                            subtitle: pinnedMeetings.isEmpty
-                                ? "Searches summaries, notes, and transcripts across \(meetings.count) \(meetings.count == 1 ? "meeting" : "meetings"), or pin specific meetings above."
-                                : "Focused on \(pinnedMeetings.count) pinned \(pinnedMeetings.count == 1 ? "meeting" : "meetings") with full transcript context.",
+                            subtitle: blocked ?? (pinnedMeetings.isEmpty
+                                ? "Looks through the notes and transcripts of \(meetings.count == 1 ? "your meeting" : "\(meetings.count) meetings"). To ask about only some, choose them above."
+                                : "Looks only at the \(pinnedMeetings.count == 1 ? "meeting" : "\(pinnedMeetings.count) meetings") you chose."),
                             starters: [
                                 ("sparkles", "Summarize the key decisions from this week"),
-                                ("calendar.badge.clock", "What open action items mention deadlines?"),
+                                ("calendar.badge.clock", "Which open tasks have a deadline?"),
                                 ("arrow.triangle.2.circlepath", "Are there any recurring blockers or risks?"),
                             ],
-                            disabled: isRunning || meetings.isEmpty,
+                            disabled: isRunning || blocked != nil,
                             onPick: runAsk
                         )
                         .frame(maxWidth: 460)
@@ -696,8 +703,8 @@ struct LibraryAskSheet: View {
 
                 AskPromptComposer(
                     placeholder: pinnedMeetings.isEmpty
-                        ? "Ask across \(scopeTitle)…"
-                        : "Ask across \(pinnedMeetings.count) pinned \(pinnedMeetings.count == 1 ? "meeting" : "meetings")…",
+                        ? (folderID == nil ? "Ask about all your meetings…" : "Ask about \(scopeTitle)…")
+                        : "Ask about the \(pinnedMeetings.count == 1 ? "meeting" : "\(pinnedMeetings.count) meetings") you chose…",
                     draft: $draft,
                     fastMode: $fastMode,
                     manualControls: manualControls,
@@ -788,7 +795,7 @@ struct LibraryAskSheet: View {
             Image(systemName: "sparkles")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Theme.accentLight)
-            Text("Ask")
+            Text("Ask AI")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
             Text(scopeTitle)
@@ -825,9 +832,9 @@ struct LibraryAskSheet: View {
             showMeetingPicker.toggle()
         } label: {
             HStack(spacing: 4.5) {
-                Image(systemName: active ? "pin.fill" : "plus")
+                Image(systemName: active ? "checkmark" : "line.3.horizontal.decrease")
                     .font(.system(size: 9.5, weight: .semibold))
-                Text(active ? "\(count) pinned" : "Meetings")
+                Text(active ? "\(count) chosen" : "Choose meetings")
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
@@ -845,8 +852,8 @@ struct LibraryAskSheet: View {
             .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(PressFadeButtonStyle())
-        .disabled(meetings.isEmpty)
-        .help("Pin specific meetings so Ask analyzes their complete transcripts")
+        .disabled(blocked != nil)
+        .help(blocked ?? "Ask about only some meetings")
         .popover(isPresented: $showMeetingPicker, arrowEdge: .bottom) {
             meetingPickerPopover
         }
@@ -857,7 +864,7 @@ struct LibraryAskSheet: View {
             HStack(spacing: 6) {
                 ForEach(pinnedMeetings) { item in
                     HStack(spacing: 5) {
-                        Image(systemName: "pin.fill")
+                        Image(systemName: "checkmark")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(Theme.accentLight)
                         Text(item.title)
@@ -875,7 +882,7 @@ struct LibraryAskSheet: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help("Unpin \(item.title)")
+                        .help("Leave out \(item.title)")
                     }
                     .padding(.leading, 8)
                     .padding(.trailing, 5)
@@ -913,9 +920,10 @@ struct LibraryAskSheet: View {
                 }
             }
 
-            Text("Pin specific meetings to analyze their full transcripts instead of auto-search.")
+            Text("Choose the meetings to ask about. With none chosen, it looks through all of them.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Rectangle().fill(Theme.borderSubtle).frame(height: 1)
 
@@ -1038,6 +1046,7 @@ struct LibraryAskSheet: View {
     }
 
     private func runAsk(_ q: String) {
+        guard blocked == nil else { return }
         let exchangeID = UUID().uuidString
         let threadID = activeThreadID
         let allScoped = meetings
@@ -1286,21 +1295,24 @@ private struct AskHistoryRail: View {
 }
 
 private struct AskHistoryRow: View {
+    @Environment(AppState.self) private var app
     let thread: AskThread
     let isActive: Bool
     let showScope: Bool
     let onSelect: () -> Void
     let onDelete: () -> Void
+    @State private var question: String?
     @State private var hovering = false
 
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .center, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(thread.title)
+                    Text(question ?? thread.title)
                         .font(.system(size: 12, weight: isActive ? .medium : .regular))
                         .foregroundStyle(isActive ? Theme.textPrimary : Theme.textSecondary)
-                        .lineLimit(1)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 4) {
                         Text(thread.updatedAt.formatted(.relative(presentation: .named)))
                             .lineLimit(1)
@@ -1336,6 +1348,12 @@ private struct AskHistoryRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .task(id: thread.id) {
+            // Saved titles stop at 80 characters; the question itself does not.
+            guard thread.title.hasSuffix("…"), let db = app.database else { return }
+            let id = thread.id
+            question = await TaskSupport.runDetached { try? db.fetchAskMessages(threadID: id).first?.question }
+        }
     }
 }
 
@@ -1348,14 +1366,24 @@ private struct AskStarterPanel: View {
     let onPick: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(Theme.accentLight)
-                    .frame(width: 42, height: 42)
-                    .background(Theme.accent.opacity(0.10), in: Circle())
-                    .overlay(Circle().stroke(Theme.accent.opacity(0.26), lineWidth: 1))
+        // In a short window the icon goes first, before anything is pushed out.
+        ViewThatFits(in: .vertical) {
+            panel(compact: false)
+            panel(compact: true)
+        }
+    }
+
+    private func panel(compact: Bool) -> some View {
+        VStack(spacing: compact ? 12 : 20) {
+            VStack(spacing: compact ? 4 : 8) {
+                if !compact {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Theme.accentLight)
+                        .frame(width: 42, height: 42)
+                        .background(Theme.accent.opacity(0.10), in: Circle())
+                        .overlay(Circle().stroke(Theme.accent.opacity(0.26), lineWidth: 1))
+                }
                 Text(title)
                     .font(.system(size: 17, weight: .semibold))
                     .tracking(-0.2)
@@ -1364,11 +1392,12 @@ private struct AskStarterPanel: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(spacing: 0) {
                 ForEach(Array(starters.enumerated()), id: \.offset) { idx, item in
-                    AskStarterRow(icon: item.icon, text: item.text, disabled: disabled) {
+                    AskStarterRow(icon: item.icon, text: item.text, height: compact ? 34 : 42, disabled: disabled) {
                         onPick(item.text)
                     }
                     if idx < starters.count - 1 {
@@ -1389,6 +1418,7 @@ private struct AskStarterRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let icon: String
     let text: String
+    let height: CGFloat
     let disabled: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -1411,7 +1441,7 @@ private struct AskStarterRow: View {
                     .offset(x: hovering && !reduceMotion ? 1.5 : 0, y: hovering && !reduceMotion ? -1.5 : 0)
             }
             .padding(.horizontal, 14)
-            .frame(height: 42)
+            .frame(height: height)
             .background(hovering ? Theme.cardHover : Color.clear)
             .contentShape(Rectangle())
         }
@@ -1490,89 +1520,16 @@ private struct AskExchangeCard: View {
                         .padding(.top, 2)
                     } else {
                         // zertyn-ui StreamingResponse action bar + collapsible Sources disclosure.
-                        HStack(spacing: 4) {
-                            StatefulCopyButton(help: "Copy response") {
-                                MeetingExporter.copyToPasteboard(exchange.answer, toast: "Answer copied")
+                        // Who answered goes below when the row has no room for both.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                actions.fixedSize()
+                                Spacer(minLength: 8)
+                                meta
                             }
-                            if let onRegenerate {
-                                IconActionButton(
-                                    systemImage: "arrow.clockwise",
-                                    help: "Retry response",
-                                    size: 24,
-                                    iconSize: 10.5,
-                                    action: onRegenerate)
-                            }
-                            if let onExportMarkdown {
-                                IconActionButton(
-                                    systemImage: "arrow.down.doc",
-                                    help: "Save as Markdown (.md)",
-                                    size: 24,
-                                    iconSize: 10.5,
-                                    action: onExportMarkdown)
-                            }
-                            if let onSaveToNotes, let saveToNotesTitle {
-                                deliverableChip(
-                                    title: savedToNotes ? "Saved" : saveToNotesTitle,
-                                    icon: "note.text.badge.plus",
-                                    done: savedToNotes,
-                                    help: saveToNotesTitle
-                                ) {
-                                    onSaveToNotes()
-                                    savedToNotes = true
-                                    Task {
-                                        try? await Task.sleep(for: .milliseconds(1800))
-                                        savedToNotes = false
-                                    }
-                                }
-                            }
-                            if let onAddTasks, !extractedTasks.isEmpty {
-                                let count = extractedTasks.count
-                                let label = addedTasks
-                                    ? "Added"
-                                    : "+\(count) \(count == 1 ? "task" : "tasks")"
-                                deliverableChip(
-                                    title: label,
-                                    icon: "checklist",
-                                    done: addedTasks,
-                                    help: "Add extracted tasks to Action Items"
-                                ) {
-                                    onAddTasks(extractedTasks)
-                                    addedTasks = true
-                                    Task {
-                                        try? await Task.sleep(for: .milliseconds(2200))
-                                        addedTasks = false
-                                    }
-                                }
-                            }
-                            if !exchange.citations.isEmpty {
-                                Button {
-                                    if reduceMotion { sourcesOpen.toggle() }
-                                    else { withAnimation(Theme.springSwap) { sourcesOpen.toggle() } }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Text("\(exchange.citations.count) \(exchange.citations.count == 1 ? "source" : "sources")")
-                                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                            .rotationEffect(.degrees(sourcesOpen ? 180 : 0))
-                                    }
-                                    .foregroundStyle(sourcesOpen ? Theme.textPrimary : Theme.textSecondary)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 24)
-                                    .background(
-                                        sourcesOpen ? Theme.fillSubtle : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .hoverHighlight(cornerRadius: 6)
-                                .padding(.leading, 2)
-                            }
-                            Spacer()
-                            if let meta = metaFooter {
-                                Text(meta)
-                                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                                    .foregroundStyle(Theme.textTertiary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) { actions.fixedSize() }
+                                meta.padding(.leading, 7)
                             }
                         }
                         .padding(.top, 2)
@@ -1623,6 +1580,95 @@ private struct AskExchangeCard: View {
         if let pid = exchange.providerID { parts.append(askProviderLabel(pid)) }
         if let elapsed = exchange.elapsedSeconds { parts.append(ElapsedClockText.format(elapsed)) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var meta: some View {
+        if let meta = metaFooter {
+            Text(meta)
+                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        StatefulCopyButton(help: "Copy response") {
+            MeetingExporter.copyToPasteboard(exchange.answer, toast: "Answer copied")
+        }
+        if let onRegenerate {
+            IconActionButton(
+                systemImage: "arrow.clockwise",
+                help: "Retry response",
+                size: 24,
+                iconSize: 10.5,
+                action: onRegenerate)
+        }
+        if let onExportMarkdown {
+            IconActionButton(
+                systemImage: "arrow.down.doc",
+                help: "Save as Markdown (.md)",
+                size: 24,
+                iconSize: 10.5,
+                action: onExportMarkdown)
+        }
+        if let onSaveToNotes, let saveToNotesTitle {
+            deliverableChip(
+                title: savedToNotes ? "Saved" : saveToNotesTitle,
+                icon: "note.text.badge.plus",
+                done: savedToNotes,
+                help: saveToNotesTitle
+            ) {
+                onSaveToNotes()
+                savedToNotes = true
+                Task {
+                    try? await Task.sleep(for: .milliseconds(1800))
+                    savedToNotes = false
+                }
+            }
+        }
+        if let onAddTasks, !extractedTasks.isEmpty {
+            let count = extractedTasks.count
+            let label = addedTasks
+                ? "Added"
+                : "+\(count) \(count == 1 ? "task" : "tasks")"
+            deliverableChip(
+                title: label,
+                icon: "checklist",
+                done: addedTasks,
+                help: "Add the tasks in this answer to Tasks"
+            ) {
+                onAddTasks(extractedTasks)
+                addedTasks = true
+                Task {
+                    try? await Task.sleep(for: .milliseconds(2200))
+                    addedTasks = false
+                }
+            }
+        }
+        if !exchange.citations.isEmpty {
+            Button {
+                if reduceMotion { sourcesOpen.toggle() }
+                else { withAnimation(Theme.springSwap) { sourcesOpen.toggle() } }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("\(exchange.citations.count) \(exchange.citations.count == 1 ? "source" : "sources")")
+                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .rotationEffect(.degrees(sourcesOpen ? 180 : 0))
+                }
+                .foregroundStyle(sourcesOpen ? Theme.textPrimary : Theme.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(
+                    sourcesOpen ? Theme.fillSubtle : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .hoverHighlight(cornerRadius: 6)
+            .padding(.leading, 2)
+        }
     }
 
     private func deliverableChip(
@@ -1748,8 +1794,8 @@ private struct AskPromptComposer: View {
                 }
                 .buttonStyle(PressFadeButtonStyle())
                 .disabled(!isRunning && !canSend)
-                .help(isRunning ? "Stop generating" : "Send prompt (⏎)")
-                .accessibilityLabel(isRunning ? "Stop generating" : "Send prompt")
+                .help(isRunning ? "Stop" : canSend ? "Send (⏎)" : "Write a question first")
+                .accessibilityLabel(isRunning ? "Stop" : "Send question")
             }
         }
         .padding(9)
@@ -1794,7 +1840,7 @@ private struct AskPromptComposer: View {
         .neutralBorderlessMenu(tint: Theme.textSecondary)
         .hoverHighlight(cornerRadius: 8)
         .disabled(isRunning)
-        .help("Switch AI provider")
+        .help("Choose which AI answers")
     }
 
     private var modelMenu: some View {
@@ -1804,9 +1850,9 @@ private struct AskPromptComposer: View {
                 selectedModel = ""
             } label: {
                 if activeModel == nil {
-                    Label("Default (CLI)", systemImage: "checkmark")
+                    Label("Default", systemImage: "checkmark")
                 } else {
-                    Text("Default (CLI)")
+                    Text("Default")
                 }
             }
             if !modelOptions.isEmpty {
@@ -1836,7 +1882,7 @@ private struct AskPromptComposer: View {
         .neutralBorderlessMenu(tint: activeModel != nil ? Theme.textPrimary : Theme.textSecondary)
         .hoverHighlight(cornerRadius: 8)
         .disabled(isRunning)
-        .help(activeModel.map { "Model: \($0)" } ?? "Model: CLI default")
+        .help(activeModel.map { "Model: \($0)" } ?? "Model: the default one")
     }
 
     private var effortMenu: some View {

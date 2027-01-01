@@ -34,8 +34,8 @@ struct AskBar: View {
                 }
                 .buttonStyle(PressFadeButtonStyle())
                 .disabled(trimmed.isEmpty)
-                .help("Ask AI")
-                .accessibilityLabel("Ask AI")
+                .help(trimmed.isEmpty ? "Write a question first" : "Ask AI")
+                .accessibilityLabel("Send question")
             }
             .padding(.leading, 16)
             .padding(.trailing, 9)

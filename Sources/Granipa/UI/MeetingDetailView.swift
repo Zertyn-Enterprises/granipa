@@ -70,7 +70,8 @@ struct MeetingDetailView: View {
     @State private var showOrganizer = false
     @State private var taskDraft: TaskDraft?
     @State private var notesPreview = false
-    @State private var hasRecordedAudioOnDisk = false
+    /// Whether some track can be transcribed. Nil while it is being checked.
+    @State private var audioUsable: Bool?
     @State private var missingAudio: String?
     @State private var renamingSpeaker: String?
     @State private var askMessageCount = 0
@@ -168,7 +169,7 @@ struct MeetingDetailView: View {
             default: return false
             }
         }()
-        let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: hasRecordedAudioOnDisk)
+        let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: audioUsable == true)
         let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")|\(fresh.status.rawValue)"
         let needsTranscript = !liveStage && (tab == .transcript || tab == .ask)
         let segmentTaskKey = needsTranscript
@@ -194,6 +195,7 @@ struct MeetingDetailView: View {
                         meeting: fresh,
                         document: enhancedDocument,
                         isProcessing: postStop,
+                        audioUsable: audioUsable != false,
                         onAsk: { question in
                             pendingQuestion = question
                             selectTab(.ask)
@@ -220,6 +222,7 @@ struct MeetingDetailView: View {
                             renameSpeakerTo = speaker
                             renamingSpeaker = speaker
                         },
+                        audioUsable: audioUsable != false,
                         onRetry: { loadSegments() },
                         onTranscribeAgain: canRetranscribe
                             ? { Task { await app.transcribeAgain(meetingID: meeting.id) } } : nil,
@@ -244,6 +247,7 @@ struct MeetingDetailView: View {
                         MeetingAskView(
                             meeting: fresh,
                             segments: transcript.segments,
+                            audioUsable: audioUsable != false,
                             pendingQuestion: $pendingQuestion,
                             onJumpToSeconds: { seconds in
                                 applyJump(
@@ -269,24 +273,27 @@ struct MeetingDetailView: View {
             let micPath = fresh.audioMicPath
             let sysPath = fresh.audioSystemPath
             missingAudio = nil
-            if micPath == nil && sysPath == nil {
-                hasRecordedAudioOnDisk = false
-                return
-            }
+            audioUsable = nil
+            if micPath == nil && sysPath == nil { return }
             let exists = await Task.detached(priority: .utility) {
                 let fm = FileManager.default
                 let hasMic = micPath.map { fm.fileExists(atPath: $0) } ?? false
                 let hasSys = sysPath.map { fm.fileExists(atPath: $0) } ?? false
-                return (mic: hasMic, system: hasSys)
+                let usable = [micPath, sysPath].compactMap { $0 }.contains {
+                    RecordedAudio.canTranscribe(URL(fileURLWithPath: $0))
+                }
+                return (mic: hasMic, system: hasSys, usable: usable)
             }.value
             guard !Task.isCancelled else { return }
-            hasRecordedAudioOnDisk = exists.mic || exists.system
-            if !hasRecordedAudioOnDisk {
+            audioUsable = exists.usable
+            if !exists.mic && !exists.system {
                 missingAudio = "Recorded audio is unavailable. The saved transcript and notes are still here."
             } else if micPath != nil && !exists.mic {
-                missingAudio = "Microphone track unavailable. Playback and re-transcription can only use system audio."
+                missingAudio = "Microphone track unavailable."
+                    + (exists.usable ? " Playback and re-transcription can only use system audio." : "")
             } else if sysPath != nil && !exists.system {
-                missingAudio = "System track unavailable. Playback and re-transcription can only use the microphone."
+                missingAudio = "System track unavailable."
+                    + (exists.usable ? " Playback and re-transcription can only use the microphone." : "")
             }
         }
         .onChange(of: fresh) { _, stored in
@@ -529,11 +536,11 @@ struct MeetingDetailView: View {
                             .help("Project, related notes and follow-ups found for this meeting")
                         }
                         if !fresh.hasAudio, tab == .notes {
-                            headerIconButton("record.circle", help: "Record into this note") {
+                            headerIconButton("record.circle", help: app.recordBlocked ?? "Record into this note") {
                                 flushPendingSave()
                                 if !saveFailed { app.startRecording(meetingID: meeting.id) }
                             }
-                            .disabled(app.recorder.isBusy)
+                            .disabled(app.recordBlocked != nil)
                         }
                         exportMenu
                     }
@@ -689,6 +696,7 @@ struct MeetingDetailView: View {
         .neutralBorderlessMenu(tint: Theme.textSecondary)
         .hoverHighlight(cornerRadius: 6)
         .fixedSize()
+        .help("More actions")
         .accessibilityLabel("Meeting actions")
     }
 
@@ -793,13 +801,13 @@ struct MeetingDetailView: View {
             .scrollContentBackground(.hidden)
             .focused($notesFocused)
             .onChange(of: meeting.notesMarkdown) { scheduleSave() }
+            // The editor insets its text; line it up with what is around it.
+            .padding(.leading, -5)
             .overlay(alignment: .topLeading) {
                 if meeting.notesMarkdown.isEmpty {
-                    Text(isLiveStage ? "Write notes while you record." : "Write your notes or start with an outline. Markdown is supported.")
+                    Text(isLiveStage ? "Write notes while you record." : "Write your notes or start with an outline.")
                         .font(.system(size: 14.5))
                         .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
                         .allowsHitTesting(false)
                 }
             }
@@ -820,12 +828,15 @@ struct MeetingDetailView: View {
                     }
                     .granipaSecondaryControl()
                     .disabled(!notesPreview && words == 0)
+                    .help(notesPreview ? "Go back to writing" : words == 0 ? "Write something first" : "See the notes with their formatting")
                     Spacer()
                     let open = app.taskCatalog.openCounts[meeting.id, default: 0]
                     if open > 0 {
-                        Button("\(open) open") { selectTab(.summary) }
+                        Button(open == 1 ? "1 open task" : "\(open) open tasks") { selectTab(.summary) }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.textSecondary)
+                            .hoverHighlight(cornerRadius: 5)
+                            .help("See them in Summary")
                     }
                     Button {
                         flushPendingSave()
@@ -872,6 +883,8 @@ struct MeetingDetailView: View {
             .foregroundStyle(Theme.textTertiary)
             .padding(.horizontal, 28)
             .padding(.vertical, 8)
+            .frame(maxWidth: Theme.maxReadingColumnWidth)
+            .frame(maxWidth: .infinity)
             .overlay(alignment: .top) {
                 Rectangle().fill(Theme.borderSubtle).frame(height: 1)
             }

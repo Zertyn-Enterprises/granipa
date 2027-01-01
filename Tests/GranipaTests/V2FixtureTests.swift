@@ -40,7 +40,8 @@ import Testing
         #expect(V2FixtureRuntime.parseArguments(["-v2", "--dock", "extra"]) == .off)
     }
 
-    @Test func parserAcceptsShellAndMany() {
+    @Test func parserAcceptsEveryFixture() {
+        #expect(V2FixtureRuntime.parseArguments(["--v2-fixture", "empty"]) == .run(.empty))
         #expect(V2FixtureRuntime.parseArguments(["--v2-fixture", "shell"]) == .run(.shell))
         #expect(V2FixtureRuntime.parseArguments(["--v2-fixture", "many"]) == .run(.many))
         #expect(
@@ -175,12 +176,50 @@ import Testing
         }
         #expect(allSegmentCounts.sorted() == [0, 0, 2, 3, 4, 6])
 
-        for meeting in try db.fetchMeetings() {
-            #expect(meeting.summary == nil)
-            #expect(meeting.enhancedNotesMarkdown == nil)
-            #expect(meeting.actionItemsJSON == nil)
-            #expect(meeting.emailDraft == nil)
-        }
+        let meetings = try db.fetchMeetings()
+        #expect(meetings.filter { $0.summary != nil }.map(\.id) == ["fixture-mtg-sync"])
+        #expect(meetings.filter { $0.enhancedNotesMarkdown != nil }.map(\.id) == ["fixture-mtg-sync"])
+        #expect(
+            Set(meetings.filter { $0.actionItemsJSON != nil }.map(\.id))
+                == ["fixture-mtg-sync", "fixture-mtg-interview"])
+        #expect(meetings.allSatisfy { $0.emailDraft == nil })
+    }
+
+    /// Each list of Tasks, and Dictation, has something to show.
+    @Test func shellSeedFillsTasksAndDictation() throws {
+        let db = try makeDatabase()
+        let audioRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("granipa-v2-fixture-tests.\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: audioRoot) }
+        try seedShell(database: db, audioRoot: audioRoot)
+        try seedShell(database: db, audioRoot: audioRoot)
+
+        let personal = try db.fetchPersonalTasks()
+        #expect(personal.count == 4)
+        let tasks = try db.fetchMeetings().flatMap { try PlannedTask.read($0.actionItemsJSON) }
+            + personal.map(\.content)
+        let open = tasks.filter { $0.done != true }
+        #expect(open.contains { $0.owner == "You" })
+        #expect(open.contains { $0.owner != nil && $0.owner != "You" })
+        #expect(open.contains { $0.owner == nil })
+        #expect(tasks.contains { $0.done == true })
+        #expect(open.contains { $0.due.map { $0 < TaskDay(.now) } == true })
+
+        let dictations = try db.fetchDictationEntries()
+        #expect(dictations.count == 5)
+        #expect(dictations.allSatisfy { !$0.text.isEmpty && $0.wordCount > 0 })
+    }
+
+    @Test func emptySeedLeavesNothing() throws {
+        let db = try makeDatabase()
+        try V2FixtureSeeder.seed(.empty, into: db, audioDirectory: { _ in
+            struct UnexpectedAudioWrite: Error {}
+            throw UnexpectedAudioWrite()
+        })
+        #expect(try db.fetchMeetings().isEmpty)
+        #expect(try db.fetchFolders().isEmpty)
+        #expect(try db.fetchPersonalTasks().isEmpty)
+        #expect(try db.fetchDictationEntries().isEmpty)
     }
 
     @Test func shellSeedWritesTinyFilesOnlyUnderTheAudioRoot() throws {

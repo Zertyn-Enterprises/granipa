@@ -44,12 +44,15 @@ struct MeetingSummaryView: View {
     let meeting: Meeting
     let document: EnhancedNotesDocument
     let isProcessing: Bool
+    var audioUsable = true
     let onAsk: (String) -> Void
     var onBeforeEnhance: () -> Void = {}
 
     @State private var emailExpanded = false
     @State private var showsDone = false
     @State private var draft: TaskDraft?
+    /// Unknown until the database answers.
+    @State private var hasTranscript: Bool?
 
     private var isEnhancing: Bool { app.enhancingMeetingIDs.contains(meeting.id) }
 
@@ -75,7 +78,7 @@ struct MeetingSummaryView: View {
             VStack(alignment: .leading, spacing: 28) {
                 if let progress { compactProgress(progress) }
                 if let error = app.enhancementError(for: meeting.id) { enhancementErrorBanner(error) }
-                if summary.isEmpty && notes.isEmpty {
+                if meeting.lacksWrittenNotes {
                     if progress == nil { missingNotes }
                 } else if !summary.isEmpty {
                     MarkdownText(markdown: summary)
@@ -137,6 +140,15 @@ struct MeetingSummaryView: View {
             }
         }
         .background(Theme.canvasBg)
+        .task(id: "\(meeting.id)|\(meeting.status.rawValue)|\(app.transcriptRevisions[meeting.id] ?? 0)") {
+            guard let db = app.database else { return }
+            let id = meeting.id
+            let found = await TaskSupport.runDetached {
+                (try? db.meetingIDsWithFinalSegments())?.contains(id) ?? true
+            }
+            guard !Task.isCancelled else { return }
+            hasTranscript = found
+        }
         .task(id: meeting.enhancedNotesMarkdown) { document.update(source: meeting.enhancedNotesMarkdown ?? "") }
         .sheet(item: $draft) { TaskEditor(draft: $0) }
     }
@@ -188,22 +200,28 @@ struct MeetingSummaryView: View {
         }
     }
 
-    private var missingNotes: some View {
-        VStack(spacing: 14) {
-            EmptyStateView(
-                icon: "text.badge.star",
-                title: "No notes yet",
-                message: meeting.hasAudio
-                    ? "They are written on their own after a recording. This one is still missing them."
-                    : "Record or write something first, then Grañipa can summarize it.")
-            Button("Write notes") { enhance() }
-                .font(.system(size: 13, weight: .semibold))
-                .granipaPrimaryControl()
-                .disabled(blocked != nil)
-                .help(blocked ?? "Uses \(AskPreferences.activeProviderSummary())")
+    private var hasOwnNotes: Bool {
+        !meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder private var missingNotes: some View {
+        if let hasTranscript {
+            VStack(spacing: 14) {
+                EmptyStateView(
+                    icon: "text.badge.star",
+                    title: "No notes yet",
+                    message: OverviewPresentation.missingNotesMessage(
+                        hasTranscript: hasTranscript, hasNotes: hasOwnNotes, hasAudio: meeting.hasAudio,
+                        audioUsable: audioUsable))
+                Button("Write notes") { enhance() }
+                    .font(.system(size: 13, weight: .semibold))
+                    .granipaPrimaryControl()
+                    .disabled(blocked != nil)
+                    .help(blocked ?? "Uses \(AskPreferences.activeProviderSummary())")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 60)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 60)
     }
 
     // MARK: - Writing the notes
@@ -212,7 +230,8 @@ struct MeetingSummaryView: View {
         OverviewPresentation.enhanceDisabledReason(
             isEnhancing: isEnhancing,
             isProcessing: isProcessing,
-            isRecordingThisMeeting: app.recorder.meetingID == meeting.id)
+            isRecordingThisMeeting: app.recorder.meetingID == meeting.id,
+            hasText: hasTranscript != false || hasOwnNotes)
     }
 
     private func enhance(_ options: NotesEnhanceOptions = .init()) {
@@ -281,7 +300,9 @@ struct MeetingSummaryView: View {
     private func fullProgress(_ busy: OverviewPresentation.Busy) -> some View {
         CenteredProcessingProgress(
             title: title(busy),
-            detail: busy.detail,
+            detail: busy.detail(
+                provider: busy == .enhancing
+                    ? app.activeEnhanceLabel(for: meeting.id) : AskPreferences.activeProviderSummary()),
             progress: busy == .processing ? app.processingProgress(for: meeting.id) : nil,
             startedAt: app.workStartedAt(for: meeting.id),
             onCancel: isEnhancing ? { app.cancelEnhancement(meetingID: meeting.id) } : nil)

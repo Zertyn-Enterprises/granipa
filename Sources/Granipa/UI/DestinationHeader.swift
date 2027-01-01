@@ -14,7 +14,7 @@ struct DestinationChrome<Actions: View>: View {
                     .font(Theme.titleFont)
                     .tracking(-0.6)
                     .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .frame(minWidth: 112, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
@@ -25,6 +25,7 @@ struct DestinationChrome<Actions: View>: View {
                 Text(subtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

@@ -81,7 +81,7 @@ struct TaskBoard: View {
             .accessibilityLabel("\(scope.rawValue), \(results.total) tasks. Show all")
             if rows.isEmpty {
                 Text(scope == .mine ? "Nothing pending. Tasks from your meetings land here."
-                     : "Nobody owes you anything right now.")
+                     : "Nobody owes you anything. What others promise in your meetings lands here.")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .padding(.horizontal, 8)
@@ -104,17 +104,18 @@ struct TaskBoard: View {
                         .font(.system(size: 13))
                         .lineSpacing(1.5)
                         .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(2)
+                        .lineLimit(4)
                         .multilineTextAlignment(.leading)
-                    HStack(spacing: 5) {
+                    HStack(alignment: .top, spacing: 5) {
                         if let day = entry.task.nextDay {
-                            TaskDateLabel(day: day, today: today, followUp: entry.task.due != day)
+                            TaskDateLabel(day: day, today: today, followUp: entry.task.due != day).fixedSize()
                             Text("·")
                         } else if entry.task.inMyDay == true {
                             Text("Today").foregroundStyle(Theme.accentLight)
                             Text("·")
                         }
-                        Text(owner ? entry.owner.name : entry.source).lineLimit(1)
+                        Text(owner ? entry.owner.name : entry.source).lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.textSecondary)

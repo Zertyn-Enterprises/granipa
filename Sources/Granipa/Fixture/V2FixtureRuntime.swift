@@ -1,11 +1,13 @@
 #if DEBUG
 import Foundation
 
-/// Deterministic UI fixture selected with `--v2-fixture shell|many`.
+/// Deterministic UI fixture selected with `--v2-fixture shell|many|empty`.
 /// Debug builds only; the flag is ignored by release builds.
 enum V2Fixture: String, CaseIterable, Sendable {
     case shell
     case many
+    /// A library nobody has used yet: every screen shows its empty state.
+    case empty
 }
 
 enum V2FixtureLaunch: Equatable, Sendable {
@@ -40,11 +42,11 @@ enum V2FixtureRuntime {
         guard let index = arguments.firstIndex(of: flag) else { return .off }
         let valueIndex = index + 1
         guard arguments.indices.contains(valueIndex) else {
-            return .refuse("Missing fixture name after \(flag). Use shell or many.")
+            return .refuse("Missing fixture name after \(flag). Use shell, many or empty.")
         }
         let value = arguments[valueIndex]
         guard let fixture = V2Fixture(rawValue: value) else {
-            return .refuse("Unknown fixture '\(value)'. Use shell or many.")
+            return .refuse("Unknown fixture '\(value)'. Use shell, many or empty.")
         }
         return .run(fixture)
     }

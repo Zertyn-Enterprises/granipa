@@ -22,14 +22,23 @@ struct NotesView: View {
                     .id(selected.id)
                     .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let filtered = app.noteFilters != NoteFilters(alphabetical: app.noteFilters.alphabetical)
                 VStack(spacing: 14) {
-                    EmptyStateView(icon: "square.and.pencil", title: "No notes here",
-                                   message: "Create a note or change the search and project filters.")
+                    EmptyStateView(
+                        icon: "square.and.pencil", title: filtered ? "No notes match" : "No notes yet",
+                        message: filtered
+                            ? "Nothing fits this search or these filters."
+                            : "Write anything you want to keep. What you write in a meeting shows up here too.")
                     HStack {
-                        Button("Show all") { app.noteFilters = NoteFilters() }.granipaSecondaryControl()
+                        if filtered {
+                            Button("Show all notes") { app.noteFilters = NoteFilters() }.granipaSecondaryControl()
+                        }
                         Button("New note", action: create).granipaPrimaryControl()
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .font(.system(size: 13, weight: .medium))
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Theme.canvasBg)
@@ -110,6 +119,7 @@ struct NotesView: View {
                         }
                     } label: { DropdownMenuChip(title: app.noteFilters.scope.rawValue) }
                     .neutralBorderlessMenu()
+                    .help("Choose which notes to show and their order")
                     Spacer(minLength: 0)
                     Menu {
                         Button("All projects") { app.noteFilters.projectID = nil }
@@ -126,6 +136,7 @@ struct NotesView: View {
                             .toolbarControl(active: app.noteFilters.projectID != nil || app.noteFilters.tag != nil)
                     }
                     .neutralBorderlessMenu()
+                    .help("Filter by project or tag")
                     .accessibilityLabel("Filter by project and tag")
                 }
                 if let project = app.folders.first(where: { $0.id == app.noteFilters.projectID }) {
@@ -164,6 +175,7 @@ struct NotesView: View {
             .foregroundStyle(Theme.accentLight)
         }
         .buttonStyle(.plain)
+        .help("Stop filtering by \(title)")
     }
 
     private func noteRow(_ meeting: Meeting, selected: Bool) -> some View {
@@ -190,9 +202,13 @@ struct NotesView: View {
                         Text("·  " + folder.name).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    if count > 0 { Label("\(count)", systemImage: "checklist").fixedSize() }
+                    if count > 0 {
+                        Label("\(count)", systemImage: "checklist").fixedSize()
+                            .help(count == 1 ? "1 open task" : "\(count) open tasks")
+                    }
                     if meeting.isMeetingSource || app.noteIndex.links[meeting.id]?.isEmpty == false {
-                        Image(systemName: "link")
+                        Image(systemName: "link").help("Linked to a meeting")
+                            .accessibilityLabel("Linked to a meeting")
                     }
                 }
                 .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
@@ -228,7 +244,7 @@ struct NoteOutlineMenu: View {
             DropdownMenuChip(title: "Outline", icon: "list.bullet.indent")
         }
         .neutralBorderlessMenu()
-        .help("Append an outline to this note")
+        .help("Add headings to start from")
     }
 
     private func append(_ titles: [String]) {

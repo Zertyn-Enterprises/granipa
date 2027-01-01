@@ -34,7 +34,7 @@ struct OnboardingView: View {
 
             footer
         }
-        .frame(width: 540, height: 590)
+        .frame(width: 540, height: 630)
         .background(Theme.canvasBg)
         .preferredColorScheme(.dark)
     }
@@ -52,11 +52,11 @@ struct OnboardingView: View {
                 .tracking(-0.4)
                 .foregroundStyle(Theme.textPrimary)
             VStack(spacing: 10) {
-                bullet("waveform", "Records meetings without a bot — your mic and the other participants, straight from system audio.")
-                bullet("cpu", "Records on this Mac and transcribes after you stop. Live transcription is off until you turn it on in Settings. Audio never leaves unless you opt into a cloud engine.")
-                bullet("mic", "Hold \(DictationController.shortcutLabel) to dictate into any app — same feel as Superwhisper.")
-                bullet("wand.and.stars", "Turns your rough notes into polished reports using the AI CLI you already pay for.")
-                bullet("lock", "Local by default: no accounts, no telemetry. Cloud engines are off until you turn them on.")
+                bullet("waveform", "Records your meetings, you and everyone else, with no bot joining the call.")
+                bullet("cpu", "Writes down what was said when you stop, on this Mac. What your microphone records in a meeting never leaves it.")
+                bullet("mic", "Hold \(DictationController.shortcutLabel) and speak to write in any app.")
+                bullet("wand.and.stars", "When a meeting ends, the AI you already pay for gets its transcript and your notes, and writes the summary and the tasks.")
+                bullet("lock", "No accounts and no tracking. Transcribing and dictating in the cloud are off until you turn them on.")
             }
             .padding(.top, 6)
             Spacer()
@@ -67,13 +67,14 @@ struct OnboardingView: View {
 
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Permissions, explained")
+            Text("Permissions")
                 .font(.system(size: 22, weight: .bold))
                 .tracking(-0.3)
                 .foregroundStyle(Theme.textPrimary)
-            Text("Calendars and Notifications are requested when Grañipa first opens, and Accessibility too while the dictation key is Right Option or Right Command. macOS asks for the rest the first time you use the feature that needs it. This list shows the live status (revisit it anytime in Settings → Permissions):")
+            Text("macOS asks for each one when it is needed. You can also allow them here now, or later in Settings → Permissions.")
                 .font(Theme.fontBody)
                 .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             PermissionsListView()
             Spacer()
@@ -85,14 +86,15 @@ struct OnboardingView: View {
     private var toolsAndShortcuts: some View {
         let installedSet = Set(installedProviderIDs)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Your AI & shortcuts")
+            Text("Your AI and shortcuts")
                 .font(.system(size: 22, weight: .bold))
                 .tracking(-0.3)
                 .foregroundStyle(Theme.textPrimary)
 
-            Text("AI providers detected (used for note enhancement — install and log into at least one):")
+            Text("One of these apps writes your notes. After each meeting it gets the transcript and your notes, never the audio, through your own account. You need at least one installed and signed in.")
                 .font(Theme.fontBody)
                 .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 6) {
                 ForEach(LLMProviders.all) { spec in
                     let installed = installedSet.contains(spec.id)
@@ -107,6 +109,10 @@ struct OnboardingView: View {
                             Text("Installed")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Theme.statusDone)
+                        } else {
+                            Text(checkedProviders ? "Not installed" : "Checking…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
                         }
                     }
                 }
@@ -133,10 +139,13 @@ struct OnboardingView: View {
                             .font(Theme.fontSmall)
                     }
                     .buttonStyle(.plain)
+                    .help("Copy the install command")
+                    .accessibilityLabel("Copy the install command")
                 }
                 Text("Then: \(claude.loginHint)")
                     .font(Theme.fontSmall)
                     .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Text("Shortcuts that work everywhere:")
@@ -144,8 +153,7 @@ struct OnboardingView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.top, 4)
             VStack(spacing: 6) {
-                shortcutRow("\(DictationController.shortcutLabel) hold", "Dictate into the front app")
-                shortcutRow("During a call", "Live captions if live transcription is on (Settings → General)")
+                shortcutRow("Hold \(DictationController.shortcutLabel)", "Dictate into the front app")
                 ForEach(ExtraShortcut.allCases) { item in
                     shortcutRow(WindowShortcuts.chordLabel(for: item), item.title)
                 }
@@ -154,12 +162,12 @@ struct OnboardingView: View {
                         [WindowAction.leftHalf, .rightHalf, .maximize]
                             .map { WindowShortcuts.chordLabel(for: $0) }
                             .joined(separator: " "),
-                        "Snap & maximize windows")
+                        "Left half, right half, maximize a window")
                 }
             }
             .padding(14)
             .card(cornerRadius: Theme.radiusL)
-            Text("Cloud engines (Muse transcription, instant rewrite) stay off until you enable them in Settings → Dictation.")
+            Text("All of these can be changed in Settings → Shortcuts and Settings → Dictation.")
                 .font(Theme.fontSmall)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.top, 2)
@@ -190,8 +198,7 @@ struct OnboardingView: View {
             Image(systemName: icon)
                 .font(.system(size: 13.5, weight: .regular))
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 22, height: 22)
-                .padding(.top, 1)
+                .frame(width: 22, height: 16)
             Text(text)
                 .font(Theme.fontBody)
                 .foregroundStyle(Theme.textSecondary)
@@ -203,7 +210,8 @@ struct OnboardingView: View {
     private func shortcutRow(_ keys: String, _ what: String) -> some View {
         HStack {
             Text(keys)
-                .font(Theme.fontCaption.weight(.semibold).monospaced())
+                .font(.system(size: 11.5, weight: .medium))
+                .tracking(keys.contains(where: \.isLowercase) ? 0 : 1.5)
                 .foregroundStyle(Theme.textPrimary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -223,14 +231,6 @@ struct OnboardingView: View {
                     .granipaSecondaryControl()
             }
             Spacer()
-            HStack(spacing: 6) {
-                ForEach(0..<totalSteps, id: \.self) { index in
-                    Capsule()
-                        .fill(index == step ? Theme.accent : (index < step ? Theme.accent.opacity(0.45) : Theme.strokeStrong))
-                        .frame(width: index == step ? 24 : 8, height: 5)
-                }
-            }
-            Spacer()
             Button(step == totalSteps - 1 ? "Get started" : "Continue") {
                 if step == totalSteps - 1 {
                     onboardingCompleted = true
@@ -241,6 +241,17 @@ struct OnboardingView: View {
             }
             .granipaPrimaryControl()
             .keyboardShortcut(.defaultAction)
+        }
+        .overlay {
+            HStack(spacing: 6) {
+                ForEach(0..<totalSteps, id: \.self) { index in
+                    Capsule()
+                        .fill(index == step ? Theme.accent : (index < step ? Theme.accent.opacity(0.45) : Theme.strokeStrong))
+                        .frame(width: index == step ? 24 : 8, height: 5)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Step \(step + 1) of \(totalSteps)")
         }
         .padding(20)
         .overlay(alignment: .top) {
