@@ -413,8 +413,8 @@ final class MeetingProcessor {
             }
         } else if diarizationEnabled, let meeting = try? db.fetchMeeting(id: meetingID) {
             let audioSystemPath = meeting.audioSystemPath
-            await Task.detached(priority: .utility) {
-                // DiarizationService returns before prepareModels when there are
+            let task = Task.detached(priority: .utility) {
+                // DiarizationService returns before loading models when there are
                 // no final system segments, so a failed transcription with zero
                 // segments is already a cheap no-op here.
                 do {
@@ -424,12 +424,20 @@ final class MeetingProcessor {
                         database: db,
                         nameInferenceProviderID: inferNames ? providerID : nil,
                         earlierPassIDs: earlierPassIDs, preparation: preparation)
+                } catch is CancellationError {
+                    return
                 } catch {
                     // Best-effort: segments keep their "Them" label, but leave evidence.
                     Logger(subsystem: "com.zertyn.granipa", category: "diarization")
                         .error("diarization failed: \(DiarizationService.errorKind(error), privacy: .public)")
                 }
-            }.value
+            }
+            await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+                preparation?.cancel()
+            }
         }
     }
 
