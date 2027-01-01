@@ -1,8 +1,7 @@
 # Notes, projects and local agents
 
-This guide covers the **2.3.0 (13) local test build**. The public 2.1.0
-package predates the dedicated workspaces. In 2.3.0 the sidebar lists
-Today, Tasks, Notes and Dictation, followed by Projects.
+In **2.4.0 (build 14)**, start in **Today** for a quick look at open work.
+Use **Tasks** for the full list and **Notes** for linked documents.
 
 ## Using the workspace
 
@@ -16,7 +15,7 @@ Meeting notes share their text, title and project with the meeting. To work on a
 
 In the editor, use **Notes** to insert a link to another note. Follow it in preview. The target's **Backlinks** menu lists active documents linking to it. Links use the note ID so a renamed note still opens. **Activity** on a project shows its recent meetings, documents and explicit Decisions or Decisiones sections. **New review note** takes a snapshot of open work by owner, deadlines, check-ins and recent decisions, linked to up to five recent meetings.
 
-Search in the sidebar shows text matches first, then adds up to eight related results from titles, note excerpts and summaries found with an available on-device sentence model. Nothing leaves the Mac until you choose **Ask AI** (⌘J). The exact matches remain available when macOS has no model for the query language.
+Search in the sidebar shows text matches first, then adds up to eight related results from titles, note excerpts and summaries found with an available on-device sentence model. Search runs locally. Choosing **Ask AI** (⌘J) can send meeting text to your provider. The exact matches remain available when macOS has no model for the query language.
 
 ## Commitment review
 
@@ -25,16 +24,16 @@ Search in the sidebar shows text matches first, then adds up to eight related re
 | What is late? | **For me → Overdue** | Open the source and check the agreed deadline. |
 | Who owes me an update? | **Waiting on → Person** | Read the latest matching statement or schedule a check-in. |
 | What has no owner? | **To sort → No owner** | Choose **It’s mine** or open the task to assign it. |
-| Was a date mentioned? | **To sort → Suggested date** | Accept the date or choose **No date**. |
+| Was a date mentioned? | **To sort → Suggested date** | Choose **Set due date** or **Leave without date**. |
 | What should I work on today? | **Today** | Pin a task with the sun icon. The star marks importance independently. |
 
-**Overdue** uses confirmed deadlines only. **To sort** gathers what needs one decision: **Possibly done**, **Suggested date**, a possible repeat or no owner. English and Spanish dates, relative days and unambiguous ISO dates are supported. Conditional, ambiguous or incomplete wording can be missed. Never assume a proposed date was agreed.
+**Overdue** uses confirmed deadlines only. A date suggested by AI Notes stays unconfirmed until you accept it. **To sort** gathers what needs one decision: **Possibly done**, **Suggested date**, a possible repeat or no owner. English and Spanish dates, relative days and unambiguous ISO dates are supported. Conditional, ambiguous or incomplete wording can be missed. Never assume a proposed date was agreed.
 
 A later mention in the same project can link directly to the transcript. With the organizer enabled, a shared read-only scan checks older meetings without saving assignments or sending a prompt. Saved organizer decisions take precedence. The scan can miss a paraphrase or a change outside Grañipa.
 
 - **Compare** lets you review similar tasks for the same owner and project together. The two records, due dates, follow-ups and completion states stay independent. Use **Separate** to undo.
 - **Select** completes, assigns or deletes several tasks at once. Pick them one by one, by group or all in the current list. **Undo** stays until the next bulk change or a restart. A deleted task disappears from every list, export and answer, and regenerating the notes does not bring it back. Its text stays in the local database, and deleting a meeting removes its tasks for good.
-- **Filter** narrows a list to important tasks or one project, changes the grouping and opens **All open** and **Completed**.
+- **Filter** narrows a list to important tasks or one project, changes the grouping and offers **Show all open tasks** and **Show completed tasks**.
 - Agents can still ask for work without a recent update (7 days) through `list_tasks` with `scope=review`.
 
 ## Meeting organizer

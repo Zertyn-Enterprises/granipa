@@ -20,8 +20,19 @@
 
 ## Every release
 
-1. Bump both `CFBundleShortVersionString` (display version) and `CFBundleVersion` (build number) in `Resources/Info.plist`. The build number must exceed the current appcast `sparkle:version` so Sparkle offers the update. Merge that commit to `main`, then tag the same commit. A GitHub Release without that merge leaves `git clone` and the repo homepage on the previous default-branch version, while Sparkle users already get the new zip from `releases/latest`.
-2. ```sh
+1. Update the changelog and bump both `CFBundleShortVersionString` (display version) and `CFBundleVersion` (build number) in `Resources/Info.plist`. The build number must exceed the current appcast `sparkle:version` so Sparkle offers the update. Merge that commit to `main`, then tag the same commit. A GitHub Release without that merge leaves `git clone` and the repo homepage on the previous default-branch version, while Sparkle users already get the new zip from `releases/latest`.
+2. Prepare the GitHub release notes from the first version in [the changelog](../CHANGELOG.md). Check that the heading matches the version and build in
+   `Resources/Info.plist`. Preview the notes locally before publishing.
+
+   ```sh
+   mkdir -p build
+   awk '/^## / { if (++section == 2) exit; next } section == 1' CHANGELOG.md > build/release-notes.md
+   cat build/release-notes.md
+   ```
+
+3. Build and notarize the tagged version. This step sends the archive to Apple.
+
+   ```sh
    ./Scripts/release.sh
    ```
    This builds, signs (Developer ID + hardened runtime, Sparkle framework
@@ -30,14 +41,19 @@
    (uncommitted or untracked changes), and the bundle fails hard if
    `Sparkle.framework` is missing.
    Signing requires a Developer ID Application certificate for team
-   `R4V252C833`; `Scripts/bundle.sh` validates the identity (override with
+   `R4V252C833`. `Scripts/bundle.sh` validates the identity (override with
    `CODESIGN_ID`, given as exact certificate name or hash) before building
-   and fails hard otherwise — there is no ad-hoc fallback.
-3. Publish — **the appcast must be attached to the release** so the stable
-   `releases/latest/download/appcast.xml` URL serves it:
+   and stops if the identity is missing or signing fails. It never switches
+   identities. Both debug and release bundles request timestamps from Apple.
+   Confirm that the script found `generate_appcast` and produced a fresh
+   `build/appcast.xml` before proceeding.
+4. Use the reviewed notes from step 2 in place of the script's `--generate-notes`
+   example. Attach **both the ZIP and the appcast** so the stable
+   `releases/latest/download/appcast.xml` URL serves the update.
+
    ```sh
-   gh release create vX.Y.Z 'build/Granipa-vX.Y.Z.zip' build/appcast.xml --title 'Grañipa vX.Y.Z' --generate-notes
+   gh release create vX.Y.Z 'build/Granipa-vX.Y.Z.zip' build/appcast.xml --title 'Grañipa vX.Y.Z' --notes-file build/release-notes.md
    ```
 
 Installed apps check the appcast automatically and offer "Install and Relaunch".
-People who build from source update with `git pull`.
+People who build from source need to rebuild after pulling updates.
