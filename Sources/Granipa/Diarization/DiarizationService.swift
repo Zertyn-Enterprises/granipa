@@ -40,7 +40,7 @@ enum DiarizationService {
     #endif
 
     /// The label of a line whose speaker is not known.
-    private static let unnamedSpeaker = "Them"
+    static let unnamedSpeaker = "Them"
 
     /// Only overlap an installed model load with file ASR. A manager stays
     /// confined to its job. Do not retain ML models while the notes CLI runs.
@@ -210,10 +210,7 @@ enum DiarizationService {
             rename(inferred)
         }
 
-        if !activeEmbeddings.isEmpty {
-            try? database.saveMeetingSpeakerEmbeddings(
-                meetingID: meetingID, embeddings: activeEmbeddings)
-        }
+        try? database.saveMeetingSpeakerEmbeddings(meetingID: meetingID, embeddings: activeEmbeddings)
 
         guard relabeled != systemSegments else {
             log.info("done: speaker labels unchanged, skipping DB rewrite")

@@ -54,23 +54,9 @@ struct SpeechTimeline: Sendable {
     /// of the earlier one, so a span never swallows the gap around it.
     func meetingTime(at seconds: Double, opening: Bool) -> Double {
         guard let last = ranges.indices.last else { return seconds }
-        let after = offsets.firstSortedIndex { opening ? $0 > seconds : $0 >= seconds }
+        let after = offsets.partitioningIndex { opening ? $0 > seconds : $0 >= seconds }
         let index = min(max(after - 1, 0), last)
         return min(ranges[index].lowerBound + max(0, seconds - offsets[index]), ranges[index].upperBound)
-    }
-}
-
-extension Array {
-    /// First index whose element satisfies `predicate`, in an array where all
-    /// those that do come last.
-    func firstSortedIndex(where predicate: (Element) -> Bool) -> Int {
-        var low = 0
-        var high = count
-        while low < high {
-            let middle = (low + high) / 2
-            if predicate(self[middle]) { high = middle } else { low = middle + 1 }
-        }
-        return low
     }
 }
 
@@ -103,7 +89,7 @@ struct SpeechSampleSource: AudioSampleSource {
     func copySamples(
         into destination: UnsafeMutablePointer<Float>, offset: Int, count: Int
     ) throws {
-        var index = max(offsets.firstSortedIndex { $0 > offset } - 1, 0)
+        var index = max(offsets.partitioningIndex { $0 > offset } - 1, 0)
         var copied = 0
         while copied < count, index < ranges.count {
             let skipped = offset + copied - offsets[index]
