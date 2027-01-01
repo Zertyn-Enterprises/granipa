@@ -85,6 +85,9 @@ final class MeetingProcessor {
     /// the argument says whether to create the directory.
     @ObservationIgnored private let transcriptBackups: @Sendable (Bool) throws -> URL?
     @ObservationIgnored private var pendingEnhancedWebhooks = Set<String>()
+    /// The lines the running job replaces by transcribing their audio again,
+    /// for the names they carry.
+    @ObservationIgnored private var replacedLines: [AudioChannel: [TranscriptSegment]] = [:]
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var queuedCleanups: [String: @MainActor () -> Void] = [:]
     @ObservationIgnored private var tail: Task<Void, Never>?
@@ -213,7 +216,9 @@ final class MeetingProcessor {
         queuedCleanups.removeValue(forKey: id)
         processingMeetingID = id
         workStartedAt[id] = .now
+        replacedLines = [:]
         defer {
+            replacedLines = [:]
             if processingMeetingID == id {
                 processingMeetingID = nil
                 stage = nil
@@ -239,7 +244,8 @@ final class MeetingProcessor {
         case .files(let micURL, let systemURL, let language):
             preparation = DiarizationService.prepareDuringTranscription(systemURL: systemURL)
             transcriptionStatus = await transcribe(
-                meetingID: id, micURL: micURL, systemURL: systemURL, language: language)
+                meetingID: id, micURL: micURL, systemURL: systemURL, language: language,
+                earlierPassIDs: earlierPassIDs)
         }
         let transcriptionFailed = transcriptionStatus != .succeeded
         if transcriptionFailed {
@@ -257,7 +263,9 @@ final class MeetingProcessor {
                 meetingID: id, allowCoarseTiming: false, earlierPassIDs: earlierPassIDs)
             stage = .identifyingSpeakers
             stageProgress = nil
-            await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize, preparation: preparation)
+            await diarize(
+                meetingID: id, skipLocalDiarize: skipLocalDiarize, earlierPassIDs: earlierPassIDs,
+                preparation: preparation)
             preparation?.cancel()
             preparation = nil
             stage = .writingNotes
@@ -283,7 +291,7 @@ final class MeetingProcessor {
 
     /// Returns transcription outcome (a failed channel keeps its old segments).
     private func transcribe(
-        meetingID id: String, micURL: URL, systemURL: URL, language: String
+        meetingID id: String, micURL: URL, systemURL: URL, language: String, earlierPassIDs: Set<String>
     ) async -> TranscriptionStatus {
         stage = .transcribingAudio
         stageProgress = 0
@@ -299,7 +307,15 @@ final class MeetingProcessor {
                 onChannel: { channel in
                     await self.setStage(channel == .mic ? .transcribingAudio : .transcribingCall)
                 },
-                onProgress: { _, fraction in
+                onProgress: { channel, fraction in
+                    // A finished channel's lines are replaced right after this.
+                    if fraction >= 1, let lines = try? db.fetchSegments(
+                        meetingID: id, finalOnly: true, includeWords: false)
+                    {
+                        await self.rememberReplacedLines(
+                            lines.filter { $0.channel == channel && !earlierPassIDs.contains($0.id) },
+                            in: channel)
+                    }
                     await self.setProgress(fraction)
                 },
                 vocabulary: vocabulary)
@@ -339,6 +355,12 @@ final class MeetingProcessor {
         }
     }
 
+    /// The first time counts: a second try in another language replaces lines
+    /// that nobody has named.
+    private func rememberReplacedLines(_ lines: [TranscriptSegment], in channel: AudioChannel) {
+        if replacedLines[channel] == nil { replacedLines[channel] = lines }
+    }
+
     private func setStage(_ next: Stage) {
         stage = next
         stageProgress = 0
@@ -372,12 +394,16 @@ final class MeetingProcessor {
         }
     }
 
-    private func diarize(meetingID: String, skipLocalDiarize: Bool, preparation: DiarizationService.Preparation?) async {
+    private func diarize(
+        meetingID: String, skipLocalDiarize: Bool, earlierPassIDs: Set<String>,
+        preparation: DiarizationService.Preparation?
+    ) async {
         let db = database
         let defaults = UserDefaults.standard
         let diarizationEnabled = defaults.object(forKey: "diarizationEnabled") as? Bool ?? true
         let inferNames = defaults.object(forKey: "inferSpeakerNames") as? Bool ?? true
         let providerID = LLMProviders.currentID
+        let replaced = replacedLines.values.flatMap { $0 }
 
         if skipLocalDiarize {
             if inferNames {
@@ -387,7 +413,7 @@ final class MeetingProcessor {
                             meetingID: meetingID, database: db, providerID: providerID)
                     } catch {
                         Logger(subsystem: "com.zertyn.granipa", category: "diarization")
-                            .error("name inference failed: \(error.localizedDescription, privacy: .public)")
+                            .error("name inference failed: \(DiarizationService.errorKind(error), privacy: .public)")
                     }
                 }.value
             }
@@ -402,14 +428,24 @@ final class MeetingProcessor {
                         meetingID: meetingID,
                         audioSystemPath: audioSystemPath,
                         database: db,
-                        nameInferenceProviderID: inferNames ? providerID : nil, preparation: preparation)
+                        nameInferenceProviderID: inferNames ? providerID : nil,
+                        earlierPassIDs: earlierPassIDs, replaced: replaced, preparation: preparation)
                 } catch {
                     // Best-effort: segments keep their "Them" label, but leave evidence.
                     Logger(subsystem: "com.zertyn.granipa", category: "diarization")
-                        .error("diarization failed: \(error.localizedDescription, privacy: .public)")
+                        .error("diarization failed: \(DiarizationService.errorKind(error), privacy: .public)")
                 }
             }.value
         }
+        await Task.detached(priority: .utility) {
+            do {
+                try DiarizationService.restoreNames(
+                    meetingID: meetingID, replaced: replaced, earlierPassIDs: earlierPassIDs, database: db)
+            } catch {
+                Logger(subsystem: "com.zertyn.granipa", category: "diarization")
+                    .error("keeping speaker names failed: \(DiarizationService.errorKind(error), privacy: .public)")
+            }
+        }.value
     }
 
     private func cleanSpeakerBleed(
