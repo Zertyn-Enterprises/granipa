@@ -25,33 +25,22 @@ enum DiarizationService {
     static let diarizerConfig: OfflineDiarizerConfig = {
         var config = OfflineDiarizerConfig()
         config.embedding.skipStrategy = .maskSimilarity(threshold: 0.95)
+        // The stock settings lean towards fewer voices, and put people who
+        // sound alike or speak little in one. Splitting finely is safe:
+        // VoiceGrouping joins what turns out to be the same voice. Around
+        // these values the voices found on real calls do not change.
+        config.clustering.threshold = 0.8
+        config.clustering.warmStartFa = 0.4
+        // Short answers and talk over someone else are speech too.
+        config.embedding.minSegmentDurationSeconds = 0
+        config.postProcessing.exclusiveSegments = false
+        config.exposeChunkEmbeddings = true
         return config
     }()
     #endif
 
-    /// Normalizes raw diarizer IDs (e.g. FluidAudio's `"S1"`, `"SPEAKER_01"`)
-    /// so `SpeakerMapping` displays `"Speaker 1"` instead of `"Speaker S1"`.
-    static func normalizeSpeakerID(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return raw }
-        let lower = trimmed.lowercased()
-        let stripped: Substring
-        if lower.hasPrefix("speaker_") {
-            stripped = trimmed.dropFirst(8)
-        } else if lower.hasPrefix("speaker ") {
-            stripped = trimmed.dropFirst(8)
-        } else if lower.hasPrefix("s"), trimmed.count > 1,
-            trimmed.dropFirst().allSatisfy(\.isNumber)
-        {
-            stripped = trimmed.dropFirst(1)
-        } else {
-            return trimmed
-        }
-        if let number = Int(stripped), number >= 0 {
-            return "\(number)"
-        }
-        return stripped.isEmpty ? trimmed : String(stripped)
-    }
+    /// The label of a line whose speaker is not known.
+    private static let unnamedSpeaker = "Them"
 
     /// Only overlap an installed model load with file ASR. A manager stays
     /// confined to its job. Do not retain ML models while the notes CLI runs.
@@ -100,11 +89,61 @@ enum DiarizationService {
         #endif
     }
 
+    #if canImport(FluidAudio)
+    /// The people heard on a recording, with their turns in meeting time.
+    static func voices(
+        audioURL: URL, segments: [TranscriptSegment], firstNumber: Int = 1,
+        preparation: Preparation? = nil
+    ) async throws -> [Voice] {
+        let manager = OfflineDiarizerManager(config: diarizerConfig)
+        if let models = await preparation?.take()?.value {
+            manager.initialize(models: models)
+        } else {
+            try await manager.prepareModels()
+        }
+        log.info("models ready, processing audio")
+        let sampleRate = diarizerConfig.segmentation.sampleRate
+        let (recording, loadSeconds) = try AudioSourceFactory().makeDiskBackedSource(
+            from: audioURL, targetSampleRate: sampleRate)
+        defer { recording.cleanup() }
+        let timeline = SpeechTimeline(
+            segments: segments, recordingDuration: Double(recording.sampleCount) / Double(sampleRate))
+        let speech = SpeechSampleSource(recording: recording, timeline: timeline, sampleRate: sampleRate)
+        guard speech.sampleCount > 0 else { return [] }
+        let result = try await manager.process(audioSource: speech, audioLoadingSeconds: loadSeconds)
+        return VoiceGrouping.voices(
+            spans: result.segments.map {
+                SpeakerSpan(
+                    speakerID: $0.speakerId,
+                    start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds))
+            },
+            samples: (result.chunkEmbeddings ?? []).map {
+                VoiceSample(
+                    cluster: $0.speakerId, start: $0.startTimeSeconds, end: $0.endTimeSeconds,
+                    embedding: $0.embedding256)
+            },
+            firstNumber: firstNumber
+        ).map { voice in
+            Voice(
+                id: voice.id, embedding: voice.embedding,
+                spans: voice.spans.map {
+                    SpeakerSpan(
+                        speakerID: $0.speakerID,
+                        start: timeline.meetingTime(at: $0.start, opening: true),
+                        end: timeline.meetingTime(at: $0.end, opening: false))
+                })
+        }
+    }
+    #endif
+
+    /// `earlierPassIDs` are the lines the meeting had before this recording:
+    /// their times restart at zero too, so its audio says nothing about them.
     static func diarize(
         meetingID: String,
         audioSystemPath: String?,
         database: AppDatabase,
         nameInferenceProviderID: String?,
+        earlierPassIDs: Set<String> = [],
         preparation: Preparation? = nil
     ) async throws {
         guard
@@ -117,73 +156,58 @@ enum DiarizationService {
 
         #if canImport(FluidAudio)
         let allSegments = try database.fetchSegments(meetingID: meetingID, finalOnly: true)
-        let systemSegments = allSegments.filter { $0.channel == .system }
+        // Lines that already carry a name got it from an earlier pass or by
+        // hand; only the unnamed ones are this recording's to settle.
+        let recorded = allSegments.filter { $0.channel == .system && !earlierPassIDs.contains($0.id) }
+        let systemSegments = recorded.filter { $0.speaker == unnamedSpeaker }
         guard !systemSegments.isEmpty else {
-            log.info("skipped: no system transcript segments")
+            log.info("skipped: no unnamed system transcript segments")
             return
         }
 
         log.info("starting: \(systemSegments.count) system segments")
-        // Scope OfflineDiarizerManager so its CoreML models are released before
-        // spawning an external LLM CLI for speaker-name inference.
-        let (spans, rawEmbeddings): ([SpeakerSpan], [String: [Float]]) = try await {
-            let manager = OfflineDiarizerManager(config: diarizerConfig)
-            if let models = await preparation?.take()?.value {
-                manager.initialize(models: models)
-            } else {
-                try await manager.prepareModels()
+        // Numbers used by an earlier recording of this meeting are taken.
+        let lastNumber = allSegments.compactMap { segment in
+            segment.speaker.hasPrefix("Speaker ") ? Int(segment.speaker.dropFirst(8)) : nil
+        }.max() ?? 0
+        // `voices` releases its CoreML models before an external LLM CLI is
+        // spawned for speaker-name inference.
+        let voices = try await voices(
+            audioURL: URL(fileURLWithPath: path), segments: recorded,
+            firstNumber: lastNumber + 1, preparation: preparation)
+        log.info("found \(voices.filter { $0.id != nil }.count) distinct speakers")
+        var relabeled = SpeakerMapping.relabel(segments: systemSegments, spans: voices.flatMap(\.spans))
+        var activeEmbeddings: [String: [Float]] = [:]
+        for voice in voices {
+            if let id = voice.id { activeEmbeddings["Speaker \(id)"] = voice.embedding }
+        }
+        func rename(_ names: [String: String]) {
+            for (label, name) in names {
+                if let vector = activeEmbeddings.removeValue(forKey: label) { activeEmbeddings[name] = vector }
             }
-            log.info("models ready, processing audio")
-            let result = try await manager.process(URL(fileURLWithPath: path))
-            let speakerIDs = Set(result.segments.map(\.speakerId))
-            log.info("found \(result.segments.count) spans, \(speakerIDs.count) distinct speakers")
-            let spans = result.segments.map {
-                SpeakerSpan(
-                    speakerID: normalizeSpeakerID($0.speakerId),
-                    start: Double($0.startTimeSeconds),
-                    end: Double($0.endTimeSeconds))
-            }
-            var embeddings: [String: [Float]] = [:]
-            if let db = result.speakerDatabase {
-                for (rawID, vector) in db {
-                    let label = "Speaker \(normalizeSpeakerID(rawID))"
-                    let norm = VoiceprintMath.normalized(vector)
-                    if !norm.isEmpty, embeddings[label] == nil {
-                        embeddings[label] = norm
-                    }
-                }
-            }
-            return (spans, embeddings)
-        }()
-        var relabeled = SpeakerMapping.relabel(segments: systemSegments, spans: spans)
-        var activeEmbeddings = rawEmbeddings
+        }
 
         // Match remembered voiceprints before calling the LLM so known speakers
         // are named instantly with zero extra tokens.
         if !activeEmbeddings.isEmpty, let known = try? database.fetchVoiceprints(), !known.isEmpty {
             let matched = VoiceprintMath.match(meetingEmbeddings: activeEmbeddings, known: known)
-            if !matched.isEmpty {
-                log.info("voiceprints matched \(matched.count) speaker(s)")
-                relabeled = SpeakerMapping.applyNames(matched, to: relabeled)
-                for (oldLabel, name) in matched {
-                    if let vec = activeEmbeddings.removeValue(forKey: oldLabel) {
-                        activeEmbeddings[name] = vec
-                    }
-                }
-            }
+            log.info("voiceprints matched \(matched.count) speaker(s)")
+            relabeled = SpeakerMapping.applyNames(matched, to: relabeled)
+            rename(matched)
         }
 
         if let providerID = nameInferenceProviderID {
+            let settled = Set(systemSegments.map(\.id))
             let (named, inferred) = await applyNames(
                 providerID: providerID,
-                systemSegments: relabeled,
-                allSegments: allSegments)
+                to: relabeled,
+                context: allSegments.filter { !settled.contains($0.id) })
             relabeled = named
-            for (oldLabel, name) in inferred {
-                guard let vec = activeEmbeddings.removeValue(forKey: oldLabel) else { continue }
-                activeEmbeddings[name] = vec
-                try? database.enrollVoiceprint(name: name, vector: vec)
+            for (label, name) in inferred {
+                guard let vector = activeEmbeddings[label] else { continue }
+                try? database.enrollVoiceprint(name: name, vector: vector)
             }
+            rename(inferred)
         }
 
         if !activeEmbeddings.isEmpty {
@@ -195,14 +219,20 @@ enum DiarizationService {
             log.info("done: speaker labels unchanged, skipping DB rewrite")
             return
         }
-        let finalSpeakers = Set(relabeled.map(\.speaker))
-        log.info("done: speakers now \(finalSpeakers.sorted().joined(separator: ", "), privacy: .public)")
+        let speakers = Set(relabeled.map(\.speaker)).subtracting([unnamedSpeaker])
+        log.info("done: \(speakers.count) speakers, \(speakers.filter { !$0.hasPrefix("Speaker ") }.count) named")
         try persistPreservingManualEdits(
             meetingID: meetingID,
             original: systemSegments,
             relabeled: relabeled,
             database: database)
         #endif
+    }
+
+    /// What failed, without the message, which may quote the meeting.
+    static func errorKind(_ error: any Error) -> String {
+        let kind = Mirror(reflecting: error).children.first?.label
+        return String(describing: type(of: error)) + (kind.map { ".\($0)" } ?? "")
     }
 
     /// Name Muse/local "Speaker A" labels without running FluidAudio again.
@@ -216,8 +246,8 @@ enum DiarizationService {
         guard !systemSegments.isEmpty else { return }
         let (relabeled, _) = await applyNames(
             providerID: providerID,
-            systemSegments: systemSegments,
-            allSegments: allSegments)
+            to: systemSegments,
+            context: allSegments.filter { $0.channel == .mic })
         guard relabeled != systemSegments else { return }
         try persistPreservingManualEdits(
             meetingID: meetingID,
@@ -226,43 +256,44 @@ enum DiarizationService {
             database: database)
     }
 
-    /// Applies relabelled speakers onto the freshest DB rows so a manual rename
-    /// done while diarization/LLM ran is not overwritten.
-    private static func persistPreservingManualEdits(
+    /// Swaps each line for its relabelled pieces, except those renamed or
+    /// edited while diarization and the LLM ran.
+    static func persistPreservingManualEdits(
         meetingID: String,
         original: [TranscriptSegment],
         relabeled: [TranscriptSegment],
         database: AppDatabase
     ) throws {
-        let current = try database.fetchSegments(meetingID: meetingID, finalOnly: true)
-            .filter { $0.channel == .system }
-        let originalByID = Dictionary(uniqueKeysWithValues: original.map { ($0.id, $0.speaker) })
-        let relabeledByID = Dictionary(uniqueKeysWithValues: relabeled.map { ($0.id, $0.speaker) })
-        var changed = false
-        let merged = current.map { segment -> TranscriptSegment in
-            guard let origSpeaker = originalByID[segment.id],
-                let newSpeaker = relabeledByID[segment.id],
-                segment.speaker == origSpeaker,
-                newSpeaker != origSpeaker
-            else { return segment }
-            changed = true
-            var copy = segment
-            copy.speaker = newSpeaker
-            return copy
+        // The first piece of a line keeps its ID; the rest follow it.
+        let originalIDs = Set(original.map(\.id))
+        var pieces: [String: [TranscriptSegment]] = [:]
+        var lineID = ""
+        for piece in relabeled {
+            if originalIDs.contains(piece.id) { lineID = piece.id }
+            pieces[lineID, default: []].append(piece)
         }
-        guard changed else { return }
-        try database.replaceSegments(meetingID: meetingID, channel: .system, with: merged)
+        let changed = original.filter { pieces[$0.id] != nil && pieces[$0.id] != [$0] }
+        // The swap is refused when a line changes between the read and the
+        // write; reading again drops that line from it.
+        for _ in 0..<5 {
+            let current = Set(try database.fetchSegments(meetingID: meetingID, finalOnly: true))
+            let untouched = changed.filter(current.contains)
+            guard !untouched.isEmpty else { return }
+            if try database.replaceSegments(untouched, with: untouched.flatMap { pieces[$0.id] ?? [$0] }) {
+                return
+            }
+        }
+        log.error("speaker labels not saved: the transcript kept changing")
     }
 
     private static func applyNames(
         providerID: String,
-        systemSegments: [TranscriptSegment],
-        allSegments: [TranscriptSegment]
+        to systemSegments: [TranscriptSegment],
+        context: [TranscriptSegment]
     ) async -> ([TranscriptSegment], [String: String]) {
         let labels = Set(systemSegments.map(\.speaker)).filter { $0.hasPrefix("Speaker ") }.sorted()
         guard !labels.isEmpty else { return (systemSegments, [:]) }
-        let micSegments = allSegments.filter { $0.channel == .mic }
-        let transcript = EnhancementService.transcriptText(segments: micSegments + systemSegments)
+        let transcript = EnhancementService.transcriptText(segments: context + systemSegments)
         let prompt = SpeakerMapping.nameInferencePrompt(
             transcript: transcript, speakerLabels: labels)
         let raw: String
@@ -270,10 +301,12 @@ enum DiarizationService {
             raw = try await LLMService.generate(
                 providerID: providerID, prompt: prompt, fast: true, timeout: 60)
         } catch {
-            log.warning("name inference skipped: \(error.localizedDescription, privacy: .public)")
+            // The message can quote the reply, and with it names and sentences.
+            log.warning("name inference skipped: \(errorKind(error), privacy: .public)")
             return (systemSegments, [:])
         }
-        let names = SpeakerMapping.parseNames(raw, speakerLabels: labels)
+        let names = SpeakerMapping.parseNames(
+            raw, speakerLabels: labels, taken: Set(systemSegments.map(\.speaker)))
         log.info("name inference: \(names.count)/\(labels.count) labels named")
         return (SpeakerMapping.applyNames(names, to: systemSegments), names)
     }
