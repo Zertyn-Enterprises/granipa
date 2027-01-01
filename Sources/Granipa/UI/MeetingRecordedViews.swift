@@ -206,6 +206,51 @@ struct MeetingActionItemsView: View {
     }
 }
 
+/// Whom a new name reaches. Settled when the alert opens, so that renaming
+/// does what the alert says.
+struct SpeakerRename: Equatable {
+    let line: TranscriptSegment
+    /// Once the call has any voice told apart or named, the lines left without
+    /// a name may be different people's: naming one says nothing of the rest.
+    let onlyThisLine: Bool
+
+    init(_ line: TranscriptSegment, in segments: [TranscriptSegment]) {
+        self.line = line
+        onlyThisLine = line.speaker == DiarizationService.unnamedSpeaker && Self.hasVoicesApart(segments)
+    }
+
+    static func hasVoicesApart(_ segments: [TranscriptSegment]) -> Bool {
+        segments.contains { $0.channel == .system && $0.speaker != DiarizationService.unnamedSpeaker }
+    }
+
+    var scope: String {
+        onlyThisLine
+            ? "Applies only to this line. The other lines without a name may be someone else’s."
+            : "Applies to every line by this speaker in the meeting."
+    }
+
+    /// Processing includes time in the queue and, after the last rewrite,
+    /// writing notes and organizing the meeting.
+    static func canRename(status: MeetingStatus, stage: MeetingProcessor.Stage?) -> Bool {
+        switch stage {
+        case .transcribingAudio, .transcribingCall, .identifyingSpeakers: false
+        case .writingNotes, .organizing: status != .recording
+        case nil: status == .ready
+        }
+    }
+
+    /// Recheck at confirmation: transcription may have started with the alert
+    /// open. Nil means the edit was blocked, true means a voice was remembered.
+    func apply(_ name: String, in database: AppDatabase, stage: MeetingProcessor.Stage? = nil) throws -> Bool? {
+        guard let meeting = try database.fetchMeeting(id: line.meetingID),
+            Self.canRename(status: meeting.status, stage: stage)
+        else { return nil }
+        return try database.renameSpeakerAndEnrollVoiceprint(
+            meetingID: line.meetingID, from: line.speaker, to: name,
+            onlyLineID: onlyThisLine ? line.id : nil)
+    }
+}
+
 struct MeetingTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -231,7 +276,7 @@ struct MeetingTranscriptView: View {
     @Binding var speakerFilter: String?
     @Binding var scrollToSegmentID: String?
     var jumpHighlightQuery: String = ""
-    let onRename: (String) -> Void
+    let onRename: ((TranscriptSegment) -> Void)?
     var audioUsable = true
     let onRetry: () -> Void
     /// Set when the saved audio can be transcribed again.
@@ -350,6 +395,7 @@ struct MeetingTranscriptView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(displayRows) { entry in
                             let segment = entry.segment
+                            let rename = onRename.map { action in { action(segment) } }
                             SegmentRow(
                                 segment: segment,
                                 isCurrent: currentIDs.contains(segment.id),
@@ -362,15 +408,12 @@ struct MeetingTranscriptView: View {
                                 onSeekToSeconds: (live == nil && canPlay)
                                     ? { secs in start(segment, at: secs, play: true) }
                                     : nil,
-                                onRenameSpeaker: live == nil
-                                    ? { onRename(segment.speaker) } : nil
+                                onRenameSpeaker: rename
                             )
                             .id(segment.id)
                             .contextMenu {
-                                if live == nil {
-                                    Button("Rename \"\(segment.speaker)\"…") {
-                                        onRename(segment.speaker)
-                                    }
+                                if let rename {
+                                    Button("Rename \"\(segment.speaker)\"…", action: rename)
                                 }
                             }
                         }
@@ -459,7 +502,7 @@ struct MeetingTranscriptView: View {
                 .foregroundStyle(Theme.textPrimary.opacity(0.9))
                 .lineLimit(2)
             Spacer(minLength: 8)
-            Button("Re-transcribe in \(suggestedName)") {
+            Button("Re-transcribe in \(suggestedName)…") {
                 onRetranscribe(suggested)
             }
             .font(.system(size: 12, weight: .semibold))

@@ -17,7 +17,7 @@ struct SegmentRow: View {
 
     private var speakerColor: Color {
         if segment.channel == .mic { return Theme.channelMe }
-        if segment.speaker == "Them" { return Theme.textSecondary }
+        if segment.speaker == DiarizationService.unnamedSpeaker { return Theme.textSecondary }
         return Theme.avatarColor(for: segment.speaker)
     }
 

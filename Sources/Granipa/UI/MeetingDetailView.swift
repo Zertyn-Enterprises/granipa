@@ -73,7 +73,8 @@ struct MeetingDetailView: View {
     /// Whether some track can be transcribed. Nil while it is being checked.
     @State private var audioUsable: Bool?
     @State private var missingAudio: String?
-    @State private var renamingSpeaker: String?
+    @State private var canRecord = false
+    @State private var renaming: SpeakerRename?
     @State private var askMessageCount = 0
     @State private var renameSpeakerTo = ""
     @State private var playback = MeetingPlaybackController()
@@ -171,10 +172,16 @@ struct MeetingDetailView: View {
         }()
         let canRetranscribe = app.canTranscribeAgain(fresh, hasAudio: audioUsable == true)
         let audioKey = "\(fresh.audioMicPath ?? "")|\(fresh.audioSystemPath ?? "")|\(fresh.status.rawValue)"
+        let textReady = !liveStage && live == nil && SpeakerRename.canRename(
+            status: fresh.status, stage: app.processingStage(for: meeting.id))
         let needsTranscript = !liveStage && (tab == .transcript || tab == .ask)
+        // Reload the final speaker labels as soon as notes start, even though
+        // the meeting's status is still processing.
         let segmentTaskKey = needsTranscript
-            ? "\(live != nil)-\(fresh.status.rawValue)-\(app.transcriptRevisions[meeting.id] ?? 0)"
+            ? "\(live != nil)-\(textReady)-\(app.transcriptRevisions[meeting.id] ?? 0)"
             : nil
+        let canRename = textReady && requestedTranscript == segmentTaskKey && transcript.phase == .loaded
+        let rename: ((TranscriptSegment) -> Void)? = canRename ? { line in beginRename(line) } : nil
 
         VStack(spacing: 0) {
             header(
@@ -218,21 +225,13 @@ struct MeetingDetailView: View {
                         speakerFilter: $speakerFilter,
                         scrollToSegmentID: $scrollToSegmentID,
                         jumpHighlightQuery: jumpHighlightQuery,
-                        onRename: { speaker in
-                            renameSpeakerTo = speaker
-                            renamingSpeaker = speaker
-                        },
+                        onRename: rename,
                         audioUsable: audioUsable != false,
                         onRetry: { loadSegments() },
                         onTranscribeAgain: canRetranscribe
                             ? { Task { await app.transcribeAgain(meetingID: meeting.id) } } : nil,
                         onTranscribeAgainWithLanguage: canRetranscribe
-                            ? { localeID in
-                                Task {
-                                    await app.transcribeAgain(
-                                        meetingID: meeting.id, language: localeID)
-                                }
-                            } : nil)
+                            ? { pendingRetranscribeLocale = $0 } : nil)
                 case .ask:
                     if transcript.segments.isEmpty, case .failed = transcript.phase {
                         InlineNoticeBanner(
@@ -268,6 +267,12 @@ struct MeetingDetailView: View {
             requestedTranscript = segmentTaskKey
             loadSegments()
         }
+        .task(id: "\(audioKey)|\(app.transcriptRevisions[meeting.id] ?? 0)") {
+            guard let db = app.database else { return }
+            let found = await TaskSupport.runDetached { (try? db.canRecord(into: fresh)) ?? false }
+            guard !Task.isCancelled else { return }
+            canRecord = found
+        }
         .task(id: audioKey) {
             reloadPlayback(for: fresh)
             let micPath = fresh.audioMicPath
@@ -294,6 +299,12 @@ struct MeetingDetailView: View {
             } else if sysPath != nil && !exists.system {
                 missingAudio = "System track unavailable."
                     + (exists.usable ? " Playback and re-transcription can only use the microphone." : "")
+            }
+        }
+        .onChange(of: textReady) { _, ready in
+            if !ready {
+                renaming = nil
+                requestedTranscript = nil
             }
         }
         .onChange(of: fresh) { _, stored in
@@ -351,37 +362,15 @@ struct MeetingDetailView: View {
         .alert(
             "Rename speaker",
             isPresented: Binding(
-                get: { renamingSpeaker != nil },
-                set: { if !$0 { renamingSpeaker = nil } })
-        ) {
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } }),
+            presenting: renaming
+        ) { rename in
             TextField("Name", text: $renameSpeakerTo)
-            Button("Rename") {
-                if let from = renamingSpeaker, let db = app.database {
-                    let to = renameSpeakerTo.trimmingCharacters(in: .whitespaces)
-                    if !to.isEmpty, to != from {
-                        let remembered: Bool
-                        do {
-                            remembered = try db.renameSpeakerAndEnrollVoiceprint(
-                                meetingID: meeting.id, from: from, to: to)
-                        } catch {
-                            app.loadError = "Couldn’t rename this speaker. \(error.localizedDescription)"
-                            renamingSpeaker = nil
-                            return
-                        }
-                        speakerFilter = TranscriptQuery.remappedSpeakerFilter(
-                            speakerFilter, from: from, to: to)
-                        app.noteSpeakerRenamed()
-                        loadSegments()
-                        if remembered {
-                            ToastController.shared.show("Renamed to \(to) · voice remembered")
-                        }
-                    }
-                }
-                renamingSpeaker = nil
-            }
-            Button("Cancel", role: .cancel) { renamingSpeaker = nil }
-        } message: {
-            Text("Applies to every line by this speaker in the meeting.")
+            Button("Rename") { apply(rename) }
+            Button("Cancel", role: .cancel) {}
+        } message: { rename in
+            Text(rename.scope)
         }
         .alert("Transcribe this recording again?", isPresented: $confirmTranscribeAgain) {
             Button("Transcribe again") {
@@ -389,7 +378,7 @@ struct MeetingDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The transcript, speaker names, and AI notes are made again from the saved audio.")
+            Text(Self.retranscriptionWarning)
         }
         .alert(
             pendingRetranscribeTitle,
@@ -410,11 +399,41 @@ struct MeetingDetailView: View {
             }
             Button("Cancel", role: .cancel) { pendingRetranscribeLocale = nil }
         } message: { _ in
-            Text("Re-transcribing rebuilds the transcript and AI notes from the saved audio using the chosen language.")
+            Text(Self.retranscriptionWarning)
         }
         .sheet(isPresented: $showOrganizer) { OrganizerView(meetingID: meeting.id) }
         .sheet(item: $taskDraft) { TaskEditor(draft: $0) }
         .meetingDeletionConfirmation($deletingMeetingID)
+    }
+
+    static let retranscriptionWarning =
+        "The transcript, speaker names, and AI notes are made again from the saved audio."
+
+    private func beginRename(_ line: TranscriptSegment) {
+        guard SpeakerRename.canRename(status: freshMeeting.status, stage: app.processingStage(for: meeting.id))
+        else { return }
+        renameSpeakerTo = line.speaker
+        renaming = SpeakerRename(line, in: transcript.segments)
+    }
+
+    private func apply(_ rename: SpeakerRename) {
+        let from = rename.line.speaker
+        let to = renameSpeakerTo.trimmingCharacters(in: .whitespaces)
+        guard let db = app.database, !to.isEmpty, to != from else { return }
+        do {
+            let stage = app.processingStage(for: rename.line.meetingID)
+            guard let remembered = try rename.apply(to, in: db, stage: stage) else { return }
+            if !rename.onlyThisLine {
+                speakerFilter = TranscriptQuery.remappedSpeakerFilter(speakerFilter, from: from, to: to)
+            }
+            app.noteSpeakerRenamed()
+            loadSegments()
+            if remembered {
+                ToastController.shared.show("Renamed to \(to) · voice remembered")
+            }
+        } catch {
+            app.loadError = "Couldn’t rename this speaker. \(error.localizedDescription)"
+        }
     }
 
     private var pendingRetranscribeTitle: String {
@@ -535,7 +554,7 @@ struct MeetingDetailView: View {
                             .granipaSecondaryControl()
                             .help("Project, related notes and follow-ups found for this meeting")
                         }
-                        if !fresh.hasAudio, tab == .notes {
+                        if canRecord, tab == .notes {
                             headerIconButton("record.circle", help: app.recordBlocked ?? "Record into this note") {
                                 flushPendingSave()
                                 if !saveFailed { app.startRecording(meetingID: meeting.id) }
@@ -590,7 +609,7 @@ struct MeetingDetailView: View {
             }
 
             if !liveStage {
-                if fresh.hasAudio || tab != .notes {
+                if fresh.hasAudio || canRecord && tab != .notes {
                     MeetingPlaybackBar(playback: playback, meeting: fresh)
                         .padding(.top, 2)
                 }
