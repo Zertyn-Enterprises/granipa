@@ -106,7 +106,7 @@ AI Notes 会筛选出会议结束时仍需完成的事项。打开 **Tasks**，�
 
 ## 安装与更新
 
-在搭载 Apple 芯片且运行 macOS 26 或更高版本的 Mac 上，从[最新公开版](https://github.com/Zertyn-Enterprises/granipa/releases/latest)下载 ZIP，解压后将 **Grañipa.app** 拖入“应用程序”。可在菜单栏中点 **Check for Updates…** 检查更新。
+在搭载 Apple 芯片且运行 macOS 26 或更高版本的 Mac 上，从[最新公开版](https://github.com/Zertyn-Enterprises/granipa/releases/latest)下载 ZIP，解压后将 **Grañipa.app** 拖入“应用程序”。下载的应用已使用 Developer ID 签名并经过 Apple 公证。可在菜单栏中点 **Check for Updates…** 检查更新。
 
 录音、Apple 转写、本地说话人分离、听写和 Mac 实用工具均**无需安装 AI 命令行工具**。首次使用时可能需要下载 Apple 语音识别模型和 FluidAudio 说话人分离模型。
 
@@ -200,7 +200,7 @@ python3 Tests/Shell/test_bundle_signing.py
 
 **转写为空，或只能看到自己的发言怎么办？**
 
-在 **Settings → Permissions** 检查 **Microphone** 和 **System Audio Recording**，按提示点 **Check** 或 **Open Settings**。如果缺少对方的声音，在系统设置的“隐私与安全性”中检查“屏幕与系统录音”权限，然后在通话有声音时重新开始录制。如果已有录音，请查看 **Languages on this Mac**，语言有误时用 **Re-transcribe in…** 重新转写。
+在 **Settings → Permissions** 检查 **Microphone** 和 **System Audio Recording**，按提示点 **Check** 或 **Open Settings**。如果缺少对方的声音，在系统设置的“隐私与安全性”中检查“屏幕与系统录音”权限，然后在通话有声音时重新开始录制。如果更换签名证书后权限卡住，可运行 `tccutil reset AudioCapture com.zertyn.granipa` 重置音频捕获权限，再录制一次重新授权。如果已有录音，请查看 **Languages on this Mac**，语言有误时用 **Re-transcribe in…** 重新转写。
 
 **连接 Claude、ChatGPT、Gemini 或 Grok 需要 API 密钥吗？**
 
