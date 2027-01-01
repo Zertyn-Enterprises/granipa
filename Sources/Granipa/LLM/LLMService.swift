@@ -1,6 +1,58 @@
 import Foundation
 import Synchronization
 
+/// The only failure information kept by the app. Neither the wording nor
+/// the identity of a failure depends on a program's diagnostic.
+struct AIFailure: Hashable, Sendable {
+    enum Kind: String, Sendable {
+        case missing, signedOut, timedOut, empty, stopped, unknownProvider, local
+    }
+
+    let providerID: String
+    let kind: Kind
+
+    init(providerID: String, kind: Kind) {
+        self.providerID = providerID
+        self.kind = kind
+    }
+
+    init(_ error: Error, providerID: String) {
+        self.providerID = providerID
+        kind = switch error as? LLMError {
+        case .executableNotFound: .missing
+        case .signedOut: .signedOut
+        case .terminated: .timedOut
+        case .emptyOutput: .empty
+        case .nonZeroExit, .crashed: .stopped
+        case .unknownProvider: .unknownProvider
+        case nil: .local
+        }
+    }
+
+    var needsSetup: Bool { kind == .missing || kind == .signedOut }
+
+    var message: String {
+        let name = LLMProviders.shortName(providerID)
+        switch kind {
+        case .missing:
+            return "\(name) isn’t installed on this Mac. Install it or choose another AI in Settings → AI."
+        case .signedOut:
+            let hint = LLMProviders.spec(id: providerID)?.loginHint ?? "Open it in Terminal to sign in."
+            return "\(name) isn’t signed in. \(hint) You can also choose another AI in Settings → AI."
+        case .timedOut:
+            return "\(name) took too long to answer. Try again or choose a faster model in Settings → AI."
+        case .empty:
+            return "\(name) didn’t answer. Try again. If it keeps happening, test it in Settings → AI."
+        case .stopped:
+            return "\(name) stopped before finishing. Try again or test it in Settings → AI."
+        case .unknownProvider:
+            return "The chosen AI isn’t available. Choose another one in Settings → AI."
+        case .local:
+            return "Something went wrong on this Mac. Try again. If it keeps happening, quit Grañipa and open it again."
+        }
+    }
+}
+
 enum LLMService {
     static func generate(
         providerID: String,
@@ -23,8 +75,8 @@ enum LLMService {
             onDelta: nil)
     }
 
-    /// Streams assistant text deltas via `onDelta` as the CLI prints them and
-    /// returns the complete trimmed final answer.
+    /// Streams identified assistant text as it arrives. Plain text is delivered
+    /// once the program has confirmed success.
     static func stream(
         providerID: String,
         prompt: String,
@@ -61,34 +113,35 @@ enum LLMService {
         guard let spec = LLMProviders.spec(id: providerID) else {
             throw LLMError.unknownProvider(providerID)
         }
-        guard let executable = LLMProviders.resolveExecutable(named: spec.executableName) else {
+        guard let executable = LLMProviders.resolveExecutable(named: spec.executableName, useCache: false) else {
             throw LLMError.executableNotFound(spec.executableName)
         }
 
-        let resolved = spec.resolvedArguments(
+        var resolved = spec.resolvedArguments(
             streaming: streaming, fast: fast, model: model, effort: effort, speedTier: speedTier)
         let fallback = spec.fallbackArguments(model: model)
-        do {
-            return try await execute(
-                executable: executable,
-                spec: spec,
-                templateArgs: resolved.args,
-                format: resolved.format,
-                prompt: prompt,
-                timeout: timeout,
-                onDelta: onDelta)
-        } catch LLMError.nonZeroExit(_, let detail)
-            where resolved.args != fallback && looksLikeUnsupportedFlag(detail)
-        {
-            // Automatic fallback for older installed CLI versions that lack newer fast/stream flags.
-            return try await execute(
-                executable: executable,
-                spec: spec,
-                templateArgs: fallback,
-                format: .plainText,
-                prompt: prompt,
-                timeout: timeout,
-                onDelta: onDelta)
+        while true {
+            do {
+                return try await execute(
+                    executable: executable,
+                    spec: spec,
+                    templateArgs: resolved.args,
+                    format: resolved.format,
+                    prompt: prompt,
+                    timeout: timeout,
+                    onDelta: onDelta)
+            } catch LLMError.nonZeroExit(let code, let detail) {
+                if code == spec.signedOutExitCode { throw LLMError.signedOut(detail) }
+                if resolved.args != fallback && looksLikeUnsupportedFlag(detail) {
+                    // Older versions can reject the fast/stream flags. Retry once.
+                    resolved = (fallback, .plainText)
+                    continue
+                }
+                if await LLMProviders.isSignedIn(spec, executable: executable) == false {
+                    throw LLMError.signedOut(detail)
+                }
+                throw LLMError.nonZeroExit(code, detail)
+            }
         }
     }
 
@@ -132,7 +185,9 @@ enum LLMService {
 
         let decoderBox = StreamDecoderBox(format: format)
         let chunkHandler: (@Sendable (String) -> Void)?
-        if let onDelta {
+        // Plain stdout can be a diagnostic until the process exits successfully.
+        // Structured streams identify assistant text separately from errors.
+        if let onDelta, format == .ndjson {
             chunkHandler = { rawChunk in
                 let delta = decoderBox.push(rawChunk)
                 if !delta.isEmpty { onDelta(delta) }
@@ -154,10 +209,7 @@ enum LLMService {
             !fromFile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             text = fromFile
-            if let onDelta, !decoderBox.hasEmitted {
-                onDelta(fromFile)
-            }
-        } else if onDelta != nil {
+        } else if format == .ndjson {
             let (tail, assembled) = decoderBox.finish(rawStdout: output.stdout)
             if !tail.isEmpty { onDelta?(tail) }
             text = assembled
@@ -167,6 +219,7 @@ enum LLMService {
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LLMError.emptyOutput }
+        if format == .plainText { onDelta?(text) }
         return trimmed
     }
 
@@ -196,7 +249,6 @@ enum LLMService {
 private final class StreamDecoderBox: Sendable {
     private let storage: Mutex<LLMStreamDecoder>
     init(format: LLMStreamFormat) { storage = Mutex(LLMStreamDecoder(format: format)) }
-    var hasEmitted: Bool { storage.withLock(\.hasEmitted) }
     func push(_ chunk: String) -> String { storage.withLock { $0.push(chunk) } }
     func finish(rawStdout: String) -> (String, String) {
         storage.withLock { ($0.finish(), $0.finalText(rawStdout: rawStdout)) }
@@ -211,8 +263,6 @@ struct LLMStreamDecoder: Sendable {
     private var emitted = ""
     private var fallbackResult = ""
     private var sawJSONEvent = false
-
-    var hasEmitted: Bool { !emitted.isEmpty }
 
     init(format: LLMStreamFormat) {
         self.format = format
@@ -285,6 +335,7 @@ struct LLMStreamDecoder: Sendable {
                 if !joined.isEmpty { fallbackResult = joined }
             }
         case "result":
+            guard obj["is_error"] as? Bool != true, obj["status"] as? String != "error" else { return "" }
             if let result = obj["result"] as? String, !result.isEmpty {
                 fallbackResult = result
             }

@@ -143,10 +143,10 @@ import Testing
     }
 
     @MainActor
-    @Test func enhancementFailureMessageRecognizesNotLoggedInWithProviderHint() {
+    @Test func aFailedRequestAloneCannotEstablishSignInStatus() {
         let error = LLMError.nonZeroExit(1, "Error: Not logged in. Please authenticate.")
-        let message = MeetingProcessor.enhancementFailureMessage(error, providerID: "grok")
-        #expect(message.contains("grok login"))
+        let message = AIFailure(error, providerID: "grok").message
+        #expect(!message.contains("grok login"))
         #expect(message.contains("Settings → AI"))
     }
 

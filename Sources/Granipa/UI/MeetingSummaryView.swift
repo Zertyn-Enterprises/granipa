@@ -51,12 +51,29 @@ struct MeetingSummaryView: View {
     @State private var emailExpanded = false
     @State private var showsDone = false
     @State private var draft: TaskDraft?
+    @State private var scroll = ScrollPosition(edge: .top)
     /// Unknown until the database answers.
     @State private var hasTranscript: Bool?
 
     private var isEnhancing: Bool { app.enhancingMeetingIDs.contains(meeting.id) }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if !isEnhancing, !isProcessing, let error = app.enhancementError(for: meeting.id) {
+                enhancementErrorBanner(error)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 14)
+                    .frame(maxWidth: Theme.maxReadingColumnWidth)
+                    .frame(maxWidth: .infinity)
+            }
+            content
+        }
+        .background(Theme.canvasBg)
+        .onAppear { app.summaryOnScreen = meeting.id }
+        .onDisappear { if app.summaryOnScreen == meeting.id { app.summaryOnScreen = nil } }
+    }
+
+    @ViewBuilder private var content: some View {
         switch OverviewPresentation.layout(
             isEnhancing: isEnhancing,
             isProcessing: isProcessing,
@@ -77,7 +94,6 @@ struct MeetingSummaryView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if let progress { compactProgress(progress) }
-                if let error = app.enhancementError(for: meeting.id) { enhancementErrorBanner(error) }
                 if meeting.lacksWrittenNotes {
                     if progress == nil { missingNotes }
                 } else if !summary.isEmpty {
@@ -129,6 +145,7 @@ struct MeetingSummaryView: View {
             .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .scrollPosition($scroll)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !summary.isEmpty || !notes.isEmpty {
                 AskBar(placeholder: "Ask AI about this meeting…", onAsk: onAsk)
@@ -236,6 +253,8 @@ struct MeetingSummaryView: View {
 
     private func enhance(_ options: NotesEnhanceOptions = .init()) {
         onBeforeEnhance()
+        // The progress is at the top.
+        scroll.scrollTo(edge: .top)
         Task { await app.enhanceNow(meetingID: meeting.id, options: options) }
     }
 
