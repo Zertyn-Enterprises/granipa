@@ -58,6 +58,7 @@ final class MeetingPlaybackController {
         let micTrack: AVCompositionTrack?
     }
 
+    @ObservationIgnored private let isMuted: Bool
     @ObservationIgnored private var timeline: Timeline?
     @ObservationIgnored private var player: AVPlayer?
     /// Decided on the first play of a meeting and kept while it is loaded.
@@ -69,6 +70,11 @@ final class MeetingPlaybackController {
     @ObservationIgnored private var needsSeek = false
     @ObservationIgnored private var micPath: String?
     @ObservationIgnored private var systemPath: String?
+
+    /// Muted, it plays just the same and nobody hears it.
+    init(isMuted: Bool = Rehearsal.isActive) {
+        self.isMuted = isMuted
+    }
 
     func load(micPath: String?, systemPath: String?, preferred: PlaybackSource? = nil) {
         clear()
@@ -144,6 +150,8 @@ final class MeetingPlaybackController {
 
 #if DEBUG
     var isPlayerRunningForTesting: Bool { (player?.rate ?? 0) != 0 }
+    /// Nil until the first play builds the player.
+    var isPlayerMutedForTesting: Bool? { player?.isMuted }
     var raisesVoiceForTesting: Bool { player?.currentItem?.audioMix != nil }
 #endif
 
@@ -265,6 +273,7 @@ final class MeetingPlaybackController {
             }
             let player = AVPlayer(playerItem: item)
             player.automaticallyWaitsToMinimizeStalling = false
+            player.isMuted = isMuted
             self.player = player
         }
         while needsSeek, !Task.isCancelled {

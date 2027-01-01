@@ -1,12 +1,13 @@
 import Foundation
 import Security
+import Synchronization
 
 enum KeychainStore {
     static let workspaceTokenAccount = "workspace-agent-token"
     static let museAPIKeyAccount = "muse-api-key"
     static let spaceXAIKeyAccount = "spacexai-api-key"
     static let rewriteCustomKeyAccount = "rewrite-custom-api-key"
-    private static let service = "com.zertyn.granipa"
+    private static let vault = vault(rehearsal: Rehearsal.isActive)
     private static let museKeyCache = MuseKeyCache()
 
     static func hasMuseKey() -> Bool {
@@ -18,6 +19,36 @@ enum KeychainStore {
 
     @discardableResult
     static func set(_ value: String, account: String) -> Bool {
+        let ok = vault.set(value, account: account)
+        if ok, account == museAPIKeyAccount { museKeyCache.set(!value.isEmpty) }
+        return ok
+    }
+
+    static func get(account: String) -> String? {
+        vault.get(account: account)
+    }
+
+    static func delete(account: String) {
+        set("", account: account)
+    }
+
+    /// Where the keys live: this Mac's keychain, unless the app is only being
+    /// tried out. Then they last as long as the process.
+    static func vault(rehearsal: Bool) -> any KeyVault {
+        rehearsal ? MemoryVault() : SystemKeychain()
+    }
+}
+
+protocol KeyVault: Sendable {
+    /// An empty value deletes the key.
+    func set(_ value: String, account: String) -> Bool
+    func get(account: String) -> String?
+}
+
+struct SystemKeychain: KeyVault {
+    private let service = "com.zertyn.granipa"
+
+    func set(_ value: String, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -25,9 +56,7 @@ enum KeychainStore {
         ]
         if value.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
-            let ok = status == errSecSuccess || status == errSecItemNotFound
-            if ok, account == museAPIKeyAccount { museKeyCache.set(false) }
-            return ok
+            return status == errSecSuccess || status == errSecItemNotFound
         }
         let data = Data(value.utf8)
         let attributes: [String: Any] = [
@@ -37,22 +66,14 @@ enum KeychainStore {
         // Update atomically first so an error (e.g. locked keychain) never
         // deletes the previously saved API key.
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        let ok: Bool
-        if updateStatus == errSecSuccess {
-            ok = true
-        } else if updateStatus == errSecItemNotFound {
-            var add = query
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            ok = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
-        } else {
-            ok = false
-        }
-        if ok, account == museAPIKeyAccount { museKeyCache.set(true) }
-        return ok
+        guard updateStatus == errSecItemNotFound else { return updateStatus == errSecSuccess }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
-    static func get(account: String) -> String? {
+    func get(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -66,9 +87,18 @@ enum KeychainStore {
         let value = String(data: data, encoding: .utf8)
         return value?.isEmpty == true ? nil : value
     }
+}
 
-    static func delete(account: String) {
-        set("", account: account)
+final class MemoryVault: KeyVault {
+    private let keys = Mutex<[String: String]>([:])
+
+    func set(_ value: String, account: String) -> Bool {
+        keys.withLock { $0[account] = value.isEmpty ? nil : value }
+        return true
+    }
+
+    func get(account: String) -> String? {
+        keys.withLock { $0[account] }
     }
 }
 
