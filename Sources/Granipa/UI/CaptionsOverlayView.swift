@@ -17,11 +17,12 @@ struct CaptionsOverlayView: View {
                     volatileSystem: live.volatileSystem,
                     volatileMic: live.volatileMic,
                     style: .captions)
-                snippet
-                if snippet.isEmpty {
-                    Text(placeholder(for: live.phase))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
+                snippet.overlay(alignment: .topLeading) {
+                    if snippet.isEmpty {
+                        Text(placeholder(for: live.phase))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
             }
         }
