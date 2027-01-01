@@ -1,3 +1,4 @@
+import CoreML
 import FluidAudio
 import Testing
 
@@ -23,5 +24,13 @@ import Testing
         #expect(config.embedding.minSegmentDurationSeconds == 0)
         #expect(!config.postProcessing.exclusiveSegments)
         #expect(config.exposeChunkEmbeddings)
+    }
+
+    /// Avoiding the GPU prevents Metal watchdog timeouts when the Mac is busy;
+    /// falling back to CPU keeps speaker separation working if ANE also fails.
+    @Test func diarizerAvoidsGPUAndFallsBackToCPU() {
+        #expect(DiarizationService.computeUnitsOrder == [.cpuAndNeuralEngine, .cpuOnly])
+        #expect(!DiarizationService.computeUnitsOrder.contains(.all))
+        #expect(!DiarizationService.computeUnitsOrder.contains(.cpuAndGPU))
     }
 }

@@ -3,6 +3,7 @@ import os
 import Synchronization
 
 #if canImport(FluidAudio)
+import CoreML
 import FluidAudio
 #endif
 
@@ -18,6 +19,19 @@ enum DiarizationService {
     }
 
     #if canImport(FluidAudio)
+    /// Avoid the GPU (`.all`), which times out under heavy load and drops every
+    /// speaker label. ANE + CPU matches `.all` line for line on real calls and
+    /// is faster; if ANE also fails under contention, fall back to pure CPU.
+    static let computeUnitsOrder: [MLComputeUnits] = [.cpuAndNeuralEngine, .cpuOnly]
+
+    private static let requiredModelFiles: [String] = [
+        ModelNames.OfflineDiarizer.segmentationPath,
+        ModelNames.OfflineDiarizer.embeddingPath,
+        ModelNames.OfflineDiarizer.fbankPath,
+        ModelNames.OfflineDiarizer.pldaRhoPath,
+        ModelNames.OfflineDiarizer.pldaParameters,
+    ]
+
     /// Reuses a speaker's embedding while its mask stays ≥0.95 cosine-similar
     /// to the one that produced it — FluidAudio's documented saver for the
     /// pipeline bottleneck (≤1pp DER on its benchmarks). Measured on a real
@@ -75,14 +89,10 @@ enum DiarizationService {
         return Preparation(task: Task.detached(priority: .utility) {
             guard FileMeetingTranscriber.hasAudioToTranscribe(at: systemURL), !Task.isCancelled else { return nil }
             let root = OfflineDiarizerModels.defaultModelsDirectory()
-            let directory = root.appending(path: "speaker-diarization")
-            let files = ["Segmentation.mlmodelc", "Embedding.mlmodelc", "FBank.mlmodelc",
-                         "PldaRho.mlmodelc", "plda-parameters.json"]
-            guard files.allSatisfy({ FileManager.default.isReadableFile(atPath: directory.appending(path: $0).path) }),
-                  !Task.isCancelled else { return nil }
+            guard modelsInstalled(at: root), !Task.isCancelled else { return nil }
             // Initializing a fresh manager with ready models lets its first
             // prediction run on actual audio instead of a dummy warm-up.
-            return try? await OfflineDiarizerModels.load(from: root)
+            return try? await loadLocalModels(from: root, computeUnits: computeUnitsOrder[0])
         })
         #else
         return nil
@@ -90,18 +100,152 @@ enum DiarizationService {
     }
 
     #if canImport(FluidAudio)
+    private struct PLDAParameters: Decodable {
+        struct Tensors: Decodable {
+            struct Psi: Decodable { let data_base64: String }
+            let psi: Psi
+        }
+        let tensors: Tensors
+    }
+
+    private static func modelsDirectory(root: URL) -> URL {
+        root.appending(path: Repo.diarizer.folderName)
+    }
+
+    private static func modelsInstalled(at root: URL) -> Bool {
+        let directory = modelsDirectory(root: root)
+        return requiredModelFiles.allSatisfy {
+            FileManager.default.isReadableFile(atPath: directory.appending(path: $0).path)
+        }
+    }
+
+    static func loadPLDAPsi(from url: URL) throws -> [Double] {
+        let data = try Data(contentsOf: url)
+        let decoded = try JSONDecoder().decode(PLDAParameters.self, from: data)
+        guard let raw = Data(base64Encoded: decoded.tensors.psi.data_base64, options: [.ignoreUnknownCharacters]) else {
+            throw OfflineDiarizationError.processingFailed("Failed to decode PLDA psi parameters")
+        }
+        let floats = VoiceprintMath.decode(raw)
+        guard !floats.isEmpty else {
+            throw OfflineDiarizationError.processingFailed("PLDA psi tensor is empty")
+        }
+        return floats.map(Double.init)
+    }
+
+    /// Loads the already-installed CoreML models with explicit compute units,
+    /// avoiding FluidAudio's hardcoded `.all` (GPU) and its cache-purging retry.
+    static func loadLocalModels(
+        from root: URL, computeUnits: MLComputeUnits
+    ) async throws -> OfflineDiarizerModels {
+        let start = Date()
+        let directory = modelsDirectory(root: root)
+        let inference = MLModelConfiguration()
+        inference.computeUnits = computeUnits
+        inference.allowLowPrecisionAccumulationOnGPU = (computeUnits == .all || computeUnits == .cpuAndGPU)
+        let fbankConfig = MLModelConfiguration()
+        fbankConfig.computeUnits = .cpuOnly
+
+        let segmentation = try await MLModel.load(
+            contentsOf: directory.appending(path: ModelNames.OfflineDiarizer.segmentationPath),
+            configuration: inference)
+        try Task.checkCancellation()
+        let embedding = try await MLModel.load(
+            contentsOf: directory.appending(path: ModelNames.OfflineDiarizer.embeddingPath),
+            configuration: inference)
+        try Task.checkCancellation()
+        let pldaRho = try await MLModel.load(
+            contentsOf: directory.appending(path: ModelNames.OfflineDiarizer.pldaRhoPath),
+            configuration: inference)
+        try Task.checkCancellation()
+        let fbank = try await MLModel.load(
+            contentsOf: directory.appending(path: ModelNames.OfflineDiarizer.fbankPath),
+            configuration: fbankConfig)
+        try Task.checkCancellation()
+        let pldaPsi = try loadPLDAPsi(from: directory.appending(path: ModelNames.OfflineDiarizer.pldaParameters))
+
+        return OfflineDiarizerModels(
+            segmentationModel: segmentation,
+            fbankModel: fbank,
+            embeddingModel: embedding,
+            pldaRhoModel: pldaRho,
+            pldaPsi: pldaPsi,
+            compilationDuration: Date().timeIntervalSince(start))
+    }
+
+    private static func loadModels(
+        from root: URL = OfflineDiarizerModels.defaultModelsDirectory(),
+        computeUnits: MLComputeUnits
+    ) async throws -> OfflineDiarizerModels {
+        if !modelsInstalled(at: root) {
+            try await DownloadUtils.downloadRepo(.diarizer, to: root, variant: "offline")
+        }
+        return try await loadLocalModels(from: root, computeUnits: computeUnits)
+    }
+
+    /// Runs `load` then `process` across `units` until one succeeds, stopping
+    /// immediately on cancellation so a cancelled or deleted job never retries.
+    /// When loading itself fails for every unit (for example a half-downloaded
+    /// or corrupt model cache), falls back once to `repairLoad` — never when
+    /// models loaded fine and separation failed.
+    static func runWithComputeFallback<Models, Result>(
+        units: [MLComputeUnits] = computeUnitsOrder,
+        load: (MLComputeUnits) async throws -> Models,
+        repairLoad: (() async throws -> Models)? = nil,
+        process: (Models) async throws -> Result
+    ) async throws -> Result {
+        precondition(!units.isEmpty)
+        var lastError: (any Error)?
+        var anyLoadSucceeded = false
+        for (index, computeUnits) in units.enumerated() {
+            try Task.checkCancellation()
+            let models: Models
+            do {
+                models = try await load(computeUnits)
+                anyLoadSucceeded = true
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+                if index + 1 < units.count {
+                    log.warning(
+                        "diarization model load failed (\(errorKind(error), privacy: .public)); retrying with next compute units"
+                    )
+                }
+                continue
+            }
+            try Task.checkCancellation()
+            do {
+                return try await process(models)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+                if index + 1 < units.count {
+                    log.warning(
+                        "diarization failed (\(errorKind(error), privacy: .public)); retrying with next compute units"
+                    )
+                }
+            }
+        }
+        if !anyLoadSucceeded, let repairLoad {
+            try Task.checkCancellation()
+            log.warning("diarization model load failed on all compute units; retrying with stock loader")
+            let repaired = try await repairLoad()
+            try Task.checkCancellation()
+            return try await process(repaired)
+        }
+        throw lastError!
+    }
+
     /// The people heard on a recording, with their turns in meeting time.
     static func voices(
         audioURL: URL, segments: [TranscriptSegment], firstNumber: Int = 1,
-        preparation: Preparation? = nil
+        preparation: Preparation? = nil,
+        computeUnits: [MLComputeUnits] = computeUnitsOrder,
+        modelsDirectory: URL = OfflineDiarizerModels.defaultModelsDirectory()
     ) async throws -> [Voice] {
-        let manager = OfflineDiarizerManager(config: diarizerConfig)
-        if let models = await preparation?.take()?.value {
-            manager.initialize(models: models)
-        } else {
-            try await manager.prepareModels()
-        }
-        log.info("models ready, processing audio")
         let sampleRate = diarizerConfig.segmentation.sampleRate
         let (recording, loadSeconds) = try AudioSourceFactory().makeDiskBackedSource(
             from: audioURL, targetSampleRate: sampleRate)
@@ -109,8 +253,42 @@ enum DiarizationService {
         let timeline = SpeechTimeline(
             segments: segments, recordingDuration: Double(recording.sampleCount) / Double(sampleRate))
         let speech = SpeechSampleSource(recording: recording, timeline: timeline, sampleRate: sampleRate)
-        guard speech.sampleCount > 0 else { return [] }
-        let result = try await manager.process(audioSource: speech, audioLoadingSeconds: loadSeconds)
+        guard speech.sampleCount > 0 else {
+            preparation?.cancel()
+            return []
+        }
+
+        let result = try await runWithComputeFallback(
+            units: computeUnits,
+            load: { units in
+                let preloaded: OfflineDiarizerModels?
+                if units == computeUnitsOrder.first, let readyTask = preparation?.take() {
+                    preloaded = await withTaskCancellationHandler {
+                        await readyTask.value
+                    } onCancel: {
+                        readyTask.cancel()
+                    }
+                } else {
+                    preparation?.cancel()
+                    preloaded = nil
+                }
+                try Task.checkCancellation()
+                if let preloaded {
+                    return preloaded
+                }
+                return try await loadModels(from: modelsDirectory, computeUnits: units)
+            },
+            repairLoad: {
+                preparation?.cancel()
+                return try await OfflineDiarizerModels.load(from: modelsDirectory)
+            },
+            process: { models in
+                let manager = OfflineDiarizerManager(config: diarizerConfig)
+                manager.initialize(models: models)
+                log.info("models ready, processing audio")
+                return try await manager.process(audioSource: speech, audioLoadingSeconds: loadSeconds)
+            })
+
         return VoiceGrouping.voices(
             spans: result.segments.map {
                 SpeakerSpan(
@@ -144,7 +322,8 @@ enum DiarizationService {
         database: AppDatabase,
         nameInferenceProviderID: String?,
         earlierPassIDs: Set<String> = [],
-        preparation: Preparation? = nil
+        preparation: Preparation? = nil,
+        extractVoices: (@Sendable (MLComputeUnits, URL, [TranscriptSegment], Int) async throws -> [Voice])? = nil
     ) async throws {
         guard
             let path = audioSystemPath,
@@ -172,9 +351,24 @@ enum DiarizationService {
         }.max() ?? 0
         // `voices` releases its CoreML models before an external LLM CLI is
         // spawned for speaker-name inference.
-        let voices = try await voices(
-            audioURL: URL(fileURLWithPath: path), segments: recorded,
-            firstNumber: lastNumber + 1, preparation: preparation)
+        let audioURL = URL(fileURLWithPath: path)
+        let voices: [Voice]
+        if let extractVoices {
+            voices = try await runWithComputeFallback(
+                load: { $0 },
+                process: { units in
+                    try await extractVoices(units, audioURL, recorded, lastNumber + 1)
+                })
+        } else {
+            voices = try await self.voices(
+                audioURL: audioURL, segments: recorded,
+                firstNumber: lastNumber + 1, preparation: preparation)
+        }
+        try Task.checkCancellation()
+        guard (try? database.fetchMeeting(id: meetingID)) != nil else {
+            log.info("skipped: meeting deleted during diarization")
+            return
+        }
         log.info("found \(voices.filter { $0.id != nil }.count) distinct speakers")
         var relabeled = SpeakerMapping.relabel(segments: systemSegments, spans: voices.flatMap(\.spans))
         var activeEmbeddings: [String: [Float]] = [:]

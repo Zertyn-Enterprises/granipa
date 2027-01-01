@@ -1,6 +1,8 @@
+import CoreML
 import FluidAudio
 import Foundation
 import GRDB
+import Synchronization
 import Testing
 
 @testable import Granipa
@@ -161,5 +163,322 @@ import Testing
         #expect(DiarizationService.errorKind(LLMError.emptyOutput) == "LLMError")
         let missing = DiarizationService.errorKind(CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "/Nora"]))
         #expect(!missing.contains("Nora"))
+    }
+
+    // MARK: - Recovering when hardware accelerators fail under load
+
+    @Test func hardwareFailureFallsBackToCPUAndSucceeds() async throws {
+        var attempted: [MLComputeUnits] = []
+        let result = try await DiarizationService.runWithComputeFallback(
+            load: { $0 },
+            process: { units in
+                attempted.append(units)
+                if units != .cpuOnly {
+                    throw OfflineDiarizationError.processingFailed("accelerator timeout")
+                }
+                return ["Speaker 1", "Speaker 2"]
+            })
+        #expect(attempted == [.cpuAndNeuralEngine, .cpuOnly])
+        #expect(result == ["Speaker 1", "Speaker 2"])
+    }
+
+    @Test func cancellationStopsImmediatelyWithoutRetrying() async {
+        var attempted: [MLComputeUnits] = []
+        var repairCalls = 0
+        do {
+            _ = try await DiarizationService.runWithComputeFallback(
+                load: { units -> MLComputeUnits in
+                    attempted.append(units)
+                    throw CancellationError()
+                },
+                repairLoad: {
+                    repairCalls += 1
+                    return .cpuOnly
+                },
+                process: { _ in 1 })
+            Issue.record("expected CancellationError")
+        } catch is CancellationError {
+            #expect(attempted == [.cpuAndNeuralEngine])
+            #expect(repairCalls == 0)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+
+        let cancelledTask = Task<[MLComputeUnits], any Error> {
+            var seen: [MLComputeUnits] = []
+            _ = try await DiarizationService.runWithComputeFallback(
+                load: { units -> MLComputeUnits in
+                    seen.append(units)
+                    return units
+                },
+                process: { _ in 1 })
+            return seen
+        }
+        cancelledTask.cancel()
+        do {
+            let seen = try await cancelledTask.value
+            #expect(seen.isEmpty)
+        } catch is CancellationError {
+            // Expected when cancellation fires before the first attempt.
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+
+    @Test func separationFailureDoesNotTriggerRepairLoad() async {
+        var attempted: [MLComputeUnits] = []
+        var repairCalls = 0
+        do {
+            _ = try await DiarizationService.runWithComputeFallback(
+                load: { $0 },
+                repairLoad: {
+                    repairCalls += 1
+                    return .cpuOnly
+                },
+                process: { units -> Int in
+                    attempted.append(units)
+                    throw OfflineDiarizationError.processingFailed("unavailable on \(units.rawValue)")
+                })
+            Issue.record("expected error when every compute unit fails")
+        } catch is OfflineDiarizationError {
+            #expect(attempted == [.cpuAndNeuralEngine, .cpuOnly])
+            #expect(repairCalls == 0)
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+
+    @Test func brokenModelsInTempDirectoryFallBackToRepairLoad() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarizer-corrupt-\(UUID().uuidString)", isDirectory: true)
+        let repoDir = tempRoot.appendingPathComponent(Repo.diarizer.folderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Simulate a half-downloaded / corrupt cache where every expected path
+        // exists on disk but none of the CoreML bundles can actually load.
+        for name in [
+            ModelNames.OfflineDiarizer.segmentationPath,
+            ModelNames.OfflineDiarizer.embeddingPath,
+            ModelNames.OfflineDiarizer.fbankPath,
+            ModelNames.OfflineDiarizer.pldaRhoPath,
+        ] {
+            let bundle = repoDir.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            try Data("corrupt".utf8).write(to: bundle.appendingPathComponent("model.mil"))
+        }
+        try Data("{".utf8).write(
+            to: repoDir.appendingPathComponent(ModelNames.OfflineDiarizer.pldaParameters))
+
+        var attempted: [MLComputeUnits] = []
+        var repairCalls = 0
+        let outcome = try await DiarizationService.runWithComputeFallback(
+            load: { units -> String in
+                attempted.append(units)
+                _ = try await DiarizationService.loadLocalModels(from: tempRoot, computeUnits: units)
+                return "local"
+            },
+            repairLoad: {
+                repairCalls += 1
+                return "repaired"
+            },
+            process: { source in source })
+
+        #expect(attempted == [.cpuAndNeuralEngine, .cpuOnly])
+        #expect(repairCalls == 1)
+        #expect(outcome == "repaired")
+    }
+
+    @Test func voicesFallsBackToStockRepairLoaderWhenTempModelsAreIncompleteOffline() async throws {
+        let previousOffline = DownloadUtils.enforceOffline
+        DownloadUtils.enforceOffline = true
+        defer { DownloadUtils.enforceOffline = previousOffline }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarizer-incomplete-\(UUID().uuidString)", isDirectory: true)
+        let repoDir = tempRoot.appendingPathComponent(Repo.diarizer.folderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Only one partial model present — simulates an interrupted download.
+        let partial = repoDir.appendingPathComponent(ModelNames.OfflineDiarizer.segmentationPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+
+        let audioURL = tempRoot.appendingPathComponent("sample.wav")
+        try writeSilentWAV(to: audioURL)
+
+        let seg = line([("Hello", 0.1, 0.9)])
+        do {
+            _ = try await DiarizationService.voices(
+                audioURL: audioURL, segments: [seg], modelsDirectory: tempRoot)
+            Issue.record("expected offline missing-model error from stock repair loader")
+        } catch let error as DownloadUtils.OfflineError {
+            // `loadModels` throws `.networkDisabled`; reaching `.modelMissing`
+            // proves `voices` fell through both compute units to
+            // `OfflineDiarizerModels.load(from: tempRoot)` without touching the
+            // network or the user's real models directory.
+            guard case .modelMissing(let repo, let missing) = error else {
+                Issue.record("expected OfflineError.modelMissing from stock loader, got \(error)")
+                return
+            }
+            #expect(repo == Repo.diarizer.folderName)
+            #expect(!missing.isEmpty)
+        }
+    }
+
+    @Test func diarizeRecoversFromAcceleratorFailureAndLabelsMeeting() async throws {
+        let db = try AppDatabase(writer: DatabaseQueue())
+        let meeting = Meeting.new(title: "Standup", language: "en-US")
+        try db.save(meeting)
+        var firstLine = line([("Good", 1, 2), ("morning.", 2, 3)])
+        firstLine.meetingID = meeting.id
+        var secondLine = line([("Ready", 10, 11), ("now.", 11, 12)])
+        secondLine.meetingID = meeting.id
+        try db.saveSegments([firstLine, secondLine])
+        try db.enrollVoiceprint(name: "Nora", vector: [1, 0, 0])
+
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarize-fallback-\(UUID().uuidString).m4a")
+        try Data([0]).write(to: audioURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let attempted = Mutex<[MLComputeUnits]>([])
+        try await DiarizationService.diarize(
+            meetingID: meeting.id,
+            audioSystemPath: audioURL.path,
+            database: db,
+            nameInferenceProviderID: nil,
+            extractVoices: { units, _, _, firstNumber in
+                attempted.withLock { $0.append(units) }
+                if units != .cpuOnly {
+                    throw OfflineDiarizationError.processingFailed("GPU/ANE busy")
+                }
+                return [
+                    Voice(
+                        id: "\(firstNumber)",
+                        embedding: [1, 0, 0],
+                        spans: [SpeakerSpan(speakerID: "\(firstNumber)", start: 0, end: 5)]),
+                    Voice(
+                        id: "\(firstNumber + 1)",
+                        embedding: [0, 1, 0],
+                        spans: [SpeakerSpan(speakerID: "\(firstNumber + 1)", start: 8, end: 15)]),
+                ]
+            })
+
+        #expect(attempted.withLock { $0 } == [.cpuAndNeuralEngine, .cpuOnly])
+        let saved = try db.fetchSegments(meetingID: meeting.id)
+        #expect(saved.map(\.speaker) == ["Nora", "Speaker 2"])
+    }
+
+    @Test func diarizeLeavesTranscriptIntactWhenEveryComputeUnitFails() async throws {
+        let db = try AppDatabase(writer: DatabaseQueue())
+        let meeting = Meeting.new(title: "Fallback Exhausted", language: "en-US")
+        try db.save(meeting)
+        var seg = line([("Still", 1, 2), ("saved.", 2, 3)])
+        seg.meetingID = meeting.id
+        try db.save(seg)
+
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarize-exhausted-\(UUID().uuidString).m4a")
+        try Data([0]).write(to: audioURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        let attempted = Mutex<[MLComputeUnits]>([])
+        do {
+            try await DiarizationService.diarize(
+                meetingID: meeting.id,
+                audioSystemPath: audioURL.path,
+                database: db,
+                nameInferenceProviderID: nil,
+                extractVoices: { units, _, _, _ in
+                    attempted.withLock { $0.append(units) }
+                    throw OfflineDiarizationError.processingFailed("unavailable")
+                })
+            Issue.record("expected error when every compute unit fails")
+        } catch is OfflineDiarizationError {
+            #expect(attempted.withLock { $0 } == [.cpuAndNeuralEngine, .cpuOnly])
+        }
+
+        let saved = try db.fetchSegments(meetingID: meeting.id)
+        #expect(saved == [seg])
+    }
+
+    @Test func diarizeStopsCleanlyWhenMeetingIsDeletedMidRun() async throws {
+        let db = try AppDatabase(writer: DatabaseQueue())
+        let meeting = Meeting.new(title: "Deleted", language: "en-US")
+        try db.save(meeting)
+        var seg = line([("Hello", 1, 2)])
+        seg.meetingID = meeting.id
+        try db.save(seg)
+
+        let audioURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diarize-deleted-\(UUID().uuidString).m4a")
+        try Data([0]).write(to: audioURL)
+        defer { try? FileManager.default.removeItem(at: audioURL) }
+
+        try await DiarizationService.diarize(
+            meetingID: meeting.id,
+            audioSystemPath: audioURL.path,
+            database: db,
+            nameInferenceProviderID: nil,
+            extractVoices: { _, _, _, firstNumber in
+                try db.deleteMeeting(id: meeting.id)
+                return [
+                    Voice(
+                        id: "\(firstNumber)",
+                        embedding: [1, 0, 0],
+                        spans: [SpeakerSpan(speakerID: "\(firstNumber)", start: 0, end: 5)]),
+                ]
+            })
+
+        #expect(try db.fetchMeeting(id: meeting.id) == nil)
+        #expect(try db.fetchSegments(meetingID: meeting.id).isEmpty)
+    }
+
+    @Test func loadPLDAPsiDecodesTensorAndRejectsInvalidJSON() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let validURL = dir.appendingPathComponent("plda-valid-\(UUID().uuidString).json")
+        let invalidURL = dir.appendingPathComponent("plda-invalid-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: validURL)
+            try? FileManager.default.removeItem(at: invalidURL)
+        }
+
+        let encoded = VoiceprintMath.encode([1.5, -2.25]).base64EncodedString()
+        let json = #"{"tensors":{"psi":{"data_base64":"\#(encoded)"}}}"#
+        try Data(json.utf8).write(to: validURL)
+        #expect(try DiarizationService.loadPLDAPsi(from: validURL) == [1.5, -2.25])
+
+        try Data(#"{"tensors":{"psi":{"data_base64":""}}}"#.utf8).write(to: invalidURL)
+        #expect(throws: OfflineDiarizationError.self) {
+            _ = try DiarizationService.loadPLDAPsi(from: invalidURL)
+        }
+    }
+
+    private func writeSilentWAV(to url: URL, sampleRate: UInt32 = 16_000, samples: UInt32 = 16_000) throws {
+        let dataBytes = samples * 2
+        var wav = Data()
+        func appendLE(_ value: UInt32) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        func appendLE16(_ value: UInt16) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        wav.append(contentsOf: "RIFF".utf8)
+        appendLE(36 + dataBytes)
+        wav.append(contentsOf: "WAVEfmt ".utf8)
+        appendLE(16)
+        appendLE16(1)
+        appendLE16(1)
+        appendLE(sampleRate)
+        appendLE(sampleRate * 2)
+        appendLE16(2)
+        appendLE16(16)
+        wav.append(contentsOf: "data".utf8)
+        appendLE(dataBytes)
+        wav.append(Data(count: Int(dataBytes)))
+        try wav.write(to: url)
     }
 }
