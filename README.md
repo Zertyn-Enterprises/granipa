@@ -108,7 +108,7 @@ Open a meeting for **Summary**, **Ask AI**, **Transcript** and **My notes**. Pre
 
 ## Install and update
 
-On an Apple Silicon Mac running macOS 26 or later, download the ZIP from the [latest public release](https://github.com/Zertyn-Enterprises/granipa/releases/latest). Unzip it and drag **Grañipa.app** into **Applications**. Use **Check for Updates…** in the menu bar to check for a newer release.
+On an Apple Silicon Mac running macOS 26 or later, download the ZIP from the [latest public release](https://github.com/Zertyn-Enterprises/granipa/releases/latest). Unzip it and drag **Grañipa.app** into **Applications**. The downloaded app is signed with Developer ID and notarized by Apple. Use **Check for Updates…** in the menu bar to check for a newer release.
 
 **No AI command-line tool is needed** for recording, Apple transcription, local speaker separation, dictation or the Mac utilities. Apple speech and FluidAudio speaker models may need a download on first use.
 
@@ -211,7 +211,7 @@ Ideas under consideration include a global ⌥Space command palette, light and a
 
 **Why is my transcript empty or missing the other speakers?**
 
-In **Settings → Permissions**, check **Microphone** and **System Audio Recording**. Use **Check** or **Open Settings** as shown. For missing call audio, review **System Settings → Privacy & Security → Screen & System Audio Recording**, then start a new recording while the call is playing sound. For saved audio, check **Languages on this Mac** and use **Re-transcribe in…** if the language was wrong.
+In **Settings → Permissions**, check **Microphone** and **System Audio Recording**. Use **Check** or **Open Settings** as shown. For missing call audio, review **System Settings → Privacy & Security → Screen & System Audio Recording**, then start a new recording while the call is playing sound. If permissions get stuck after changing signing certificates, reset audio capture permissions with `tccutil reset AudioCapture com.zertyn.granipa` and record once to grant them again. For saved audio, check **Languages on this Mac** and use **Re-transcribe in…** if the language was wrong.
 
 **Do I need an API key to connect Claude, ChatGPT, Gemini or Grok?**
 
