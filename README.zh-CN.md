@@ -3,77 +3,91 @@
 
   # Grañipa
 
-  **开源的 macOS 会议、任务、笔记、项目与听写应用。**
+  **在 Mac 上录制会议，看看谁答应了做什么。**
 
   ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-blue)
   ![Swift 6](https://img.shields.io/badge/Swift-6-F05423)
   ![License: MIT](https://img.shields.io/badge/License-MIT-green)
   ![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)
 
-  [English](README.md) | **简体中文**
+  [English](README.md) | **简体中文** · [更新日志](CHANGELOG.md)
 </div>
 
 ---
 
-Grañipa 可以录制你的会议（无需机器人加入通话）、在设备端转写、识别每句话的发言人、用 AI 把你的粗略笔记整理成结构化笔记，并把所有内容推送到你自己的服务 — 同时还能取代你的剪贴板管理器、OCR 工具和窗口管理器。
+**Grañipa 2.4.0（构建号 14）** 分别录制麦克风和系统音频，无需机器人加入通话。默认使用 Apple 的语音识别功能在 Mac 上转写两条音轨。启用 AI Notes 后，还可以把对话整理成摘要、待办事项和跟进邮件草稿。
 
-**默认本地。** 录音、转写和听写都在你的 Mac 上进行，除非你主动开启云引擎（Muse）或通过已有的 AI CLI 发送笔记。
+[下载最新公开版](https://github.com/Zertyn-Enterprises/granipa/releases/latest) · [从 2.1.0 升级有哪些变化](CHANGELOG.md#240-build-14) · [工作区指南](docs/Workspace.md) · [哪些数据会离开 Mac](#隐私)
 
-> 这是 Granola（每月 14 美元）、Raycast 剪贴板历史、TextSniper 和 Rectangle 的个人自建替代品 — 集成在一个原生应用里。
-
-> **2.3.0（构建号 13）目前仅供本地测试。** 独立的任务与笔记页面、项目整理和本地智能体工具详见[工作区指南](docs/Workspace.md)。以下功能中有一部分尚未公开发布。
->
-> 当前公开版本是 **[2.1.0](../../releases/tag/v2.1.0)**（已签名公证，支持 Sparkle 自动更新）。完整最新功能说明与更新记录请参阅 [English README](README.md) 与 [CHANGELOG.md](CHANGELOG.md)。发现问题？[提交 issue](../../issues)。
+**从 2.1.0 升级？** 这一版修复了停止录音时应用可能意外退出的问题。打开 **Today**，就能查看即将开始的日历会议、自己的待办事项、需要跟进的人和最近的会议。以下截图均使用虚构数据。
 
 <p align="center">
-  <img src="docs/home.png" width="760" alt="Grañipa 主页 — 按日期组织的会议">
+  <img src="docs/home.png" width="900" alt="Today 页面显示自己的待办、等待他人完成的事项和最近的会议">
 </p>
+
+## 会后跟进
+
+AI Notes 会筛选出会议结束时仍需完成的事项。打开 **Tasks**，按需切换三个标签页。
+
+| 标签页 | 用法 |
+|---|---|
+| **For me（我来做）** | 查看自己的待办事项，默认把已逾期的排在前面。点太阳图标可将任务放进 Today，截止日期保持不变。 |
+| **Waiting on（等别人做）** | 按人查看对方答应的事项。除了截止日期，还可以单独设置跟进日期。 |
+| **To sort（待整理）** | 确认负责人、核对可能重复或已完成的任务、查看建议日期。比如会上有人说“by Friday”（周五前交），你可以确认建议的日期，也可以留空。 |
+
 <p align="center">
-  <img src="docs/ask-ai.png" width="760" alt="Grañipa Ask AI — 时间戳引用、一键导出行动项与 Codex Ultrafast 模型控制">
+  <img src="docs/tasks.png" width="900" alt="Tasks 的三个标签页和当前任务列表">
 </p>
+
+点 **Select** 可以批量分配、完成或删除任务，点 **Undo** 可撤销这次操作。已完成的任务可在 **Filter → Show completed tasks** 中查看。
+
+在 **Notes** 中用 Markdown 写笔记、保存版本并关联会议。**Projects** 将相关会议、笔记和任务放在一起。[工作区指南](docs/Workspace.md)介绍了怎样核对项目归类建议，以及怎样查看后续会议中提到的承诺。
+
+## 录制与回听
+
+点侧边栏的 **Record** 开始录制，会议结束时点 **Stop**。默认在停止后开始转写。如需边开会边看文字，可在 **Settings → General** 打开 **Live transcription**，还可以打开悬浮字幕 **Live captions overlay**。
+
 <p align="center">
-  <img src="docs/transcript.png" width="760" alt="Grañipa 交互式转写 — 双音轨波形播放与逐词实时高亮跳转">
+  <img src="docs/transcript.png" width="900" alt="团队会议的转写，按发言人分行显示">
 </p>
 
-## 功能
+- **回听时听清自己的声音。** 如果麦克风录下的声音比其他人轻很多，播放时会自动调高你的音量，原始录音保持不变。
+- **减少扬声器带来的误判。** 麦克风也可能录到扬声器里的声音。Grañipa 会比对两条音轨的音量变化、用词和时间，在本地备份后，从 **Me** 的转写中去掉检测到的回声。多人同时说话时，简短的回应仍有可能被误判。
+- **看清每句话是谁说的。** Grañipa 在本地分离声音，发言人切换时可以拆分同一行。应用会比对本地保存的声纹，认出的人显示姓名，拿不准时保留通用标签。你也可以在转写中修改姓名。
+- **调整语言和拼写。** 可在 **Settings → General** 中选择最多三种语言供自动检测。若识别的语言有误，可用 **Re-transcribe in…** 重新转写保存的录音。在 **Settings → AI → Vocabulary** 中添加人名和生僻词，有助于转写和生成笔记。
+- **回到原话。** 点击带时间信息的单词即可跳到对应的录音。可导出 Markdown、SRT 或 WebVTT 字幕、混合后的 M4A 音频，也可以复制适合粘贴到 Slack 或 Notion 的摘要。
+- **腾出空间。** 在 **Settings → General → Storage & startup** 中点 **Free space** 可清理录音，保留转写和笔记。
 
-### 任务、笔记与项目
+## 向会议记录提问
 
-- **Tasks → Review** 分开显示已逾期的任务、待确认的日期和长期没有进展的承诺。默认在 7 天后提醒。可以选择 3、7、14 或 30 天。
-- **Waiting on** 按负责人列出待跟进的事项。**My day** 可以安排今天的工作，保留原来的截止日期。
-- **Notes** 支持 Markdown、版本记录、双向链接和关联会议。**Projects → Organizer → Find projects** 从历史会议和笔记中提议分组，确认后再归档。
+打开会议可查看 **Summary**、**Ask AI**、**Transcript** 和 **My notes**。按 **⌘J** 可跨会议提问，也可以指定几场会议、通过引用的时间戳回到原话，或将回答另存为笔记。
 
-### 🎙 会议
+<p align="center">
+  <img src="docs/ask-ai.png" width="780" alt="在示例会议库中使用 Ask AI 跨会议提问">
+</p>
 
-- **无机器人录制** — 通过 Core Audio process tap 将你的麦克风和系统音频（其他参会者）作为两条独立干净的音轨捕获。适用于 Zoom、Meet、Teams、Webex 等任何会播放声音的应用。
-- **设备端转写** — 默认在录音结束后使用 Apple SpeechAnalyzer（macOS 26）处理两条音轨。也可以在设置中启用实时转写。
-- **自动语言检测** — 最多可选 3 种语言。应用根据两个声道中的语音判断使用哪种语言。
-- **说话人分离（Diarization）** — 在本地（CoreML）把远端参会者分为 Speaker 1/2/3，再根据对话上下文推断他们的真实姓名。
-- **AI 增强笔记** — 你的粗略笔记 + 会议转写 = 结构化笔记、摘要、行动项，以及一封可直接发送的跟进邮件。还会自动为会议命名。
-- **使用你已有的 AI 订阅** — 直接调用你已付费的 `claude`、`codex`、`gemini` 或 `grok` 命令行工具。**不需要 API key，没有按 token 计费。**
-- **模板** — 按会议类型定制提示词（1:1、站会、销售电话……），完全可编辑。
-- **Ask AI**（`⌘J`）— 可针对单场会议或多场会议提问，并从引用跳转到转写原文。
-- **日历集成** — 在应用内查看即将开始的会议，一键录制，自动以日历事件命名。
-- **自动检测** — 发现会议应用开始使用麦克风时提示录制；通话结束时可自动停止。
-- **搜索** — 对标题、笔记和转写内容全文搜索。
+AI Notes 和 Ask AI 调用已在 Mac 上登录的命令行工具（`claude`、`codex`、`gemini` 或 `grok`），这两项功能无需另填 API 密钥。在 **Settings → AI** 点 **Test**，会通过所选工具发送一条简短的测试提示词。生成笔记失败时，应用会提示下一步该检查什么。
 
-### 🧰 效率工具
+针对单场会议提问时，**Fast** 选取相关片段，**Full** 最多可包含 400,000 个字符的转写。你可以按服务支持的选项调整模型和推理强度、自定义笔记模板，或查看以往的问答。还可以把回答保存为 Markdown 文件，或将建议的行动项转为任务。
 
-- **剪贴板历史**（`⌥⇧V`）— Raycast 风格的浮动面板：搜索、类型筛选、图片预览、来源应用、自动粘贴到当前应用。尊重密码管理器的保密标记。100% 本地。
-- **屏幕文字识别 / OCR**（`⌥⇧T`）— 框选任意屏幕区域，文字直接进入剪贴板（Vision 框架，识别语言跟随你的语言设置）。
-- **窗口管理**（`⌃⌥` + 方向键/字母）— 与 Rectangle 兼容的快捷键：左右/上下半屏、四分之一、三分之一、最大化、居中、还原。
+## 听写与 Mac 工具
 
-### 🔌 集成
-
-- **MCP 与 REST 工作区** — 默认关闭，使用独立的智能体令牌，可选择只读或读写模式。读写模式提供 24 项操作。详见[工作区指南](docs/Workspace.md)。
-
-- **本地 REST API** — `127.0.0.1:7799`，Bearer token 认证：会议、转写、笔记、文件夹、触发 AI 增强。
-- **Webhooks** — 在 `meeting.started`、`meeting.completed`（含完整转写）、`notes.enhanced` 时发送带 HMAC-SHA256 签名的 POST 请求，失败自动重试。
+- **听写。** 按住右侧 ⌥ 说话，松开后粘贴。也可以点按开始，再点按结束。默认用 Apple 在本地识别。**如果为听写选择 Muse，麦克风录下的听写音频会发送给 Meta。**
+- **快捷键。** 查看剪贴板历史、识别屏幕文字或平铺窗口。可在 **Settings → Shortcuts** 中自定义快捷键和宏键。
+- **罗技鼠标和键盘控制默认关闭。** 若通过蓝牙连接 MX Master 3S 或 MX Keys Mini，可在 **Settings → Extras → Mouse** 开启 **Control Logitech devices**。可调整按键、手势和滚轮方向，也可以为不同应用设置不同操作。连接设备需要输入监控权限，在其他应用中执行操作需要辅助功能权限。详见 [OpenLogi 许可说明](THIRD_PARTY_NOTICES.md)。
 
 ## 快捷键
 
 | 快捷键 | 功能 |
 |---|---|
+| `⌘K` | 搜索标题、笔记和转写 |
+| `⇧⌘N` | 在 Tasks 中创建任务 |
+| `⌘N` | 在 Notes 中创建笔记 |
+| `⌘F` | 搜索当前任务或笔记列表 |
+| `⌘J` | 跨会议提问 |
+| 按住右侧 `⌥` | 听写 |
+| `⌥⇧E` | 表情与符号 |
+| `⌥⇧H` | 听写历史 |
 | `⌥⇧V` | 剪贴板历史面板 |
 | `⌥⇧T` | 屏幕文字识别（OCR） |
 | `⌃⌥ ←` `→` `↑` `↓` | 窗口贴半屏 |
@@ -81,49 +95,30 @@ Grañipa 可以录制你的会议（无需机器人加入通话）、在设备�
 | `⌃⌥ U` `I` `J` `K` | 四分之一窗口 |
 | `⌃⌥ D` `F` `G` | 三分之一窗口 |
 | `⌃⌥ ⌫` | 恢复窗口原始大小 |
+| `⌃⌥ A` | 平铺当前应用的窗口 |
 
-## 系统要求
+## 安装与更新
 
-- **macOS 26+**（Apple Silicon）。
-- Xcode 26 工具链（从源码构建时需要）。
-- 至少安装并登录一个 AI 命令行工具：[Claude Code](https://docs.anthropic.com/claude-code)、OpenAI Codex、Gemini CLI 或 Grok — 仅笔记增强需要；录制和转写无需任何 AI 工具。
+在搭载 Apple 芯片且运行 macOS 26 或更高版本的 Mac 上，从[最新公开版](https://github.com/Zertyn-Enterprises/granipa/releases/latest)下载 ZIP，解压后将 **Grañipa.app** 拖入“应用程序”。可在菜单栏中点 **Check for Updates…** 检查更新。
 
-## 安装
+要录制双方的声音，请允许访问麦克风和系统音频。授权访问日历后，Today 可以显示即将开始的会议。首次使用时可能需要下载语音识别和说话人分离模型。可在 **Settings → Permissions** 查看权限。
 
-### 下载（推荐）
+## 隐私
 
-从 [Releases](../../releases) 下载最新的公证版本，解压后把 **Grañipa.app** 拖入 `/Applications`。已签名并经过 Apple 公证 — 没有任何 Gatekeeper 警告。
+会议库、转写、笔记和保存的录音位于 `~/Library/Application Support/Granipa/`。录音、Apple 转写、本地说话人分离、项目匹配和日期检查都在 Mac 上完成。
 
-### 从源码构建
+| 功能 | 可能离开 Mac 的数据 |
+|---|---|
+| AI 笔记、问答与发言人姓名推断 | 所选的命令行工具可能将包括会议内容在内的文本发送给服务商。 |
+| 会议实时转写选用 Muse | 系统音频发送给 Meta，会议的麦克风音轨留在 Mac 上。 |
+| 听写选用 Muse | 这是单独的设置，会将听写音频发送给 Meta。使用 Muse 需要 Meta API 密钥。 |
+| 可选的听写润色 | 转写后的文字发送到指定的服务端点。 |
+| Webhook 与智能体 | 开启的 Webhook 将事件数据发送到指定网址。授权的智能体可在权限范围内读取或修改工作区内容。 |
+| 更新 | Sparkle 通过 GitHub Releases 检查更新。 |
 
-```sh
-git clone https://github.com/Zertyn-Enterprises/granipa.git
-cd granipa
-swift build
-swift test --no-parallel
-```
+## 本地 REST API、MCP 和 Webhook
 
-维护者打包时需要团队 `R4V252C833` 的 Developer ID Application 证书。缺少证书时脚本会停止。参见[发布说明](docs/RELEASING.md)。
-
-```sh
-./Scripts/bundle.sh release
-open "build/Grañipa.app"
-```
-
-### 首次运行权限
-
-| 权限提示 | 用途 | 时机 |
-|---|---|---|
-| 麦克风 | 你这一侧的声音 | 首次录制 |
-| 系统音频录制 | 其他参会者的声音 | 首次录制 |
-| 日历 | 侧边栏显示即将开始的会议 | 启动时 |
-| 通知 | "检测到会议 — 录制吗？" | 启动时 |
-| 屏幕录制 | OCR 截取（`⌥⇧T`） | 首次使用 OCR |
-| 辅助功能 | 自动粘贴 + 窗口管理 | 首次使用 |
-
-每种语言首次录制时，macOS 会下载一次语音模型。首次使用说话人分离功能时会下载模型，之后在本地运行。
-
-## REST API
+本地服务器和工作区访问默认关闭。[智能体指南](docs/Workspace.md#enabling-an-agent)介绍了单独的工作区令牌以及只读和读写权限。下例使用原有的会议 API 和对应的令牌。
 
 原有会议 API 的令牌位于 Settings → Integrations → API。通过客户端环境变量 `GRANIPA_API_TOKEN` 提供令牌，并将下方的会议 ID 替换为列表中返回的 ID。智能体工作区使用独立的令牌。
 
@@ -137,59 +132,30 @@ granipa_local_api "http://127.0.0.1:7799/v1/meetings/$MEETING_ID/transcript"
 granipa_local_api http://127.0.0.1:7799/v1/folders
 ```
 
+可用原始请求正文和 Webhook 密钥验证 `X-Granipa-Signature` 中的 HMAC-SHA256 签名。
 
-## 隐私
+## 从源码构建
 
-- 录音、转写和笔记存放在 `~/Library/Application Support/Granipa/`。智能体令牌单独保存在钥匙串中。
-- 项目整理和任务检查在本地完成。授权的智能体可以按设置的权限读取或修改工作区内容。
-- AI 笔记、问答及发言人命名可能通过所选命令行工具将文本发送给服务商。已启用的 Webhook 会将事件数据发送到指定地址。
-- 会议中启用 Muse 会发送系统音频。听写中启用 Muse 会发送听写音频。可选的听写润色会发送文本。Sparkle 可以检查更新。
-
-## 开发
+使用 Xcode 26 工具链。
 
 ```sh
-swift build         # 编译
-swift test --no-parallel
+git clone https://github.com/Zertyn-Enterprises/granipa.git
+cd granipa
+swift build --disable-keychain
+swift test --disable-keychain --no-parallel
 python3 Tests/Shell/test_bundle_signing.py
-./Scripts/bundle.sh # 调试版 .app
 ```
 
-欢迎 PR — 架构说明与贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+维护者可以运行 `./Scripts/bundle.sh release` 生成 **build/Grañipa.app**。调试版和发布版打包都需要团队 `R4V252C833` 的 **Developer ID Application** 证书。可用 `CODESIGN_ID` 指定符合要求的证书名称或哈希值。缺少证书或签名失败时，脚本会直接停止，不会改用其他身份或临时签名。
 
-## 路线图
-
-- **⌥Space 命令面板** — 会议、剪贴板、片段和操作集于一个启动器。
-- 自定义快捷键 · 浅色模式 · 任意语言的音频语言识别。
-- **Windows 支持** — [在这里投票和讨论](../../issues/11)。
-
-## 常见问题
-
-**转写一直是空的，或者只有我自己的声音被转写。**
-请授予 *系统音频录制* 权限（系统设置 → 隐私与安全性 → 屏幕与系统音频录制），然后停止并**重新开始**一次录制。系统音频只在会议应用实际播放声音时才会流动。如果你用临时签名（ad-hoc）从源码构建，macOS 每次重新构建都会忘记权限 — 请使用真实证书。
-
-**会议结束后提示 "Enhancement failed"。**
-所选的 AI 命令行工具未安装或未登录。在终端里运行一次（例如 `claude`）并完成登录，然后确认 设置 → AI 中显示已检测到。
-
-**如何连接我的 Claude / ChatGPT / Gemini / Grok 账户？需要 API key 吗？**
-完全不需要 API key。Grañipa 调用各提供商的官方命令行工具，用你已付费的订阅进行认证：安装它（例如 `npm install -g @anthropic-ai/claude-code`），在终端运行一次，浏览器会自动打开完成登录。这次性登录之后一切都是自动的 — 凭证由 CLI 自己保存，Grañipa 永远不会接触到。设置 → AI 中有每个提供商的安装命令和 **Test** 按钮。
-
-**窗口管理或剪贴板快捷键不起作用。**
-其他应用占用了这些快捷键 — 退出 Rectangle（相同的 ⌃⌥ 方案）或检查 Raycast 的自定义快捷键，然后重启 Grañipa。自动粘贴和窗口管理还需要辅助功能权限。
-
-**如何更新应用？**
-从 release 安装的：应用会检查 GitHub Releases 并提供“安装并重启”（菜单栏 → Check for Updates…）。从源码构建的：`git pull && ./Scripts/bundle.sh release`。你的会议数据存放在应用之外，更新永远不会影响它们。
-
-**我的数据在哪里？如何删除？**
-所有数据都在 `~/Library/Application Support/Granipa/`。删除该文件夹即可全部清除。
+[贡献指南](CONTRIBUTING.md) · [发布说明](docs/RELEASING.md) · [反馈问题](https://github.com/Zertyn-Enterprises/granipa/issues)
 
 ## 致谢
 
 - [GRDB.swift](https://github.com/groue/GRDB.swift)（MIT）— 存储。
-- [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache-2.0）— 说话人分离。其 CoreML 模型源自 [pyannote](https://github.com/pyannote/pyannote-audio)，采用 CC-BY-4.0 许可。
+- [FluidAudio](https://github.com/FluidInference/FluidAudio)（Apache-2.0）— 说话人分离。其 CoreML 模型源自 [pyannote](https://github.com/pyannote/pyannote-audio)。
 - [AudioCap](https://github.com/insidegui/AudioCap) 与 Apple 官方 Core Audio taps 示例 — 系统音频捕获的参考实现。
-- [Granola](https://granola.ai)、[Raycast](https://raycast.com) 与 [Rectangle](https://rectangleapp.com) — 灵感来源。想要精致且有支持的产品就付费支持它们；想要本地且完全属于自己的就用这个。
-
-Granola、Raycast、Rectangle、TextSniper 及文中提到的其他产品名称均为其各自所有者的商标。Grañipa 是独立项目，与上述任何公司均无关联，也未获得其认可。
+- [Sparkle](https://sparkle-project.org)（MIT）— macOS 软件更新。
 
 ## 许可证
 
