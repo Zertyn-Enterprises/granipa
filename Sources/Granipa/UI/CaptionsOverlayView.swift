@@ -19,9 +19,12 @@ struct CaptionsOverlayView: View {
                     style: .captions)
                 snippet
                 if snippet.isEmpty {
-                    Text(placeholder(for: live.phase))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
+                    // The same room as the words, so the first ones move nothing.
+                    LastLines(
+                        text: Text(placeholder(for: live.phase))
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary),
+                        lines: 2)
                 }
             }
         }

@@ -1030,14 +1030,22 @@ extension AppDatabase {
     /// Renames every matching segment in `meetingID`, re-keys its cached speaker
     /// embedding if one exists, and optionally enrolls/merges the embedding into
     /// persistent `speakerVoiceprint` storage. Returns `true` when a voiceprint was saved.
+    /// With `onlyLineID`, only that line changes, and no voice is touched.
     @discardableResult
     func renameSpeakerAndEnrollVoiceprint(
         meetingID: String,
         from oldName: String,
         to newName: String,
+        onlyLineID: String? = nil,
         enroll: Bool = true
     ) throws -> Bool {
         try writer.write { db in
+            if let onlyLineID {
+                try db.execute(
+                    sql: "UPDATE transcriptSegment SET speaker = ? WHERE id = ? AND meetingID = ? AND speaker = ?",
+                    arguments: [newName, onlyLineID, meetingID, oldName])
+                return false
+            }
             try db.execute(
                 sql: "UPDATE transcriptSegment SET speaker = ? WHERE meetingID = ? AND speaker = ?",
                 arguments: [newName, meetingID, oldName])
@@ -1053,26 +1061,7 @@ extension AppDatabase {
                 sql: "DELETE FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
                 arguments: [meetingID, oldName])
 
-            let mergedForMeeting: [Float]
-            if let target = try MeetingSpeakerEmbedding.fetchOne(
-                db,
-                sql: "SELECT * FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
-                arguments: [meetingID, newName])
-            {
-                mergedForMeeting = VoiceprintMath.merge(
-                    existing: VoiceprintMath.decode(target.embedding),
-                    sampleCount: 1,
-                    incoming: vector)
-            } else {
-                mergedForMeeting = VoiceprintMath.normalized(vector)
-            }
-            if !mergedForMeeting.isEmpty {
-                try MeetingSpeakerEmbedding(
-                    meetingID: meetingID,
-                    speakerLabel: newName,
-                    embedding: VoiceprintMath.encode(mergedForMeeting)
-                ).save(db)
-            }
+            try Self.addMeetingVoice(in: db, meetingID: meetingID, label: newName, vector: vector)
 
             guard enroll, VoiceprintMath.isEnrollableName(newName), !vector.isEmpty else {
                 return false
@@ -1103,21 +1092,38 @@ extension AppDatabase {
         _ = try writer.write { db in try SpeakerVoiceprint.deleteOne(db, key: id) }
     }
 
+    /// Adds the voices of the recording just heard. Those of an earlier one
+    /// stay while they have lines in the transcript: a meeting transcribed
+    /// again has none left, a resumed one still does.
     func saveMeetingSpeakerEmbeddings(meetingID: String, embeddings: [String: [Float]]) throws {
         try writer.write { db in
             try db.execute(
-                sql: "DELETE FROM meetingSpeakerEmbedding WHERE meetingID = ?",
-                arguments: [meetingID])
-            for (label, raw) in embeddings {
-                let norm = VoiceprintMath.normalized(raw)
-                guard !norm.isEmpty else { continue }
-                try MeetingSpeakerEmbedding(
-                    meetingID: meetingID,
-                    speakerLabel: label,
-                    embedding: VoiceprintMath.encode(norm)
-                ).insert(db)
+                sql: """
+                    DELETE FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel NOT IN (
+                        SELECT speaker FROM transcriptSegment WHERE meetingID = ?
+                    )
+                    """,
+                arguments: [meetingID, meetingID])
+            for (label, vector) in embeddings {
+                try Self.addMeetingVoice(in: db, meetingID: meetingID, label: label, vector: vector)
             }
         }
+    }
+
+    /// The same person heard twice in a meeting is one voice.
+    private static func addMeetingVoice(
+        in db: Database, meetingID: String, label: String, vector: [Float]
+    ) throws {
+        let known = try MeetingSpeakerEmbedding.fetchOne(
+            db,
+            sql: "SELECT * FROM meetingSpeakerEmbedding WHERE meetingID = ? AND speakerLabel = ?",
+            arguments: [meetingID, label])
+        let merged = VoiceprintMath.merge(
+            existing: known.map { VoiceprintMath.decode($0.embedding) } ?? [], sampleCount: 1, incoming: vector)
+        guard !merged.isEmpty else { return }
+        try MeetingSpeakerEmbedding(
+            meetingID: meetingID, speakerLabel: label, embedding: VoiceprintMath.encode(merged)
+        ).save(db)
     }
 
     private static func upsertVoiceprint(in db: Database, name: String, vector: [Float]) throws {
@@ -1261,11 +1267,17 @@ extension AppDatabase {
         _ = try writer.write { db in try AskThread.deleteOne(db, key: id) }
     }
 
-    func replaceSegments(meetingID: String, channel: AudioChannel, with segments: [TranscriptSegment]) throws {
+    /// Replaces a channel's transcript, except the lines in `keeping`: an
+    /// earlier recording's, whose audio is gone, cannot be transcribed again.
+    func replaceSegments(
+        meetingID: String, channel: AudioChannel, with segments: [TranscriptSegment],
+        keeping: Set<String> = []
+    ) throws {
         try writer.write { db in
             try TranscriptSegment
                 .filter(Column("meetingID") == meetingID)
                 .filter(Column("channel") == channel.rawValue)
+                .filter(!keeping.contains(Column("id")))
                 .deleteAll(db)
             for segment in segments {
                 try segment.insert(db)

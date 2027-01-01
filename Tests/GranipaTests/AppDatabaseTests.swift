@@ -137,6 +137,26 @@ import Testing
         #expect(all.map(\.speaker) == ["Me", "Speaker 1"])
     }
 
+    @Test func replacingAChannelKeepsTheEarlierRecording() throws {
+        let db = try makeDatabase()
+        let meeting = Meeting.new(title: "Test", language: "en-US")
+        try db.save(meeting)
+        func line(_ text: String, at start: Double) -> TranscriptSegment {
+            .new(
+                meetingID: meeting.id, channel: .system, speaker: "Them",
+                text: text, startSeconds: start, endSeconds: start + 1, isFinal: true)
+        }
+        let earlier = line("earlier", at: 0)
+        try db.save(earlier)
+        try db.save(line("first try", at: 10))
+
+        try db.replaceSegments(
+            meetingID: meeting.id, channel: .system, with: [line("second try", at: 10)],
+            keeping: [earlier.id])
+
+        #expect(try db.fetchSegments(meetingID: meeting.id).map(\.text) == ["earlier", "second try"])
+    }
+
     @Test func replacingFetchedSegmentsKeepsOnesSavedSince() throws {
         let db = try makeDatabase()
         let meeting = Meeting.new(title: "Test", language: "en-US")

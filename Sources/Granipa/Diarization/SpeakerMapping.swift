@@ -159,7 +159,7 @@ enum SpeakerMapping {
 
         func overlap(from start: Double, to end: Double) -> Overlap {
             var result = Overlap(voices: [Double](repeating: 0, count: voices.count), nobody: 0)
-            var index = latestEnds.firstSortedIndex { $0 > start }
+            var index = latestEnds.partitioningIndex { $0 > start }
             while index < spans.count, spans[index].start < end {
                 let span = spans[index]
                 let seconds = max(0, min(end, span.end) - max(start, span.start))
