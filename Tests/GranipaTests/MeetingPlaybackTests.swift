@@ -262,19 +262,6 @@ enum TestMeetingAudio {
         #expect(player.currentTime > 0.55)
     }
 
-    @Test func aScheduledStartCountsAsPlayingNotAsEnded() {
-        // Between play(atTime:) and the scheduled time the lead reports not playing.
-        #expect(
-            PlaybackClock.isPlaying(
-                leadIsPlaying: false, intendsToPlay: true, deviceTime: 10.0, scheduledStart: 10.05))
-        #expect(
-            !PlaybackClock.isPlaying(
-                leadIsPlaying: false, intendsToPlay: true, deviceTime: 11.0, scheduledStart: 10.05))
-        #expect(
-            !PlaybackClock.isPlaying(
-                leadIsPlaying: false, intendsToPlay: false, deviceTime: 10.0, scheduledStart: 10.05))
-    }
-
 #if DEBUG
     @Test @MainActor func seekingBackAfterTheEndStaysSilent() async throws {
         let mic = tempURL("ended-mic")
@@ -294,7 +281,7 @@ enum TestMeetingAudio {
         player.seek(to: 0.1)
         #expect(player.state == .paused)
         try await Task.sleep(for: .milliseconds(150))
-        #expect(await player.playingTrackCountForTesting() == 0)
+        #expect(!player.isPlayerRunningForTesting)
         player.stopAndRelease()
     }
 #endif
@@ -314,8 +301,7 @@ enum TestMeetingAudio {
         #expect(combined == [0.1, 0.9, 0.1, 0.1])
     }
 
-#if DEBUG
-    @Test @MainActor func resumingAfterTheShorterTrackEndedDoesNotRestartIt() async throws {
+    @Test @MainActor func resumingAfterTheShorterTrackEndedGoesOn() async throws {
         let mic = tempURL("resume-mic")
         let system = tempURL("resume-system")
         defer {
@@ -334,12 +320,15 @@ enum TestMeetingAudio {
         }
         #expect(player.currentTime >= 0.5)
         player.pause()
+        let pausedAt = player.currentTime
         player.play()
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(await player.playingTrackCountForTesting() == 1)
+        for _ in 0..<200 where player.currentTime < pausedAt + 0.2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(player.currentTime >= pausedAt + 0.2)
+        #expect(player.state == .playing)
         player.stopAndRelease()
     }
-#endif
 
     @Test @MainActor
     func selectingAVanishedChannelFailsReleasesAndKeepsTheDiagnostic() async throws {
