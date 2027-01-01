@@ -268,7 +268,9 @@ final class MeetingProcessor {
                 meetingID: id, allowCoarseTiming: false, earlierPassIDs: earlierPassIDs)
             stage = .identifyingSpeakers
             stageProgress = nil
-            await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize, preparation: preparation)
+            await diarize(
+                meetingID: id, skipLocalDiarize: skipLocalDiarize, earlierPassIDs: earlierPassIDs,
+                preparation: preparation)
             preparation?.cancel()
             preparation = nil
             stage = .writingNotes
@@ -383,7 +385,10 @@ final class MeetingProcessor {
         }
     }
 
-    private func diarize(meetingID: String, skipLocalDiarize: Bool, preparation: DiarizationService.Preparation?) async {
+    private func diarize(
+        meetingID: String, skipLocalDiarize: Bool, earlierPassIDs: Set<String>,
+        preparation: DiarizationService.Preparation?
+    ) async {
         let db = database
         let defaults = UserDefaults.standard
         let diarizationEnabled = defaults.object(forKey: "diarizationEnabled") as? Bool ?? true
@@ -398,7 +403,7 @@ final class MeetingProcessor {
                             meetingID: meetingID, database: db, providerID: providerID)
                     } catch {
                         Logger(subsystem: "com.zertyn.granipa", category: "diarization")
-                            .error("name inference failed: \(error.localizedDescription, privacy: .public)")
+                            .error("name inference failed: \(DiarizationService.errorKind(error), privacy: .public)")
                     }
                 }.value
             }
@@ -413,11 +418,12 @@ final class MeetingProcessor {
                         meetingID: meetingID,
                         audioSystemPath: audioSystemPath,
                         database: db,
-                        nameInferenceProviderID: inferNames ? providerID : nil, preparation: preparation)
+                        nameInferenceProviderID: inferNames ? providerID : nil,
+                        earlierPassIDs: earlierPassIDs, preparation: preparation)
                 } catch {
                     // Best-effort: segments keep their "Them" label, but leave evidence.
                     Logger(subsystem: "com.zertyn.granipa", category: "diarization")
-                        .error("diarization failed: \(error.localizedDescription, privacy: .public)")
+                        .error("diarization failed: \(DiarizationService.errorKind(error), privacy: .public)")
                 }
             }.value
         }
