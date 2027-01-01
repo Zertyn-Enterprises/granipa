@@ -10,6 +10,15 @@ enum EchoBleedFilter {
     /// speaker delay, also require the words to agree within 400 ms of it.
     private static let wordLag = -0.25...0.8
     private static let timingSlack = 0.4
+    /// A short answer can sound just like the echo around it, so a leftover
+    /// with one of these words always stays.
+    private static let replies: Set<String> = [
+        "sí", "no", "vale", "claro", "bueno", "bien", "ya", "ok", "okay", "okey", "perfecto",
+        "genial", "exacto", "correcto", "listo", "dale", "gracias", "perdón", "hola", "adiós",
+        "ajá", "mhm", "mmhmm", "uhhuh", "hmm", "ah", "eh",
+        "yes", "yeah", "yep", "yup", "nope", "right", "sure", "fine", "good", "great", "cool",
+        "nice", "perfect", "exactly", "correct", "thanks", "sorry", "please", "hi", "hello", "bye", "oh", "uh", "um",
+    ]
 
     private static func audioBackupPrefix(_ meetingID: String) -> String {
         "\(meetingID)-mic-before-bleed-filter-audio-"
@@ -111,6 +120,7 @@ enum EchoBleedFilter {
             // words even inside a long run of echoes.
             var next = 0
             var drop = Set<Int>()
+            var used = Set<Int>()
             for index in matches {
                 let word = words[index]
                 let expected = word.start - echo.delay
@@ -120,10 +130,28 @@ enum EchoBleedFilter {
                     sound.isEcho(word, matching: echo)
                 else { continue }
                 drop.insert(index)
+                used.insert(source)
                 next = source + 1
             }
             guard Set(drop.map { tokens[$0] }).count >= 2 else { return [segment] }
-            return words.indices.split(whereSeparator: drop.contains).enumerated().map { index, run in
+
+            // A word or two left over from the cut is usually echo that the
+            // recognizer misheard. Drop it if it sounds like echo and the
+            // other side said a word there that nothing else in the phrase
+            // accounts for; otherwise it could be the user's.
+            func isLeftover(_ run: Range<Int>) -> Bool {
+                run.count <= 2 && run.allSatisfy { index in
+                    let word = words[index]
+                    return !isReply(word.text) && sound.isEcho(word, matching: echo)
+                        && heard.indices.contains {
+                            !used.contains($0) && heard[$0].start < word.end - echo.delay
+                                && heard[$0].end > word.start - echo.delay
+                        }
+                }
+            }
+            let runs = words.indices.split(whereSeparator: drop.contains)
+                .filter { !isLeftover($0.startIndex..<$0.endIndex) }
+            return runs.enumerated().map { index, run in
                 var piece = segment
                 if index > 0 { piece.id = UUID().uuidString }
                 let kept = run.map { words[$0] }
@@ -134,6 +162,11 @@ enum EchoBleedFilter {
                 return piece
             }
         }
+    }
+
+    /// Keeps the accents: "sí" is an answer, "si" rarely is.
+    private static func isReply(_ word: String) -> Bool {
+        replies.contains(word.lowercased().filter { $0.isLetter })
     }
 
     private static func normalized(_ word: String) -> String {

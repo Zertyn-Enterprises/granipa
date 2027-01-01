@@ -216,10 +216,57 @@ import Testing
         #expect(clean(mic, system, own: mic) == mic)
     }
 
-    @Test func unmatchedWordsBetweenEchoRunsStay() {
-        let mic = [segment(.mic, "uno dos tres cuatro equis cinco seis siete", 0.1, 5.1)]
+    @Test func misheardLeftoversOfAnEchoGoWithIt() {
         let system = [segment(.system, "uno dos tres cuatro ye cinco seis siete", 0, 5)]
-        #expect(clean(mic, system).map(\.text) == ["equis"])
+        for heard in [
+            "uno dos tres cuatro equis cinco seis siete",
+            "mundo dos tres cuatro ye cinco sois siempre",
+        ] {
+            #expect(clean([segment(.mic, heard, 0.1, 5.1)], system).isEmpty)
+        }
+        // Three words in a row are no longer a stray leftover.
+        let long = [segment(.mic, "uno dos tres cuatro equis quince sois siete", 0.1, 5.1)]
+        #expect(clean(long, system).map(\.text) == ["equis quince sois"])
+    }
+
+    @Test func aShortAnswerLeftOverFromAnEchoStays() {
+        let system = [segment(.system, "uno dos tres cuatro ye cinco seis siete", 0, 5)]
+        for answer in ["Sí,", "no", "Vale.", "ok", "Yeah,", "¿No?"] {
+            let mic = [segment(.mic, "uno dos tres cuatro \(answer) cinco seis siete", 0.1, 5.1)]
+            #expect(clean(mic, system).map(\.text) == [answer])
+        }
+        let two = [segment(.mic, "uno dos tres sí claro cinco seis siete", 0.1, 5.1)]
+        #expect(clean(two, system).map(\.text) == ["sí claro"])
+    }
+
+    @Test func aWordSaidOverTheOtherSideStaysWhenTheEchoGoes() {
+        let system = [segment(.system, "uno dos tres cuatro ye cinco seis siete", 0, 5)]
+        let mic = [segment(.mic, "uno dos tres cuatro mañana cinco seis siete", 0.1, 5.1)]
+        #expect(clean(mic, system).isEmpty)
+        // Barely louder than the echo, so the words around it are still cut.
+        var audio = tracks(system)
+        for i in 260..<322 { audio.mic[i] += 0.00025 }
+        let kept = EchoBleedFilter.clean(mic: mic, system: system) {
+            SpeakerEcho(mic: audio.mic, system: audio.system)
+        }
+        #expect(kept.map(\.text) == ["mañana"])
+    }
+
+    @Test func anExtraWordAmongEchoesThatAreAllMatchedStays() {
+        // Too quiet to stand out from the echo, but every word of the other
+        // side is already accounted for: this one came from somewhere else.
+        let system = [segment(.system, "salimos hacia la costa", 1, 3)]
+        var mic = segment(.mic, "salimos hacia la costa", 1.1, 3.1)
+        mic.words?.insert(TranscriptWord(text: "mañana", start: 1.9, end: 2.1), at: 2)
+        #expect(clean([mic], system).map(\.text) == ["mañana"])
+    }
+
+    @Test func leftoversAreOnlyRemovedFromAPhraseThatWasCut() {
+        let system = [segment(.system, "cuándo salimos hacia la costa grande", 1, 4)]
+        let echo = segment(.mic, "cuándo salimos hacia", 1.1, 2.6)
+        let loose = segment(.mic, "las cosas", 2.6, 3.6)
+        let mine = segment(.mic, "yo prefiero ir en tren mañana", 5, 8)
+        #expect(clean([echo, loose, mine], system, own: [mine]) == [loose, mine])
     }
 
     @Test func anInterjectionBetweenEchoRunsWhileTheOtherSideIsSilentStays() {
