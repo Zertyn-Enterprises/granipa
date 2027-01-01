@@ -131,6 +131,7 @@ struct StopRecordingButton: View {
 
 /// The last lines of a text that keeps growing, cut between lines and never
 /// inside a word: `Text` can only drop letters from the middle of the last one.
+/// It always takes the room of that many lines, so the words move nothing.
 struct LastLines: View {
     let text: Text
     let lines: Int
@@ -139,7 +140,9 @@ struct LastLines: View {
         Clip {
             text.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             // Only measured: how tall that many lines are in this font.
-            text.lineLimit(lines).hidden().accessibilityHidden(true)
+            // Repeated, because a short text alone would measure less.
+            (1..<lines).reduce(text) { all, _ in Text("\(all)\n\(text)") }
+                .lineLimit(lines).hidden().accessibilityHidden(true)
         }
         .clipped()
     }
@@ -147,9 +150,20 @@ struct LastLines: View {
     private struct Clip: Layout {
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             let width = ProposedViewSize(width: proposal.width, height: nil)
-            let whole = subviews[0].sizeThatFits(width), room = subviews[1].sizeThatFits(width)
+            let room = subviews[1].sizeThatFits(width)
             // All the width on offer: one that followed the words would cut the next ones.
-            return CGSize(width: proposal.width ?? whole.width, height: min(whole.height, room.height))
+            return CGSize(width: proposal.width ?? room.width, height: room.height)
+        }
+
+        /// What stands beside the text lines up with the first line in sight,
+        /// not with the first of all, which may be far above.
+        func explicitAlignment(
+            of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+            subviews: Subviews, cache: inout ()
+        ) -> CGFloat? {
+            guard guide == .firstTextBaseline else { return nil }
+            let width = ProposedViewSize(width: bounds.width, height: nil)
+            return bounds.minY + subviews[1].dimensions(in: width)[.firstTextBaseline]
         }
 
         func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -198,7 +212,7 @@ struct LiveTranscriptSnippet: View {
     }
 
     private var captionsBody: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 6) {
             if let lastSegment {
                 captionLine(speaker: lastSegment.speaker, text: lastSegment.text, volatile: false)
             }
@@ -206,8 +220,20 @@ struct LiveTranscriptSnippet: View {
                 captionLine(speaker: "Them", text: volatileSystem, volatile: true)
             } else if !volatileMic.isEmpty {
                 captionLine(speaker: "Me", text: volatileMic, volatile: true)
+            } else {
+                emptyCaption
             }
+            // Keep a lone partial at the top until there is a finished phrase.
+            if lastSegment == nil { emptyCaption }
         }
+    }
+
+    private var captionFont: Font {
+        .system(size: style == .hud ? 13 : 17, weight: .medium)
+    }
+
+    private var emptyCaption: some View {
+        LastLines(text: Text(" ").font(captionFont), lines: 2).hidden()
     }
 
     var isEmpty: Bool {
@@ -223,7 +249,7 @@ struct LiveTranscriptSnippet: View {
                 .fixedSize()
             LastLines(
                 text: Text(text)
-                    .font(.system(size: style == .hud ? 13 : 17, weight: .medium))
+                    .font(captionFont)
                     .foregroundStyle(volatile ? Theme.textSecondary : Theme.textPrimary),
                 lines: 2)
         }
