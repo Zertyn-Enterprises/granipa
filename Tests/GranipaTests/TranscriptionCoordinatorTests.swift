@@ -79,22 +79,71 @@ import Testing
         #expect(received == [2])
     }
 
-    @Test func volatileMailboxPublishesOnlyWhenDirty() {
+    private func line(_ channel: AudioChannel, _ text: String, until end: Double, final: Bool = false) -> SpokenLine {
+        SpokenLine(
+            channel: channel, speaker: channel == .mic ? "Me" : "Them", text: text, endSeconds: end, isFinal: final)
+    }
+
+    @Test func theMailboxKeepsOnlyTheLatestOfEachChannel() {
         let box = VolatileMailbox()
-        #expect(box.snapshotIfDirty() == nil)
-        box.set(channel: .mic, text: "hello")
-        let first = box.snapshotIfDirty()
-        #expect(first?.mic == "hello")
-        #expect(first?.system == "")
-        #expect(box.snapshotIfDirty() == nil)
-        box.set(channel: .system, text: "them")
-        let second = box.snapshotIfDirty()
-        #expect(second?.mic == "hello")
-        #expect(second?.system == "them")
+        #expect(box.take().isEmpty)
+        box.post(line(.mic, "hel", until: 1))
+        box.post(line(.mic, "hello", until: 2))
+        box.post(line(.system, "them", until: 2))
+        #expect(Set(box.take().map(\.text)) == ["hello", "them"])
+        #expect(box.take().isEmpty)
+        box.post(line(.mic, "gone", until: 3))
+        box.post(line(.system, "stays", until: 3))
+        box.clear(.mic)
+        #expect(box.take().map(\.text) == ["stays"])
+        box.post(line(.mic, "gone", until: 4))
         box.reset()
-        #expect(box.snapshotIfDirty() == nil)
-        box.set(channel: .mic, text: "again")
-        #expect(box.snapshotIfDirty()?.mic == "again")
+        #expect(box.take().isEmpty)
+    }
+
+    /// Neither voice goes first: what counts is when it was said.
+    @Test(arguments: [(AudioChannel.system, AudioChannel.mic), (.mic, .system)], [true, false])
+    func aRecentAnswerShowsWhileTheOtherVoiceIsStillPending(
+        voices: (asks: AudioChannel, answers: AudioChannel), final: Bool
+    ) {
+        let start = ContinuousClock.now
+        var said = LastSaid()
+        said.hear([line(voices.asks, "Shall we ship it", until: 10)], at: start)
+        #expect(said.line?.text == "Shall we ship it")
+        said.hear([line(voices.answers, "Yes", until: 11, final: final)], at: start + .seconds(1.2))
+        #expect(said.line?.text == "Yes")
+        // The question is settled later, but it was not said later.
+        said.hear([line(voices.asks, "Shall we ship it?", until: 10.2, final: true)], at: start + .seconds(3))
+        #expect(said.line?.text == "Yes")
+        said.hear([line(voices.asks, "Great", until: 14)], at: start + .seconds(4))
+        #expect(said.line?.text == "Great")
+    }
+
+    @Test func aQuickAnswerShowsOnceTheOtherVoiceIsQuiet() {
+        let start = ContinuousClock.now
+        var said = LastSaid()
+        said.hear([line(.system, "Shall we", until: 10)], at: start)
+        said.hear([line(.mic, "Yes", until: 10.5, final: true)], at: start + .milliseconds(300))
+        #expect(said.line?.channel == .system)
+        said.hear([], at: start + .milliseconds(1_000))
+        #expect(said.line?.text == "Yes")
+    }
+
+    @Test func talkingAtOnceDoesNotSwapVoicesAtEveryWord() {
+        let start = ContinuousClock.now
+        var said = LastSaid()
+        var shown: [AudioChannel] = []
+        for step in 0..<100 {
+            let channel: AudioChannel = step % 2 == 0 ? .system : .mic
+            said.hear(
+                [line(channel, "word \(step)", until: Double(step) * 0.2)],
+                at: start + .milliseconds(200 * step))
+            shown.append(said.line!.channel)
+        }
+        #expect(Set(shown) == [.system])
+        // The one left talking is then the last.
+        said.hear([line(.mic, "and one more thing", until: 21.5)], at: start + .seconds(21.5))
+        #expect(said.line?.text == "and one more thing")
     }
 
     @Test func onceFlagRunsActionOnce() {

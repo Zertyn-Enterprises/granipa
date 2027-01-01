@@ -13,8 +13,8 @@ final class TranscriptionCoordinator {
     }
 
     private(set) var phase: Phase = .preparing
-    private(set) var volatileMic = ""
-    private(set) var volatileSystem = ""
+    /// The last thing said by anyone, still arriving or final.
+    private(set) var lastSaid: SpokenLine?
     private(set) var liveSegments: [TranscriptSegment] = []
     private(set) var detectedLocale: String?
     private(set) var systemUsedMuse = false
@@ -28,7 +28,6 @@ final class TranscriptionCoordinator {
     @ObservationIgnored private var channelTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var probeContinuations: [String: [AsyncStream<AudioChunk>.Continuation]] = [:]
     @ObservationIgnored private var probes: [String: LocaleProbe] = [:]
-    @ObservationIgnored private var probeVolatiles: [String: String] = [:]
     @ObservationIgnored private var pendingFinals: [String: [TranscriptSegment]] = [:]
     @ObservationIgnored private var probeLocales: [String] = []
     @ObservationIgnored private var failedProbes: Set<String> = []
@@ -37,6 +36,7 @@ final class TranscriptionCoordinator {
     @ObservationIgnored private let systemFan = ChunkFan()
     @ObservationIgnored private var pumpsStarted = false
     @ObservationIgnored private let volatileMailbox = VolatileMailbox()
+    @ObservationIgnored private var said = LastSaid()
     @ObservationIgnored private var volatileFlush: Task<Void, Never>?
     @ObservationIgnored private var systemASRStarted = false
     @ObservationIgnored private var pendingSystemStreams: [String: AsyncStream<AudioChunk>] = [:]
@@ -66,8 +66,13 @@ final class TranscriptionCoordinator {
         isRehearsed = true
         self.phase = phase
         liveSegments = segments
-        volatileMic = mic
-        volatileSystem = system
+        showLastFinal()
+        var end = said.line?.endSeconds ?? 0
+        for (channel, text) in [(AudioChannel.system, system), (.mic, mic)] where !text.isEmpty {
+            end += 1
+            lastSaid = SpokenLine(
+                channel: channel, speaker: channel.defaultSpeaker, text: text, endSeconds: end, isFinal: false)
+        }
         systemWarning = warning
     }
     #endif
@@ -134,14 +139,11 @@ final class TranscriptionCoordinator {
         detectedLocale = nil
         failedProbes = []
         probes = [:]
-        probeVolatiles = [:]
         pendingFinals = [:]
         systemASRStarted = false
         systemUsedMuse = false
         systemWarning = nil
-        volatileMic = ""
-        volatileSystem = ""
-        volatileMailbox.reset()
+        showLastFinal()
         finishAllProbes()
         phase = .preparing
         start(adoptedLocale: adopted)
@@ -192,8 +194,7 @@ final class TranscriptionCoordinator {
             index += 1
         }
         decideIfNeeded(force: true)
-        if !volatileMic.isEmpty { volatileMic = "" }
-        if !volatileSystem.isEmpty { volatileSystem = "" }
+        showLastFinal()
         if case .failed = phase {} else {
             phase = .done
         }
@@ -267,12 +268,22 @@ final class TranscriptionCoordinator {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(80), tolerance: .milliseconds(20))
                 guard let self, !Task.isCancelled else { return }
-                if let snap = mailbox.snapshotIfDirty() {
-                    if volatileMic != snap.mic { volatileMic = snap.mic }
-                    if volatileSystem != snap.system { volatileSystem = snap.system }
-                }
+                hear(mailbox.take())
             }
         }
+    }
+
+    /// Also with nothing new: the other voice may have been waiting its turn.
+    private func hear(_ lines: [SpokenLine]) {
+        said.hear(lines, at: .now)
+        if lastSaid != said.line { lastSaid = said.line }
+    }
+
+    /// Forgets what was still arriving.
+    private func showLastFinal() {
+        volatileMailbox.reset()
+        said = LastSaid()
+        hear(liveSegments.max { $0.endSeconds < $1.endSeconds }.map { [SpokenLine($0)] } ?? [])
     }
 
     private func fan(for channel: AudioChannel) -> ChunkFan {
@@ -321,7 +332,7 @@ final class TranscriptionCoordinator {
                             }
                             pending.add(applyTask)
                         } else {
-                            mailbox.set(channel: .system, text: update.text)
+                            mailbox.post(SpokenLine(update))
                         }
                     },
                     onStatus: { [weak self] message in
@@ -379,7 +390,7 @@ final class TranscriptionCoordinator {
                         }
                         pending.add(applyTask)
                     } else {
-                        mailbox.set(channel: update.channel, text: update.text)
+                        mailbox.post(SpokenLine(update))
                     }
                 }
                 await pending.drain()
@@ -445,49 +456,37 @@ final class TranscriptionCoordinator {
         probe.register(text: update.text, confidence: update.confidence, isFinal: update.isFinal)
         probes[update.localeID] = probe
 
-        if update.isFinal {
-            probeVolatiles["\(update.localeID)|\(update.channel.rawValue)"] = ""
-            pendingFinals[update.localeID, default: []].append(segment(from: update))
-        } else {
-            probeVolatiles["\(update.localeID)|\(update.channel.rawValue)"] = update.text
-        }
-        showProbeVolatiles()
+        pendingFinals[update.localeID, default: []].append(segment(from: update))
         decideIfNeeded(force: false)
     }
 
+    /// Partials never come this way: they wait in the mailbox.
     private func applyDecided(_ update: LiveTranscriptionUpdate) {
-        if update.isFinal {
-            switch update.channel {
-            case .mic: volatileMic = ""
-            case .system: volatileSystem = ""
-            }
-            let segment = segment(from: update)
-            do {
-                try database.save(segment)
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-            // Insert in timestamp order (O(1) tail append in the common case).
-            if let last = liveSegments.last, segment.startSeconds < last.startSeconds {
-                let insertIdx = liveSegments.partitioningIndex { $0.startSeconds > segment.startSeconds }
-                liveSegments.insert(segment, at: insertIdx)
-            } else {
-                liveSegments.append(segment)
-            }
-            volatileMailbox.set(channel: update.channel, text: "")
-        } else {
-            volatileMailbox.set(channel: update.channel, text: update.text)
+        let segment = segment(from: update)
+        do {
+            try database.save(segment)
+        } catch {
+            phase = .failed(error.localizedDescription)
         }
+        // Insert in timestamp order (O(1) tail append in the common case).
+        if let last = liveSegments.last, segment.startSeconds < last.startSeconds {
+            let insertIdx = liveSegments.partitioningIndex { $0.startSeconds > segment.startSeconds }
+            liveSegments.insert(segment, at: insertIdx)
+        } else {
+            liveSegments.append(segment)
+        }
+        volatileMailbox.clear(update.channel)
+        hear([SpokenLine(segment)])
     }
 
     private func segment(from update: LiveTranscriptionUpdate) -> TranscriptSegment {
         TranscriptSegment.new(
             meetingID: meetingID,
             channel: update.channel,
-            speaker: update.speaker ?? (update.channel == .mic ? "Me" : "Them"),
+            speaker: update.speaker ?? update.channel.defaultSpeaker,
             text: update.text,
             startSeconds: update.startSeconds ?? 0,
-            endSeconds: update.endSeconds ?? update.startSeconds ?? 0,
+            endSeconds: update.knownEnd,
             isFinal: true)
     }
 
@@ -500,25 +499,6 @@ final class TranscriptionCoordinator {
             .sorted { $0.startSeconds < $1.startSeconds }
     }
 
-    private func probeText(_ localeID: String) -> String {
-        let finals = probes[localeID]?.finalsText ?? ""
-        let micVolatile = probeVolatiles["\(localeID)|mic"] ?? ""
-        let systemVolatile = probeVolatiles["\(localeID)|system"] ?? ""
-        return [finals, micVolatile, systemVolatile]
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-    }
-
-    private func showProbeVolatiles() {
-        let active = probeLocales.filter { !failedProbes.contains($0) }
-        let leader =
-            active.max {
-                (probes[$0]?.averageConfidence ?? 0) < (probes[$1]?.averageConfidence ?? 0)
-            } ?? probeLocales.first ?? "en-US"
-        volatileMailbox.set(channel: .mic, text: probeVolatiles["\(leader)|mic"] ?? "")
-        volatileMailbox.set(channel: .system, text: probeVolatiles["\(leader)|system"] ?? "")
-    }
-
     private func decideIfNeeded(force: Bool) {
         guard isAuto, detectedLocale == nil else { return }
         let candidates = probeLocales
@@ -526,7 +506,7 @@ final class TranscriptionCoordinator {
             .map {
                 LanguageProbeResult(
                     localeID: $0,
-                    text: probeText($0),
+                    text: probes[$0]?.finalsText ?? "",
                     confidence: probes[$0]?.averageConfidence ?? 0)
             }
         guard
@@ -557,10 +537,7 @@ final class TranscriptionCoordinator {
         liveSegments = Self.mergedLiveSegments(micFinals: finals, existing: liveSegments)
         pendingFinals = [:]
         probes = [:]
-        probeVolatiles = [:]
-        volatileMailbox.reset()
-        if !volatileMic.isEmpty { volatileMic = "" }
-        if !volatileSystem.isEmpty { volatileSystem = "" }
+        showLastFinal()
         systemSpeechText = ""
 
         for (localeID, continuations) in probeContinuations
@@ -682,38 +659,93 @@ final class ChunkFan: @unchecked Sendable {
     }
 }
 
+/// Something said in the meeting, as the captions show it.
+struct SpokenLine: Equatable, Sendable {
+    let channel: AudioChannel
+    let speaker: String
+    let text: String
+    /// When its last word was said, in the meeting's time.
+    let endSeconds: Double
+    /// False while its words are still arriving.
+    let isFinal: Bool
+}
+
+extension SpokenLine {
+    init(_ segment: TranscriptSegment) {
+        self.init(
+            channel: segment.channel, speaker: segment.speaker, text: segment.text,
+            endSeconds: segment.endSeconds, isFinal: true)
+    }
+
+    init(_ update: LiveTranscriptionUpdate) {
+        self.init(
+            channel: update.channel, speaker: update.speaker ?? update.channel.defaultSpeaker,
+            text: update.text, endSeconds: update.knownEnd, isFinal: update.isFinal)
+    }
+}
+
+extension LiveTranscriptionUpdate {
+    fileprivate var knownEnd: Double { endSeconds ?? startSeconds ?? 0 }
+}
+
+extension AudioChannel {
+    fileprivate var defaultSpeaker: String { self == .mic ? "Me" : DiarizationService.unnamedSpeaker }
+}
+
+/// The last thing said, whoever said it. When both talk at once, the voice in
+/// sight stays until it has been quiet for a moment, so they do not take turns
+/// at every word.
+struct LastSaid {
+    static let quiet = Duration.seconds(1)
+
+    private(set) var line: SpokenLine?
+    private var latest: [AudioChannel: SpokenLine] = [:]
+    /// When the voice in sight last said something more.
+    private var heardAt = ContinuousClock.now
+
+    mutating func hear(_ lines: [SpokenLine], at now: ContinuousClock.Instant) {
+        for line in lines { latest[line.channel] = line }
+        guard let shown = line, let own = latest[shown.channel] else {
+            line = latest.values.max { $0.endSeconds < $1.endSeconds }
+            heardAt = now
+            return
+        }
+        if own.endSeconds > shown.endSeconds { heardAt = now }
+        line = own
+        if now - heardAt >= Self.quiet,
+            let other = latest.values.first(where: { $0.channel != own.channel }),
+            other.endSeconds > own.endSeconds
+        {
+            line = other
+            heardAt = now
+        }
+    }
+}
+
 /// Off-main volatile text. Speech results must not hop to the main actor
 /// per hypothesis — that flood froze Record even after coalescing publishes.
 final class VolatileMailbox: @unchecked Sendable {
     private let lock = NSLock()
-    private var mic = ""
-    private var system = ""
-    private var dirty = false
+    private var pending: [AudioChannel: SpokenLine] = [:]
 
-    func set(channel: AudioChannel, text: String) {
-        lock.lock()
-        switch channel {
-        case .mic: mic = text
-        case .system: system = text
-        }
-        dirty = true
-        lock.unlock()
+    func post(_ line: SpokenLine) {
+        lock.withLock { pending[line.channel] = line }
     }
 
-    func snapshotIfDirty() -> (mic: String, system: String)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard dirty else { return nil }
-        dirty = false
-        return (mic, system)
+    func clear(_ channel: AudioChannel) {
+        lock.withLock { pending[channel] = nil }
+    }
+
+    /// The latest of each channel since the last time.
+    func take() -> [SpokenLine] {
+        lock.withLock {
+            defer { pending = [:] }
+            return Array(pending.values)
+        }
     }
 
     func reset() {
-        lock.lock()
-        mic = ""
-        system = ""
-        dirty = false
-        lock.unlock()
+        lock.withLock { pending = [:] }
     }
 }
 

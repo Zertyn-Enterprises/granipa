@@ -981,6 +981,12 @@ extension AppDatabase {
         }
     }
 
+    /// A recording starts at zero and has its own transcript: over an earlier
+    /// one it would erase it or mix with it.
+    func canRecord(into meeting: Meeting) throws -> Bool {
+        try !meeting.hasAudio && segmentIDs(meetingID: meeting.id).isEmpty
+    }
+
     /// Text-only consumers never need to decode the recognizer's per-word JSON.
     /// Keep word timings for playback and every path that writes segments back.
     func transcriptPage(meetingID: String, limit: Int, offset: Int) throws -> (total: Int, rows: [TranscriptSegment]) {
@@ -1030,14 +1036,22 @@ extension AppDatabase {
     /// Renames every matching segment in `meetingID`, re-keys its cached speaker
     /// embedding if one exists, and optionally enrolls/merges the embedding into
     /// persistent `speakerVoiceprint` storage. Returns `true` when a voiceprint was saved.
+    /// With `onlyLineID`, only that line changes, and no voice is touched.
     @discardableResult
     func renameSpeakerAndEnrollVoiceprint(
         meetingID: String,
         from oldName: String,
         to newName: String,
+        onlyLineID: String? = nil,
         enroll: Bool = true
     ) throws -> Bool {
         try writer.write { db in
+            if let onlyLineID {
+                try db.execute(
+                    sql: "UPDATE transcriptSegment SET speaker = ? WHERE id = ? AND meetingID = ? AND speaker = ?",
+                    arguments: [newName, onlyLineID, meetingID, oldName])
+                return false
+            }
             try db.execute(
                 sql: "UPDATE transcriptSegment SET speaker = ? WHERE meetingID = ? AND speaker = ?",
                 arguments: [newName, meetingID, oldName])

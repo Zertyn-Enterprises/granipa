@@ -12,16 +12,15 @@ struct CaptionsOverlayView: View {
                         .foregroundStyle(Theme.statusFailed)
                         .lineLimit(2)
                 }
-                let snippet = LiveTranscriptSnippet(
-                    lastSegment: live.liveSegments.last,
-                    volatileSystem: live.volatileSystem,
-                    volatileMic: live.volatileMic,
-                    style: .captions)
-                snippet
-                if snippet.isEmpty {
-                    Text(placeholder(for: live.phase))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
+                if live.lastSaid != nil {
+                    LiveTranscriptSnippet(line: live.lastSaid, style: .captions)
+                } else {
+                    // The same room as the words, so the first ones move nothing.
+                    LastLines(
+                        text: Text(placeholder(for: live.phase))
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary),
+                        lines: 2)
                 }
             }
         }

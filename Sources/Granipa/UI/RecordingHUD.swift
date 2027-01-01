@@ -195,11 +195,7 @@ private struct HUDLiveSnippet: View {
 
     var body: some View {
         // Reserve two lines. Partial words must not resize the panel.
-        LiveTranscriptSnippet(
-            lastSegment: live.liveSegments.last,
-            volatileSystem: live.volatileSystem,
-            volatileMic: live.volatileMic,
-            style: .hud)
+        LiveTranscriptSnippet(line: live.lastSaid, style: .hud)
             .frame(height: 36, alignment: .topLeading)
     }
 }

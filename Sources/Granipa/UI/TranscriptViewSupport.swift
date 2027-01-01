@@ -21,7 +21,8 @@ final class TranscriptRowsCache {
         inputs = (segments, query, speaker)
         let rows = TranscriptQuery.filter(segments: segments, query: query, speaker: speaker)
         timeline = TranscriptTimeline(rows)
-        grouped = TranscriptGrouping.group(rows)
+        grouped = TranscriptGrouping.group(
+            rows, unnamedApart: SpeakerRename.hasVoicesApart(segments))
         speakers = TranscriptQuery.speakers(in: segments)
         return (timeline, grouped, speakers)
     }
@@ -62,11 +63,14 @@ struct TranscriptDisplayRow: Identifiable, Equatable, Sendable {
 
 /// Visually merges consecutive lines from the same speaker so dialogue reads
 /// cleanly without repeating the speaker header on every short utterance.
+/// With `unnamedApart`, lines without a name may be different people's: each
+/// keeps its header, which is also where it is named.
 enum TranscriptGrouping {
     static let defaultMaxGapSeconds: Double = 45
 
     static func group(
         _ segments: [TranscriptSegment],
+        unnamedApart: Bool = false,
         maxGapSeconds: Double = defaultMaxGapSeconds
     ) -> [TranscriptDisplayRow] {
         var result: [TranscriptDisplayRow] = []
@@ -76,7 +80,8 @@ enum TranscriptGrouping {
             let continuation: Bool
             if let prev = previous,
                 prev.speaker == segment.speaker,
-                prev.channel == segment.channel
+                prev.channel == segment.channel,
+                !(unnamedApart && segment.speaker == DiarizationService.unnamedSpeaker)
             {
                 let gap = segment.startSeconds - prev.endSeconds
                 continuation = gap.isFinite && gap <= maxGapSeconds && gap >= -5
