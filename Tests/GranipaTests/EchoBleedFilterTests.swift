@@ -135,6 +135,166 @@ import Testing
         #expect(cleaned.map(\.text) == ["lo enviamos el lunes"])
     }
 
+    /// Someone speaking at an even pace, each word filling its time.
+    private func speech(
+        _ channel: AudioChannel, _ text: String, at start: Double, pace: Double = 0.3
+    ) -> TranscriptSegment {
+        let words = text.split(separator: " ").enumerated().map { index, word in
+            (String(word), start + pace * Double(index))
+        }
+        return timedSegment(channel, words, wordSeconds: pace)
+    }
+
+    /// Sentences of the other side, each with its echo 0.1 s later in the mic.
+    private func loudspeakers(
+        _ sentences: [(text: String, at: Double)]
+    ) -> (mic: [TranscriptSegment], system: [TranscriptSegment]) {
+        (sentences.map { speech(.mic, $0.text, at: $0.at + 0.1) },
+         sentences.map { speech(.system, $0.text, at: $0.at) })
+    }
+
+    private func cleanedTexts(
+        mic: [TranscriptSegment], system: [TranscriptSegment]
+    ) -> [String] {
+        EchoBleedFilter.clean(
+            mic: mic.sorted { $0.startSeconds < $1.startSeconds }, system: system
+        ).map(\.text)
+    }
+
+    @Test func echoIsRemovedHoweverMuchMoreTheUserTalks() {
+        let own = (0..<40).map { turn in
+            speech(.mic, "yo sigo contando mi parte del viaje número \(turn)", at: 100 + 5 * Double(turn))
+        }
+        let (echo, system) = loudspeakers([
+            ("cuándo salimos hacia la costa", 10), ("quién lleva las mochilas grandes", 20),
+            ("dónde dormimos la primera noche", 30),
+        ])
+        #expect(cleanedTexts(mic: echo + own, system: system) == own.map(\.text))
+    }
+
+    @Test func scrapsOfEchoCutAndMisheardByTheRecognizerGoToo() {
+        let (echo, system) = loudspeakers([
+            ("cuándo salimos hacia la costa", 10), ("quién lleva las mochilas grandes", 20),
+        ])
+        // The same sentence in the mic: cut in three, "tiendas" heard as
+        // "tienda", "de campaña" as "el campo da" and a lone word at the end.
+        let source = speech(.system, "compramos tiendas de campaña antes del viernes", at: 40)
+        let scraps = [
+            timedSegment(.mic, [("compramos", 40.1), ("tienda", 40.4)]),
+            timedSegment(
+                .mic,
+                [("el", 40.7), ("campo", 40.85), ("da", 41.0), ("antes", 41.3), ("del", 41.6)],
+                wordSeconds: 0.15),
+            timedSegment(.mic, [("viernes", 41.9)]),
+        ]
+        #expect(cleanedTexts(mic: echo + scraps, system: system + [source]).isEmpty)
+    }
+
+    @Test func whatTheUserRepeatsAloudStaysNextToItsEcho() {
+        let (echo, system) = loudspeakers([
+            ("cuándo salimos hacia la costa", 10), ("quién lleva las mochilas grandes", 20),
+            ("cuesta veinte mil euros al año", 40), ("apunta la calle del molino viejo", 60),
+        ])
+        let own = [
+            // Once the other has finished, and half a second behind them.
+            speech(.mic, "¿Veinte mil euros al año?", at: 42.2),
+            speech(.mic, "calle del molino viejo", at: 61.2),
+        ]
+        // Each repetition shares the mic with the echo of what it repeats.
+        #expect(cleanedTexts(mic: echo + own, system: system) == own.map(\.text))
+    }
+
+    @Test func aSecondYesNextToAnEchoedOneStays() {
+        let (_, system) = loudspeakers([("salimos el lunes temprano vale", 10), ("llevo yo las mochilas", 12.4)])
+        let mic = [
+            speech(.mic, "salimos el lunes temprano vale vale", at: 10.1),
+            speech(.mic, "llevo yo las mochilas", at: 12.5),
+        ]
+        #expect(cleanedTexts(mic: mic, system: system) == ["vale"])
+    }
+
+    @Test func aQuestionSlippedBetweenTwoSentencesOfTheOthersStays() {
+        let (_, system) = loudspeakers([
+            ("ayer perdimos el último autobús.", 10), ("Volvimos andando a casa", 11.8),
+        ])
+        let mic = [
+            speech(.mic, "ayer perdimos el último autobús. ¿Cuál? Volvimos andando a casa", at: 10.1)
+        ]
+        #expect(cleanedTexts(mic: mic, system: system) == ["¿Cuál?"])
+    }
+
+    @Test func aHeadphoneMeetingIsLeftExactlyAsItWas() {
+        let system = (0..<40).map { turn in
+            speech(.system, "ellos explican su parte del viaje número \(turn)", at: 10 * Double(turn))
+        }
+        var mic = (0..<40).map { turn in
+            speech(.mic, "entendido, sigo yo con lo mío", at: 10 * Double(turn) + 4)
+        }
+        // Read-backs, and a phrase that happens to be said in unison.
+        mic.append(speech(.mic, "su parte del viaje número 3", at: 32.6))
+        mic.append(speech(.mic, "parte del viaje", at: 71.0))
+        mic.sort { $0.startSeconds < $1.startSeconds }
+        #expect(EchoBleedFilter.clean(mic: mic, system: system) == mic)
+    }
+
+    @Test func aWordSlippedIntoAShortPauseOfTheOthersStays() {
+        for pause in [0.2, 0.3, 0.4, 0.5] {
+            let resumes = 40.9 + pause
+            let system = [
+                speech(.system, "apunta que compramos", at: 40),
+                speech(.system, "tiendas antes del viernes", at: resumes),
+            ]
+            let mic = [
+                speech(.mic, "apunta que compramos", at: 40.1),
+                speech(.mic, "mañana", at: 41, pace: pause - 0.02),
+                speech(.mic, "tiendas antes del viernes", at: resumes + 0.1),
+            ]
+            #expect(cleanedTexts(mic: mic, system: system) == ["mañana"])
+        }
+    }
+
+    @Test func twoWordsRepeatedOnceTheOtherIsDoneStay() {
+        let (echo, others) = loudspeakers([
+            ("cuándo salimos hacia la costa", 10), ("quién lleva las mochilas grandes", 20),
+        ])
+        for (pace, silence) in [(0.1, 0.1), (0.15, 0.1), (0.2, 0.05), (0.3, 0.05)] {
+            // The mic only caught the repetition, not the echo of the question.
+            let question = speech(.system, "el lunes", at: 40, pace: pace)
+            let answer = speech(.mic, "el lunes", at: 40 + 2 * pace + silence, pace: pace)
+            #expect(
+                cleanedTexts(mic: echo + [answer], system: others + [question]) == ["el lunes"])
+        }
+    }
+
+    @Test func repeatingSeveralPhrasesWithHeadphonesIsNotEcho() {
+        let phrases = [
+            "salimos el viernes", "llevamos tres tiendas", "cenamos en ruta", "volvemos el domingo",
+        ]
+        for (pace, silence) in [(0.1, 0.0), (0.15, 0.1), (0.2, 0.1), (0.3, 0.0)] {
+            let system = phrases.enumerated().map { turn, phrase in
+                speech(.system, phrase, at: 10 * Double(turn), pace: pace)
+            }
+            let mic = phrases.enumerated().map { turn, phrase in
+                speech(.mic, phrase, at: 10 * Double(turn) + 3 * pace + silence, pace: pace)
+            }
+            #expect(EchoBleedFilter.clean(mic: mic, system: system) == mic)
+        }
+    }
+
+    @Test func pluggingHeadphonesInHalfwayEndsTheCleaning() {
+        let sentences = (0..<60).map { turn in
+            speech(.system, "turno \(turn) cuentan otra parte\(turn) del viaje\(turn)", at: 10 * Double(turn))
+        }
+        let echo = (0..<30).map { turn in
+            speech(
+                .mic, "turno \(turn) cuentan otra parte\(turn) del viaje\(turn)",
+                at: 10 * Double(turn) + 0.1)
+        }
+        // Said in unison, long after the speakers went quiet.
+        let own = speech(.mic, "cuentan otra parte55", at: 550.7)
+        #expect(cleanedTexts(mic: echo + [own], system: sentences) == ["cuentan otra parte55"])
+    }
+
     @Test func userWordsOnBothSidesOfBleedBecomeTwoTimedSegments() {
         let mic = [segment(.mic, "primero yo uno dos tres cuatro luego yo", 0, 8)]
         let system = [segment(.system, "uno dos tres cuatro", 2, 6)]
