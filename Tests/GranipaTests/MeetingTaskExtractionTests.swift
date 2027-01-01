@@ -48,6 +48,9 @@ import Testing
         #expect(try Self.tasks(#"{"quote":"let me show you","status":"done"},{"status":"open","owner":"Leo [unclear]","text":"Call"}"#)
             == [ActionItem(text: "Call", owner: "Leo")])
         #expect(try Self.tasks(#"{"status":"open","owner":"Them","text":"Call"}"#) == [ActionItem(text: "Call", owner: nil)])
+        for nobody in ["", " ", "[unclear]", "—", "N/A"] {
+            #expect(try Self.tasks(#"{"status":"open","owner":"\#(nobody)","text":"Call"}"#) == [ActionItem(text: "Call", owner: nil)])
+        }
         #expect(try Self.tasks(#"{"text":"Send deck","owner":"Ana"}"#) == [ActionItem(text: "Send deck", owner: "Ana")])
         #expect(try Self.tasks(#"{"status":"done","text":null},{"status":"open","text":" "},{"status":"open"}"#).isEmpty)
         #expect(try EnhancementService.parse(#"{"title":"T"}"#).actionItems == nil)
@@ -72,6 +75,27 @@ import Testing
         #expect(prompt.contains(#""due": "YYYY-MM-DD" or null"#))
     }
 
+    /// Prepared on Tuesday, held on Wednesday.
+    @Test func theDayOfTheMeetingIsWhenItStarted() throws {
+        var meeting = Meeting.new(title: "Plan", language: "es-ES")
+        meeting.createdAt = Self.anchor.adding(days: -1).date
+        meeting.startedAt = Self.anchor.date
+        meeting.actionItemsJSON = #"[{"text":"Enviar la muestra mañana","owner":"Tú"}]"#
+        var catalog = TaskCatalog()
+        catalog.update(meetings: [meeting], personal: [])
+        let review = TaskReview(entries: catalog.entries, today: Self.anchor, interval: 7)
+        #expect(review.items[.meeting(meeting.id, 0)]?.hint?.day.iso == "2028-03-16")
+
+        let prompt = EnhancementService.prompt(for: meeting, segments: [], template: nil)
+        #expect(prompt.contains("## Meeting date\nWednesday, March 15, 2028"))
+        let day = Self.anchor.date.formatted(date: .abbreviated, time: .omitted)
+        let library = MeetingAskService.buildLibraryPrompt(
+            meetings: [meeting], excerptsByMeeting: [:], scopeTitle: "All meetings", question: "Why?")
+        #expect(library.contains(day))
+        let exported = MeetingExporter.markdown(meeting: meeting, segments: [], folder: nil)
+        #expect(exported.contains(Self.anchor.date.formatted(date: .long, time: .shortened)))
+    }
+
     // Wednesday.
     private static let anchor = TaskDay(iso: "2028-03-15")!
 
@@ -91,7 +115,8 @@ import Testing
         let text = "Enviar el 20 de marzo la muestra, antes de las 12"
         let item = try Self.review(try Self.tasks(
             #"{"status":"open","owner":"Tú","text":"\#(text)","due":"2028-03-22"}"#))
-        #expect(item?.hint == TaskDateHint(day: TaskDay(iso: "2028-03-22")!, phrase: text))
+        #expect(item?.hint == TaskDateHint(day: TaskDay(iso: "2028-03-22")!))
+        #expect(item?.hint?.phrase == nil && item?.hint?.help == "")
         #expect(item?.reason == .dateHint)
     }
 

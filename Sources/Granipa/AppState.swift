@@ -126,9 +126,9 @@ final class AppState {
             let matches = state?.scanned == true ? state?.followUps : historicalMentions[meeting.id]
             for evidence in matches ?? [] where !evidence.generated {
                 guard let row = catalog[evidence.id], evidence.matches(row), row.folderID == meeting.folderID,
-                      meeting.createdAt > (row.task.addedAt ?? row.createdAt),
-                      latest[row.id].map({ $0.date < meeting.createdAt }) ?? true else { continue }
-                latest[row.id] = .init(meetingID: meeting.id, date: meeting.createdAt, evidence: evidence)
+                      meeting.heldAt > (row.task.addedAt ?? row.createdAt),
+                      latest[row.id].map({ $0.date < meeting.heldAt }) ?? true else { continue }
+                latest[row.id] = .init(meetingID: meeting.id, date: meeting.heldAt, evidence: evidence)
             }
         }
         let review = TaskReview(entries: catalog.entries, today: today, interval: interval, mentions: latest)
@@ -287,6 +287,7 @@ final class AppState {
                 self.batchEnhanceTask = nil
             }
             var succeeded = 0
+            var failure: String?
             for (index, id) in ids.enumerated() {
                 guard !Task.isCancelled else { break }
                 self.batchEnhanceProgress = (current: index + 1, total: ids.count)
@@ -295,6 +296,7 @@ final class AppState {
                 case .ran:
                     succeeded += 1
                 case .failed(let message):
+                    failure = self.enhancementError(for: id) ?? failure
                     if MeetingProcessor.looksLikeAuthFailure(message) {
                         // Stop early instead of failing every remaining meeting with the same auth error.
                         return
@@ -307,6 +309,7 @@ final class AppState {
                 let label = succeeded == 1 ? "Enhanced 1 meeting" : "Enhanced \(succeeded) meetings"
                 ToastController.shared.show(label)
             }
+            if let failure { self.loadError = failure }
         }
     }
 
@@ -1055,7 +1058,10 @@ final class AppState {
             ToastController.shared.show("No transcript or notes to enhance", style: .warning)
         case .alreadyRunning:
             ToastController.shared.show("Notes are already being written")
-        case .ran, .failed, nil:
+        case .failed:
+            // The meeting already shows it to whoever is looking at it.
+            if selectedMeetingID != meetingID, let error = enhancementError(for: meetingID) { loadError = error }
+        case .ran, nil:
             break
         }
     }

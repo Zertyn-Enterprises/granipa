@@ -21,7 +21,10 @@ extension TaskDay {
 /// refer to the original commitment, even after reopening an old meeting.
 struct TaskDateHint: Sendable, Equatable {
     let day: TaskDay
-    let phrase: String
+    /// The words that name the day. Nil when the notes program gave it.
+    var phrase: String?
+
+    var help: String { phrase.map { "Mentioned as “\($0)”" } ?? "" }
 
     private static let weekdays = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday",
                                    "domingo","lunes","martes","miercoles","jueves","viernes","sabado"]
@@ -34,6 +37,52 @@ struct TaskDateHint: Sendable, Equatable {
         months.suffix(12).joined(separator: "|") + #")(?: (?:de )?\d{4})?)\b"#)
     private static let conditional = try? NSRegularExpression(pattern:
         #"\b(if|unless|when|maybe|possibly|si|cuando|quizas|tentative|not|no|last|yesterday|ayer|pasado|pasada|antes|despues|before|after|desde|hasta que)\b"#)
+
+    /// Other ways of naming a day, too loose to propose one: "… or Tuesday",
+    /// "18 or …", "the 18th", "18 Mar", "18/3", "tonight". The groups hold the
+    /// weekday, the numbers or the words for today.
+    private static let mention: NSRegularExpression? = {
+        let days = weekdays.joined(separator: "|")
+        let full = months.joined(separator: "|")
+        let short = "jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|ene|abr|ago|dic"
+        let numberFirst = months.filter { $0 != "may" }.joined(separator: "|") + "|" + short
+        let nth = "(?:st|nd|rd|th)"
+        let join = "(?: (?:o|u|y|e|al?|or|and|to|through) |[-–/])"
+        // A number only names a day where no noun follows: not "the 2nd draft".
+        let end = #"(?= ?(?:$|[;!)]|[.,:](?!\d)|(?:para|at|a las|con|(?:o|y|or|and) (?:el|on|by|hoy|manana|today|tomorrow))\b))"#
+        let ways: [String] = [
+            #"\b(\#(days))\b"#,
+            #"\b(tonight|this (?:morning|afternoon|evening)|esta (?:tarde|noche))\b"#,
+            #"(?<![\d:.,/-])\b(\d{1,2})\#(join)(?:el )?(?=\d{1,2} de (?:\#(full))\b)"#,
+            #"\b(?:\#(full)) \d{1,2}\#(join)(?:the )?(\d{1,2})\#(nth)?\#(end)"#,
+            #"\b(\d{1,2})\#(nth)? (?:of |de )?(?:\#(numberFirst))\b"#,
+            #"\b(\d{1,2})\#(nth)? (?:of )?may\b\#(end)"#,
+            #"\b(?:\#(full)|\#(short)) (\d{1,2})\#(nth)?\b"#,
+            #"\b(?:(?:on|by|due) the (\d{1,2})\#(nth)|dia (\d{1,2}))\b(?!/)"#,
+            #"\b(?:el (\d{1,2})|(?:the )?(\d{1,2})\#(nth))\#(end)"#,
+            #"\b(?:el|dia|on|by|due) (\d{1,2}/\d{1,2})\b|\b(\d{1,2}/\d{1,2})/\d{2,4}\b"#,
+        ]
+        return try? NSRegularExpression(pattern: ways.joined(separator: "|"))
+    }()
+
+    /// Whether the text names a day besides `day`. The same one said twice,
+    /// as in "Friday the 20th", is still one.
+    private static func namesAnother(_ plain: String, text: String, than day: TaskDay, anchor: TaskDay) -> Bool {
+        guard let mention else { return false }
+        let parts = TaskDay.calendar.dateComponents([.weekday, .day], from: day.date)
+        return mention.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).contains { match in
+            guard let group = (1..<match.numberOfRanges).map({ match.range(at: $0) }).first(where: { $0.location != NSNotFound }),
+                  let range = Range(group, in: plain) else { return false }
+            let word = String(plain[range])
+            if let index = weekdays.firstIndex(of: word) {
+                // Domingo is also a person.
+                if word == "domingo", Range(group, in: text).map({ text[$0].first?.isUppercase == true }) == true { return false }
+                return index % 7 + 1 != parts.weekday
+            }
+            let numbers = word.split(separator: "/").compactMap { Int($0) }
+            return numbers.isEmpty ? day != anchor : !numbers.contains(parts.day ?? 0)
+        }
+    }
 
     static func find(_ text: String, from anchor: TaskDay) -> Self? {
         guard let pattern, let conditional else { return nil }
@@ -68,6 +117,7 @@ struct TaskDateHint: Sendable, Equatable {
         } else if parts.count == 3, let days = Int(parts[1]) {
             day = anchor.adding(days: days)
         } else { return nil }
+        guard !namesAnother(plain, text: text, than: day, anchor: anchor) else { return nil }
         return Self(day: day, phrase: Range(match.range, in: text).map { String(text[$0]) } ?? phrase)
     }
 }
@@ -147,7 +197,7 @@ struct TaskReview: Sendable {
                 if let proposed = task.proposedDue {
                     // The day goes with the words it was given for.
                     if let day = proposed.day, day >= start, task.original.map({ $0.text == task.text }) ?? true {
-                        item.hint = TaskDateHint(day: day, phrase: task.text)
+                        item.hint = TaskDateHint(day: day)
                     }
                 } else {
                     item.hint = TaskDateHint.find(task.text, from: start)

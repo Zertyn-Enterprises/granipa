@@ -216,9 +216,8 @@ enum AskPreferences {
             }
             return savedSpd == .auto ? nil : savedSpd
         }()
-        let fast = effort == nil
-        let timeout: TimeInterval = effort?.isHighLatency == true ? 360 : 180
-        return (pid, model, effort, speedTier, fast, timeout)
+        // Running out of time would lose the notes of a long meeting.
+        return (pid, model, effort, speedTier, effort == nil, timeout: 360)
     }
 
     /// Human-readable summary of the effective AI Notes configuration (e.g. `"Codex · gpt-6.2-sol · Ultrafast"`).
@@ -227,14 +226,7 @@ enum AskPreferences {
         defaults: UserDefaults = .standard
     ) -> String {
         let resolved = resolvedEnhanceParameters(options: options, defaults: defaults)
-        let base: String = switch resolved.providerID {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "gemini": "Gemini"
-        case "grok": "Grok"
-        default: LLMProviders.spec(id: resolved.providerID)?.displayName ?? resolved.providerID
-        }
-        var parts = [base]
+        var parts = [LLMProviders.shortName(resolved.providerID)]
         if let model = resolved.model { parts.append(model) }
         if let effort = resolved.effort, effort != .auto { parts.append(effort.shortTitle) }
         if let speed = resolved.speedTier, speed != .auto { parts.append(speed.shortTitle) }
@@ -525,6 +517,11 @@ enum LLMProviders {
 
     static func spec(id: String) -> LLMProviderSpec? {
         all.first { $0.id == id }
+    }
+
+    /// "Claude", without the program in brackets.
+    static func shortName(_ id: String) -> String {
+        spec(id: id)?.displayName.components(separatedBy: " (").first ?? id
     }
 
     static func extraSearchDirectories(home: String = NSHomeDirectory()) -> [String] {

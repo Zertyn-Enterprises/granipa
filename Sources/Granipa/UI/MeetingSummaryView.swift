@@ -51,6 +51,7 @@ struct MeetingSummaryView: View {
     @State private var emailExpanded = false
     @State private var showsDone = false
     @State private var draft: TaskDraft?
+    @State private var scroll = ScrollPosition(edge: .top)
     /// Unknown until the database answers.
     @State private var hasTranscript: Bool?
 
@@ -129,6 +130,7 @@ struct MeetingSummaryView: View {
             .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .scrollPosition($scroll)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !summary.isEmpty || !notes.isEmpty {
                 AskBar(placeholder: "Ask AI about this meeting…", onAsk: onAsk)
@@ -236,6 +238,8 @@ struct MeetingSummaryView: View {
 
     private func enhance(_ options: NotesEnhanceOptions = .init()) {
         onBeforeEnhance()
+        // The progress, and what went wrong if it fails, are at the top.
+        scroll.scrollTo(edge: .top)
         Task { await app.enhanceNow(meetingID: meeting.id, options: options) }
     }
 
