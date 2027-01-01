@@ -52,7 +52,7 @@ struct MenuBarView: View {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
                 }
                 Button {
-                    openWindow(id: "recording-hud")
+                    app.showRecordingHUD()
                 } label: {
                     Label("Show Recording HUD", systemImage: "rectangle.inset.filled")
                 }

@@ -11,11 +11,12 @@ final class MeetingProcessor {
     /// What the pipeline needs back from the app: store writes go through
     /// `update` so the in-memory meeting list stays in sync.
     struct Host {
-        var update: @MainActor (Meeting) -> Void
+        var update: @MainActor (Meeting) throws -> Void
         var folder: @MainActor (Meeting) -> Folder?
         var reportError: @MainActor (String) -> Void
         var onWebhookEnqueued: @MainActor @Sendable () -> Void = {}
         var onAuthStatusChanged: @MainActor @Sendable (String?) -> Void = { _ in }
+        var onOrganize: @MainActor (String, Bool) async -> Void = { _, _ in }
     }
 
     enum Source {
@@ -45,6 +46,7 @@ final class MeetingProcessor {
         case transcribingCall
         case identifyingSpeakers
         case writingNotes
+        case organizing
 
         var title: String {
             switch self {
@@ -52,6 +54,7 @@ final class MeetingProcessor {
             case .transcribingCall: "Transcribing the call…"
             case .identifyingSpeakers: "Identifying speakers…"
             case .writingNotes: "Writing notes…"
+            case .organizing: "Organizing meeting…"
             }
         }
     }
@@ -81,6 +84,7 @@ final class MeetingProcessor {
     /// Where the speaker-bleed cleanup saves the mic transcript it rewrites;
     /// the argument says whether to create the directory.
     @ObservationIgnored private let transcriptBackups: @Sendable (Bool) throws -> URL?
+    @ObservationIgnored private var pendingEnhancedWebhooks = Set<String>()
     @ObservationIgnored private var jobs: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var queuedCleanups: [String: @MainActor () -> Void] = [:]
     @ObservationIgnored private var tail: Task<Void, Never>?
@@ -152,8 +156,8 @@ final class MeetingProcessor {
     private func clearJob(id: String, task: Task<Void, Never>) {
         if jobs[id] == task {
             jobs[id] = nil
+            queuedCleanups[id] = nil
         }
-        queuedCleanups[id] = nil
         if tail == task {
             tail = nil
         }
@@ -218,6 +222,7 @@ final class MeetingProcessor {
             }
         }
         let transcriptionStatus: TranscriptionStatus
+        var preparation: DiarizationService.Preparation?
         var skipLocalDiarize = false
         switch source {
         case .live(let drain):
@@ -232,6 +237,7 @@ final class MeetingProcessor {
                     "live transcription failed for \(id, privacy: .public): \(failure, privacy: .public)")
             }
         case .files(let micURL, let systemURL, let language):
+            preparation = DiarizationService.prepareDuringTranscription(systemURL: systemURL)
             transcriptionStatus = await transcribe(
                 meetingID: id, micURL: micURL, systemURL: systemURL, language: language)
         }
@@ -244,13 +250,16 @@ final class MeetingProcessor {
         if transcriptionStatus == .totalFailure {
             // Do not overwrite existing notes or burn LLM/CoreML work when
             // file transcription failed before updating any channel.
+            preparation?.cancel()
             enhanced = .nothingToEnhance
         } else {
             await cleanSpeakerBleed(
                 meetingID: id, allowCoarseTiming: false, earlierPassIDs: earlierPassIDs)
             stage = .identifyingSpeakers
             stageProgress = nil
-            await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize)
+            await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize, preparation: preparation)
+            preparation?.cancel()
+            preparation = nil
             stage = .writingNotes
             stageProgress = nil
             // A request that started before this job must not stand in for the
@@ -259,6 +268,9 @@ final class MeetingProcessor {
                 _ = await running.value
             }
             enhanced = await runEnhance(meetingID: id)
+            stage = .organizing
+            await host.onOrganize(id, !transcriptionFailed)
+            if pendingEnhancedWebhooks.remove(id) != nil { enqueueEnhancedWebhook(id) }
         }
         if let finishedMeeting = finish(meetingID: id) {
             let notice = Self.completionNotice(
@@ -320,7 +332,11 @@ final class MeetingProcessor {
         guard var meeting = try? database.fetchMeeting(id: id), meeting.language != language
         else { return }
         meeting.language = language
-        host.update(meeting)
+        do {
+            try host.update(meeting)
+        } catch {
+            host.reportError(error.localizedDescription)
+        }
     }
 
     private func setStage(_ next: Stage) {
@@ -356,7 +372,7 @@ final class MeetingProcessor {
         }
     }
 
-    private func diarize(meetingID: String, skipLocalDiarize: Bool) async {
+    private func diarize(meetingID: String, skipLocalDiarize: Bool, preparation: DiarizationService.Preparation?) async {
         let db = database
         let defaults = UserDefaults.standard
         let diarizationEnabled = defaults.object(forKey: "diarizationEnabled") as? Bool ?? true
@@ -386,7 +402,7 @@ final class MeetingProcessor {
                         meetingID: meetingID,
                         audioSystemPath: audioSystemPath,
                         database: db,
-                        nameInferenceProviderID: inferNames ? providerID : nil)
+                        nameInferenceProviderID: inferNames ? providerID : nil, preparation: preparation)
                 } catch {
                     // Best-effort: segments keep their "Them" label, but leave evidence.
                     Logger(subsystem: "com.zertyn.granipa", category: "diarization")
@@ -437,17 +453,30 @@ final class MeetingProcessor {
     @discardableResult
     private func finish(meetingID: String) -> Meeting? {
         let db = database
-        guard var finished = try? db.fetchMeeting(id: meetingID) else { return nil }
-        finished.status = .ready
-        host.update(finished)
+        let finished: Meeting
+        do {
+            guard var current = try db.fetchMeeting(id: meetingID) else { return nil }
+            current.status = .ready
+            try host.update(current)
+            finished = current
+        } catch {
+            host.reportError("Couldn’t finish saving the meeting. \(error.localizedDescription)")
+            return nil
+        }
 
         let hasSubscribers = (try? db.hasEnabledWebhook(for: .meetingCompleted)) ?? false
         if hasSubscribers {
             let folder = host.folder(finished)
             let notifyWebhook = host.onWebhookEnqueued
             let completedMeeting = finished
-            Task.detached(priority: .utility) {
-                let segments = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+            Task.detached(priority: .utility) { [log = Self.log] in
+                let segments: [TranscriptSegment]
+                do {
+                    segments = try db.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)
+                } catch {
+                    log.error("Could not read the completed transcript for webhook delivery")
+                    return
+                }
                 WebhookService.enqueue(
                     event: .meetingCompleted,
                     payload: MeetingCompletedPayload(
@@ -455,7 +484,6 @@ final class MeetingProcessor {
                         meeting: MeetingDetailDTO(completedMeeting, folder: folder),
                         transcript: segments.map(SegmentDTO.init)),
                     database: db)
-                await WebhookService.deliverDue(database: db)
                 await notifyWebhook()
             }
         }
@@ -500,7 +528,11 @@ final class MeetingProcessor {
             return await generateNotes(meetingID: meetingID, options: options)
         }
         enhanceTasks[meetingID] = task
-        let outcome = await task.value
+        let outcome = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         if enhanceTasks[meetingID] == task {
             enhanceTasks[meetingID] = nil
             enhancingMeetingIDs.remove(meetingID)
@@ -515,31 +547,33 @@ final class MeetingProcessor {
     private func generateNotes(
         meetingID: String, options: NotesEnhanceOptions = .init()
     ) async -> EnhanceOutcome {
+        guard !Task.isCancelled else { return .failed("Cancelled") }
         let db = database
         enhanceErrors[meetingID] = nil
-        guard var meeting = try? db.fetchMeeting(id: meetingID) else { return .nothingToEnhance }
-        if let chosenTemplateID = options.templateID, meeting.templateID != chosenTemplateID {
-            meeting.templateID = chosenTemplateID
-            host.update(meeting)
-        }
-        let segments = (try? db.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
-        let hasNotes = !meeting.notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard !segments.isEmpty || hasNotes else { return .nothingToEnhance }
-
-        let template =
-            meeting.templateID.flatMap { try? db.fetchTemplate(id: $0) }
-            ?? MeetingTemplate.builtins.first
-        let prompt = EnhancementService.buildPrompt(
-            template: template,
-            notes: meeting.notesMarkdown,
-            transcript: EnhancementService.transcriptText(segments: segments),
-            vocabulary: Glossary.current())
         let params = AskPreferences.resolvedEnhanceParameters(options: options)
         let providerID = params.providerID
 
-        let raw: String
         do {
-            raw = try await LLMService.generate(
+            guard var meeting = try db.fetchMeeting(id: meetingID) else { return .nothingToEnhance }
+            if let chosenTemplateID = options.templateID, meeting.templateID != chosenTemplateID {
+                meeting.templateID = chosenTemplateID
+                try host.update(meeting)
+            }
+            let prompt = try await TaskSupport.runDetached { [meeting] () throws -> String? in
+                try Task.checkCancellation()
+                let segments = try db.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)
+                guard !segments.isEmpty || meeting.notesMarkdown.contains(where: { !$0.isWhitespace })
+                else { return nil }
+                let template = try meeting.templateID.flatMap { try db.fetchTemplate(id: $0) }
+                    ?? MeetingTemplate.builtins.first
+                return EnhancementService.buildPrompt(
+                    template: template, notes: meeting.notesMarkdown,
+                    transcript: EnhancementService.transcriptText(segments: segments),
+                    vocabulary: Glossary.current())
+            }
+            try Task.checkCancellation()
+            guard let prompt else { return .nothingToEnhance }
+            let raw = try await LLMService.generate(
                 providerID: providerID,
                 prompt: prompt,
                 fast: params.fast,
@@ -547,9 +581,14 @@ final class MeetingProcessor {
                 effort: params.effort,
                 speedTier: params.speedTier,
                 timeout: params.timeout)
+            try Task.checkCancellation()
+            host.onAuthStatusChanged(nil)
+            try applyEnhancement(raw: raw, meetingID: meetingID)
+            return .ran
         } catch is CancellationError {
             return .failed("Cancelled")
         } catch {
+            guard !Task.isCancelled else { return .failed("Cancelled") }
             let message = Self.enhancementFailureMessage(error, providerID: providerID)
             Self.llmLog.error(
                 "enhancement failed (provider=\(providerID, privacy: .public), meeting=\(meetingID, privacy: .public)): \(error.localizedDescription, privacy: .public)"
@@ -563,9 +602,6 @@ final class MeetingProcessor {
             host.reportError(message)
             return .failed(message)
         }
-        host.onAuthStatusChanged(nil)
-        applyEnhancement(raw: raw, meetingID: meetingID)
-        return .ran
     }
 
     static func looksLikeAuthFailure(_ message: String) -> Bool {
@@ -595,30 +631,38 @@ final class MeetingProcessor {
         return "Enhancement failed: \(message)\(hint)"
     }
 
-    private func applyEnhancement(raw: String, meetingID: String) {
+    private func applyEnhancement(raw: String, meetingID: String) throws {
         let db = database
+        guard var updated = try db.fetchMeeting(id: meetingID) else { throw CancellationError() }
         guard let result = try? EnhancementService.parse(raw) else {
             // The model replied but we couldn't structure it (e.g. unescaped verbatim
             // quotes or a truncated reply). Keep its work as the report instead of
             // discarding everything, and surface a non-blocking notice.
-            guard var updated = try? db.fetchMeeting(id: meetingID) else { return }
             updated.enhancedNotesMarkdown = EnhancementService.salvagedReport(from: raw)
-            host.update(updated)
+            try host.update(updated)
             ToastController.shared.show(
                 "Notes saved, but couldn't format fully", style: .warning)
             return
         }
 
-        guard var updated = try? db.fetchMeeting(id: meetingID) else { return }
         updated.summary = result.summary
         updated.enhancedNotesMarkdown = result.enhancedNotes
-        updated.actionItemsJSON = ActionItem.encodeList(result.actionItems ?? [])
+        try updated.mergeProposedTasks(result.actionItems ?? [])
         updated.emailDraft = result.emailDraft
-        if updated.title == "Untitled meeting", let title = result.title, !title.isEmpty {
+        if ["Untitled meeting", "Untitled note"].contains(updated.title), let title = result.title, !title.isEmpty {
             updated.title = title
         }
-        host.update(updated)
-        if (try? db.hasEnabledWebhook(for: .notesEnhanced)) == true {
+        try host.update(updated)
+        if processingMeetingID == meetingID {
+            pendingEnhancedWebhooks.insert(meetingID)
+        } else {
+            enqueueEnhancedWebhook(meetingID)
+        }
+    }
+
+    private func enqueueEnhancedWebhook(_ id: String) {
+        let db = database
+        if (try? db.hasEnabledWebhook(for: .notesEnhanced)) == true, let updated = try? db.fetchMeeting(id: id) {
             let folder = host.folder(updated)
             let notifyWebhook = host.onWebhookEnqueued
             Task.detached(priority: .utility) {
@@ -628,7 +672,6 @@ final class MeetingProcessor {
                         timestamp: .now,
                         meeting: MeetingDetailDTO(updated, folder: folder)),
                     database: db)
-                await WebhookService.deliverDue(database: db)
                 await notifyWebhook()
             }
         }

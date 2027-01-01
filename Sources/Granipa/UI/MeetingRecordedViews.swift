@@ -123,373 +123,73 @@ final class MeetingTranscriptModel {
     }
 }
 
-struct MeetingOverviewView: View {
-    @Environment(AppState.self) private var app
-    @Environment(\.openAISettings) private var openAISettings
-    let meeting: Meeting
-    let isProcessing: Bool
-    let onOpenNotes: () -> Void
-    let onOpenEnhanced: () -> Void
-    let onOpenActionItems: () -> Void
-    var onBeforeEnhance: (() -> Void)? = nil
-
-    private var isEnhancing: Bool {
-        app.enhancingMeetingIDs.contains(meeting.id)
-    }
-
-    var body: some View {
-        let items = ActionItem.decodeList(from: meeting.actionItemsJSON)
-        let summary = meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let notesSnippet = OverviewPreview.snippet(meeting.notesMarkdown)
-        let enhancedSnippet = OverviewPreview.snippet(meeting.enhancedNotesMarkdown)
-        let hasAudio = meeting.audioMicPath != nil || meeting.audioSystemPath != nil
-        let hasReadable =
-            !summary.isEmpty || notesSnippet != nil || enhancedSnippet != nil || !items.isEmpty
-        let isBare = !hasAudio && !hasReadable
-
-        switch OverviewPresentation.layout(
-            isEnhancing: isEnhancing,
-            isProcessing: isProcessing,
-            hasReadableContent: hasReadable
-        ) {
-        case .fullProgress(let busy):
-            fullProgress(busy)
-        case .content(let progress):
-            populated(
-                progress: progress,
-                summary: summary,
-                items: items,
-                notesSnippet: notesSnippet,
-                enhancedSnippet: enhancedSnippet,
-                isBare: isBare)
-        }
-    }
-
-    private func title(_ busy: OverviewPresentation.Busy) -> String {
-        switch busy {
-        case .processing:
-            app.processingStage(for: meeting.id)?.title ?? busy.title
-        case .enhancing:
-            "Writing notes with \(app.activeEnhanceLabel(for: meeting.id))…"
-        }
-    }
-
-    private func fullProgress(_ busy: OverviewPresentation.Busy) -> some View {
-        CenteredProcessingProgress(
-            title: title(busy),
-            detail: busy.detail,
-            progress: busy == .processing ? app.processingProgress(for: meeting.id) : nil,
-            startedAt: app.workStartedAt(for: meeting.id),
-            onCancel: isEnhancing ? { app.cancelEnhancement(meetingID: meeting.id) } : nil)
-    }
-
-    private func populated(
-        progress: OverviewPresentation.Busy?,
-        summary: String,
-        items: [ActionItem],
-        notesSnippet: String?,
-        enhancedSnippet: String?,
-        isBare: Bool
-    ) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let progress {
-                    compactProgress(progress)
-                }
-                if let error = app.enhancementError(for: meeting.id) {
-                    enhancementErrorBanner(error)
-                }
-                summaryCard(summary: summary)
-                secondaryCards(
-                    items: items,
-                    notesSnippet: notesSnippet,
-                    enhancedSnippet: enhancedSnippet)
-                if isBare {
-                    Button("Open notes", action: onOpenNotes)
-                        .font(.system(size: 13, weight: .medium))
-                        .granipaSecondaryControl()
-                }
-            }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 22)
-            .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .background(Theme.canvasBg)
-    }
-
-    private func enhancementErrorBanner(_ message: String) -> some View {
-        InlineNoticeBanner(
-            tone: .warning,
-            icon: "exclamationmark.triangle",
-            text: message,
-            actionTitle: openAISettings == nil ? nil : "Open AI Settings",
-            onAction: openAISettings)
-    }
-
-    private func compactProgress(_ busy: OverviewPresentation.Busy) -> some View {
-        let fraction = busy == .processing ? app.processingProgress(for: meeting.id) : nil
-        let started = app.workStartedAt(for: meeting.id)
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .center, spacing: 9) {
-                PixelGridLoader(variant: .drive, cellSize: 3, gap: 1.2, color: Theme.accentLight)
-                ThinkingShimmer(text: title(busy), fontSize: 12.5)
-                Spacer(minLength: 0)
-                if let fraction, fraction > 0 {
-                    Text("\(Int((fraction * 100).rounded()))%")
-                        .font(.system(size: 11.5, design: .monospaced).monospacedDigit())
-                        .foregroundStyle(Theme.textTertiary)
-                } else if let started {
-                    ElapsedClockText(since: started)
-                }
-                if isEnhancing {
-                    Button("Cancel") { app.cancelEnhancement(meetingID: meeting.id) }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                        .buttonStyle(.plain)
-                        .hoverHighlight(cornerRadius: 5)
-                }
-            }
-            if let fraction {
-                ThinProgressBar(progress: fraction, trackColor: Color.white.opacity(0.07), height: 2.5)
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
-        .card(cornerRadius: Theme.radiusS)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title(busy))
-    }
-
-    @ViewBuilder
-    private func secondaryCards(
-        items: [ActionItem],
-        notesSnippet: String?,
-        enhancedSnippet: String?
-    ) -> some View {
-        let actions = !items.isEmpty
-        let notes = notesSnippet != nil || enhancedSnippet != nil
-        if actions || notes {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 16) {
-                    if actions { actionCard(items: items).frame(minWidth: 280) }
-                    if notes {
-                        notesColumn(notesSnippet: notesSnippet, enhancedSnippet: enhancedSnippet)
-                            .frame(minWidth: 280)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 16) {
-                    if actions { actionCard(items: items) }
-                    if notes {
-                        notesColumn(notesSnippet: notesSnippet, enhancedSnippet: enhancedSnippet)
-                    }
-                }
-            }
-        }
-    }
-
-    private func notesColumn(notesSnippet: String?, enhancedSnippet: String?) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let snippet = notesSnippet {
-                previewCard(
-                    title: "Notes",
-                    snippet: snippet,
-                    actionTitle: "Open",
-                    action: onOpenNotes)
-            }
-            if let snippet = enhancedSnippet {
-                previewCard(
-                    title: "AI notes",
-                    snippet: snippet,
-                    actionTitle: "View",
-                    action: onOpenEnhanced)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func summaryCard(summary: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("Summary")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer()
-                if !summary.isEmpty {
-                    StatefulCopyButton(help: "Copy summary", iconSize: 11.5, size: 26) {
-                        MeetingExporter.copyToPasteboard(summary, toast: "Summary copied")
-                    }
-                }
-                enhanceButton(
-                    title: summary.isEmpty ? "Enhance now" : "Re-enhance",
-                    primary: summary.isEmpty)
-            }
-            if summary.isEmpty {
-                Text("No summary yet. Generate a summary, structured notes, and action items from the transcript.")
-                    .font(.system(size: 13.5))
-                    .lineSpacing(3.5)
-                    .foregroundStyle(Theme.textTertiary)
-            } else {
-                MarkdownText(markdown: summary)
-                    .font(.system(size: 14))
-                    .lineSpacing(5.5)
-                    .foregroundStyle(Theme.textPrimary.opacity(0.88))
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusM)
-    }
-
-    private func actionCard(items: [ActionItem]) -> some View {
-        let doneCount = items.count { $0.done == true }
-        let ratio = CGFloat(doneCount) / CGFloat(max(items.count, 1))
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Text("Action items")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(doneCount > 0 ? "\(doneCount)/\(items.count)" : "\(items.count)")
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(Theme.textTertiary)
-                Spacer()
-                Button("View all", action: onOpenActionItems)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("View all action items")
-            }
-            ThinProgressBar(
-                progress: Double(ratio),
-                tint: doneCount == items.count ? Theme.statusDone : Theme.accent,
-                height: 2.5)
-            VStack(alignment: .leading, spacing: 9) {
-                ForEach(items.indices, id: \.self) { index in
-                    ActionItemRow(item: items[index]) {
-                        app.toggleActionItem(meetingID: meeting.id, index: index)
-                    }
-                }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusM)
-    }
-
-    private func previewCard(
-        title: String,
-        snippet: String,
-        actionTitle: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer()
-                Button(actionTitle, action: action)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .buttonStyle(.plain)
-            }
-            Text(snippet)
-                .font(.system(size: 13))
-                .lineSpacing(4)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusM)
-    }
-
-    @ViewBuilder
-    private func enhanceButton(title: String, primary: Bool) -> some View {
-        let blocked = OverviewPresentation.enhanceDisabledReason(
-            isEnhancing: isEnhancing,
-            isProcessing: isProcessing,
-            isRecordingThisMeeting: app.recorder.meetingID == meeting.id)
-        let button = Button {
-            onBeforeEnhance?()
-            Task { await app.enhanceNow(meetingID: meeting.id) }
-        } label: {
-            Text(title)
-                .font(.system(size: 12, weight: primary ? .semibold : .medium))
-        }
-        .disabled(blocked != nil)
-        .help(blocked ?? "Write the summary and notes from the transcript and your notes")
-        .accessibilityLabel(title == "Re-enhance" ? "Regenerate summary" : "Enhance now")
-
-        if primary {
-            button.granipaPrimaryControl()
-        } else {
-            button.granipaSecondaryControl()
-        }
-    }
-}
-
 struct MeetingActionItemsView: View {
     @Environment(AppState.self) private var app
     let meeting: Meeting
 
-    var body: some View {
-        let items = ActionItem.decodeList(from: meeting.actionItemsJSON)
-        if items.isEmpty {
-            EmptyStateView(
-                icon: "checklist",
-                title: "No action items",
-                message: "Action items appear here after enhancement.")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            let doneCount = items.count { $0.done == true }
-            let ratio = CGFloat(doneCount) / CGFloat(max(items.count, 1))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        Text("\(doneCount) of \(items.count) completed")
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(Theme.textSecondary)
-                        ThinProgressBar(
-                            progress: Double(ratio),
-                            tint: doneCount == items.count ? Theme.statusDone : Theme.accent,
-                            height: 3
-                        )
-                        .frame(maxWidth: 120)
-                        Spacer()
-                    }
+    @State private var draft: TaskDraft?
 
-                    VStack(spacing: 0) {
-                        ForEach(items.indices, id: \.self) { index in
-                            ActionItemRow(item: items[index]) {
-                                app.toggleActionItem(meetingID: meeting.id, index: index)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .hoverHighlight(cornerRadius: 0)
-                            if index < items.count - 1 {
-                                Rectangle()
-                                    .fill(Theme.borderSubtle)
-                                    .frame(height: 1)
-                                    .padding(.leading, 40)
-                            }
+    var body: some View {
+        let catalog = app.taskCatalog
+        let rows = catalog.entries.filter { $0.meetingID == meeting.id }
+        let done = rows.count - catalog.openCounts[meeting.id, default: 0]
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                if !rows.isEmpty {
+                    Text("\(done) of \(rows.count) completed")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                    ThinProgressBar(
+                        progress: Double(done) / Double(rows.count),
+                        tint: done == rows.count ? Theme.statusDone : Theme.accent,
+                        height: 3)
+                        .frame(maxWidth: 120)
+                }
+                Spacer()
+                Button { draft = TaskDraft(meetingID: meeting.id) } label: {
+                    Label("Add task", systemImage: "plus")
+                }
+                .granipaSecondaryControl()
+                .disabled(catalog.unreadable.contains(meeting.id))
+            }
+            if rows.isEmpty {
+                EmptyStateView(
+                    icon: "checklist",
+                    title: catalog.unreadable.contains(meeting.id) ? "Couldn’t load tasks" : "No tasks yet",
+                    message: catalog.unreadable.contains(meeting.id)
+                        ? "The original list has been preserved."
+                        : "Add a task here to track it in Tasks alongside your other commitments.")
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { entry in
+                            TaskLine(id: entry.id, today: TaskDay(.now), showSource: false,
+                                     edit: { draft = TaskDraft(entry: $0) })
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-                    .card(cornerRadius: Theme.radiusM)
                 }
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
-                .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .background(Theme.canvasBg)
         }
+        .padding(.horizontal, 28)
+        .padding(.top, 18)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(Theme.canvasBg)
+        .sheet(item: $draft) { TaskEditor(draft: $0) }
     }
 }
 
 struct MeetingTranscriptView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct AnalysisKey: Equatable {
+        let segments: [TranscriptSegment]
+        let language: String
+        let candidates: [String]
+        let canCheckLanguage: Bool
+    }
+
     let segments: [TranscriptSegment]
     let loadPhase: TranscriptLoadPhase
     let live: TranscriptionCoordinator?
@@ -537,7 +237,7 @@ struct MeetingTranscriptView: View {
                 failed(message: message, retry: { live.retryIfFailed() })
             } else if live == nil, shown.isEmpty, case .failed(let message) = loadPhase {
                 loadFailed(message: message)
-            } else if shown.isEmpty, live == nil, case .loading = loadPhase {
+            } else if shown.isEmpty, live == nil, loadPhase == .loading || loadPhase == .idle {
                 TranscriptSkeletonView()
             } else if shown.isEmpty, live == nil, isProcessing {
                 CenteredProcessingProgress(
@@ -564,7 +264,10 @@ struct MeetingTranscriptView: View {
             }
         }
         .background(Theme.canvasBg)
-        .task(id: "\(shown.count)|\(meetingLanguage)|\(live == nil)") {
+        .task(id: AnalysisKey(
+            segments: shown, language: meetingLanguage, candidates: candidateLocales,
+            canCheckLanguage: live == nil && onTranscribeAgainWithLanguage != nil)
+        ) {
             let source = shown
             let lang = meetingLanguage
             let candidates = candidateLocales
@@ -594,9 +297,9 @@ struct MeetingTranscriptView: View {
     }
 
     private var populated: some View {
-        let (rows, speakerNames) = rowsCache.rows(
+        let (timeline, displayRows, speakerNames) = rowsCache.rows(
             for: shown, query: search, speaker: speakerFilter)
-        let displayRows = TranscriptGrouping.group(rows)
+        let rows = timeline.rows
         let activeHighlight = search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? jumpHighlightQuery : search
 
@@ -645,7 +348,20 @@ struct MeetingTranscriptView: View {
                     }
                     .padding(.horizontal, 28)
                     .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .overlay {
+                    if rows.isEmpty && !shown.isEmpty {
+                        errorState(
+                            icon: "magnifyingglass", title: "No matching lines",
+                            message: "Try a different phrase or include all speakers.",
+                            button: "Clear filters"
+                        ) {
+                            search = ""
+                            speakerFilter = nil
+                        }
+                    }
                 }
                 .onAppear {
                     if let target = scrollToSegmentID, rows.contains(where: { $0.id == target }) {
@@ -655,7 +371,7 @@ struct MeetingTranscriptView: View {
                 }
                 .onChange(of: scrollToSegmentID) { _, target in
                     guard let target, rows.contains(where: { $0.id == target }) else { return }
-                    withAnimation(.easeOut(duration: Theme.motionNormal)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: Theme.motionNormal)) {
                         proxy.scrollTo(target, anchor: .center)
                     }
                     scrollToSegmentID = nil
@@ -683,7 +399,7 @@ struct MeetingTranscriptView: View {
                 .keyboardShortcut("f", modifiers: .command)
                 .hidden()
                 .accessibilityHidden(true)
-            TranscriptPlaybackCursor(playback: playback, rows: rows, currentIDs: $currentIDs)
+            TranscriptPlaybackCursor(playback: playback, timeline: timeline, currentIDs: $currentIDs)
         }
         // loadedURLs always changes once the other source's files are open,
         // even when the preparing state never reaches a render.
@@ -730,6 +446,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .background(Theme.statusFailed.opacity(0.08))
     }
 
@@ -761,7 +479,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private func speakerMenu(speakers: [String]) -> some View {
@@ -814,6 +533,8 @@ struct MeetingTranscriptView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 8)
+        .frame(maxWidth: Theme.maxReadingColumnWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
         .overlay(alignment: .top) { Rectangle().fill(Theme.borderSubtle).frame(height: 1) }
     }
 
@@ -830,7 +551,7 @@ struct MeetingTranscriptView: View {
         if needle.isEmpty, speakerFilter == nil {
             return "\(count) lines"
         }
-        return "\(count) results"
+        return count == 1 ? "1 result" : "\(count) results"
     }
 
     private func failed(message: String, retry: @escaping () -> Void) -> some View {
@@ -854,7 +575,7 @@ struct MeetingTranscriptView: View {
     }
 }
 
-private struct CenteredProcessingProgress: View {
+struct CenteredProcessingProgress: View {
     let title: String
     let detail: String
     let progress: Double?

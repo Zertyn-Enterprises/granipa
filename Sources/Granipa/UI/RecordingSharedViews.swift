@@ -104,28 +104,17 @@ struct LiveTranscriptSnippet: View {
     }
 
     private var hudBody: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let lastSegment {
-                Text("\(lastSegment.speaker): \(lastSegment.text)")
-                    .font(.system(size: 22, weight: .medium))
-                    .lineLimit(2)
-                    .truncationMode(.head)
-                    .foregroundStyle(Theme.textSecondary)
-            }
+        Group {
             if !volatileSystem.isEmpty {
-                Text("Them: \(volatileSystem)")
-                    .font(.system(size: 22, weight: .medium))
-                    .lineLimit(2)
-                    .truncationMode(.head)
-                    .italic()
-                    .foregroundStyle(Theme.textTertiary)
+                captionLine(speaker: "Them", text: volatileSystem, volatile: true)
             } else if !volatileMic.isEmpty {
-                Text("Me: \(volatileMic)")
-                    .font(.system(size: 22, weight: .medium))
-                    .lineLimit(2)
-                    .truncationMode(.head)
-                    .italic()
-                    .foregroundStyle(Theme.textTertiary)
+                captionLine(speaker: "Me", text: volatileMic, volatile: true)
+            } else if let lastSegment {
+                captionLine(speaker: lastSegment.speaker, text: lastSegment.text, volatile: false)
+            } else {
+                Label("Live transcript", systemImage: "captions.bubble")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -154,7 +143,7 @@ struct LiveTranscriptSnippet: View {
                 .font(Theme.fontCaption.weight(.semibold))
                 .foregroundStyle(speaker == "Me" ? Theme.channelMe : Theme.accent)
             Text(text)
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: style == .hud ? 13 : 17, weight: .medium))
                 .italic(volatile)
                 .foregroundStyle(volatile ? Theme.textSecondary : Theme.textPrimary)
                 .lineLimit(2)

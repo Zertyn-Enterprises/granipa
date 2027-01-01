@@ -3,9 +3,9 @@ import SwiftUI
 @MainActor
 final class DictationOverlayController {
     static let shared = DictationOverlayController()
-    // Extra horizontal & bottom room so the card's drop shadow never clips.
+    // Keep the old card position without the surrounding shadow or invisible hit area.
     private let host = StatusOverlayHost(
-        size: NSSize(width: 488, height: 184), bottomMargin: 150)
+        size: DictationOverlayView.size, bottomMargin: 188)
     private weak var controller: DictationController?
 
     var isHosted: Bool { host.isHosted }

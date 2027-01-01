@@ -24,11 +24,10 @@ enum WebhookService {
 
     private static let deliveries = SingleFlight()
 
-    /// Single-flight: the 30 s loop and the post-meeting triggers overlap,
-    /// and a second pass reading the queue while the first awaits the network
-    /// would send the same delivery twice.
+    /// A rescheduled loop waits for the in-flight delivery to settle before
+    /// re-reading the queue. Otherwise it spins on the same due timestamp.
     static func deliverDue(database: AppDatabase) async {
-        await deliveries.run { await deliverDuePass(database: database) }
+        await deliveries.run(waitUntilIdle: true) { await deliverDuePass(database: database) }
     }
 
     private static func deliverDuePass(database: AppDatabase) async {
@@ -98,14 +97,18 @@ enum WebhookService {
 
 /// Runs one pass at a time. A request made while a pass runs causes exactly
 /// one more pass of the running caller's work once it ends (requests made in
-/// the meantime coalesce) and returns at once.
+/// the meantime coalesce). The scheduler can also await the idle state.
 actor SingleFlight {
     private var running = false
     private var requestedAgain = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    func run(_ pass: @Sendable () async -> Void) async {
+    func run(waitUntilIdle: Bool = false, _ pass: @Sendable () async -> Void) async {
         guard !running else {
             requestedAgain = true
+            if waitUntilIdle {
+                await withCheckedContinuation { waiters.append($0) }
+            }
             return
         }
         running = true
@@ -114,6 +117,8 @@ actor SingleFlight {
             await pass()
         } while requestedAgain
         running = false
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
     }
 }
 

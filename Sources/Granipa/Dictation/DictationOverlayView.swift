@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct DictationOverlayView: View {
+    static let size = CGSize(width: 440, height: 132)
     @Environment(DictationController.self) private var dictation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -9,8 +10,8 @@ struct DictationOverlayView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
+        VStack(alignment: .leading, spacing: 6) {
+            header.frame(height: 22)
 
             Text(bodyText)
                 .font(.system(size: 15.5, weight: .medium))
@@ -18,31 +19,17 @@ struct DictationOverlayView: View {
                 .lineSpacing(2)
                 .lineLimit(2)
                 .truncationMode(.head)
-                .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38, alignment: .topLeading)
+                .frame(maxWidth: .infinity, minHeight: 42, maxHeight: 42, alignment: .topLeading)
 
             DictationOverlayWaveform(
                 dictation: dictation,
                 isActive: isLive,
                 reduceMotion: reduceMotion)
-            .frame(height: 30)
+            .frame(height: 28)
         }
         .padding(14)
-        .frame(width: 440, height: 132, alignment: .topLeading)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .background(
-            Theme.canvasBg.opacity(0.80),
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Theme.overlayStroke, lineWidth: 1))
-        .shadow(color: .black.opacity(0.38), radius: 20, y: 8)
-        .padding(.horizontal, 24)
-        .padding(.top, 14)
-        .padding(.bottom, 34)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .preferredColorScheme(.dark)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .capturePanelSurface()
         .animation(
             reduceMotion ? nil : .easeOut(duration: Theme.motionNormal),
             value: dictation.phase)

@@ -6,12 +6,10 @@ import Testing
 @Suite @MainActor struct DictationSessionClockTests {
     #if DEBUG
         @Test func sessionStartsOnEnteringPreparingAndSurvivesTheWholeRun() async {
-            var captureAllowed = false
+            let (gate, release) = AsyncStream.makeStream(of: Void.self)
             let controller = DictationController(
                 testHooks: DictationTestHooks(beforeCapture: {
-                    while !captureAllowed, !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(2))
-                    }
+                    for await _ in gate {}
                 }))
             let clock = DictationSessionClock(controller: controller)
             clock.beginObserving()
@@ -24,7 +22,7 @@ import Testing
             #expect(controller.phase == .preparing)
             let started = clock.sessionStartedAt
 
-            captureAllowed = true
+            release.finish()
             #expect(await eventually { controller.phase == .listening })
             controller.cancel()
             #expect(await eventually { controller.phase == .idle })

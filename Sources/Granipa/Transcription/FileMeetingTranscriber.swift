@@ -223,7 +223,7 @@ enum FileMeetingTranscriber {
     /// A missing or near-empty file means "no audio to transcribe", not a
     /// failure — that distinction is what keeps a silent meeting (full-length
     /// files, zero segments) from being reported as an error.
-    private static func hasAudioToTranscribe(at url: URL) -> Bool {
+    static func hasAudioToTranscribe(at url: URL) -> Bool {
         let path = url.path
         guard FileManager.default.isReadableFile(atPath: path) else { return false }
         let size =

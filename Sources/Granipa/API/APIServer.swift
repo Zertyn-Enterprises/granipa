@@ -16,10 +16,13 @@ actor APIServer {
         token: String,
         database: AppDatabase,
         enhanceTrigger: @escaping @Sendable (String) -> Void,
+        workspace: WorkspaceAPI? = nil, workspaceToken: String? = nil,
         onFailure: @escaping @Sendable (Error) -> Void = { _ in }
     ) throws {
         stopListener()
 
+        // An existing integration must never acquire workspace privileges.
+        let enabled = workspaceToken?.isEmpty == false && workspaceToken != token ? workspace : nil
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: .ipv4(.loopback),
@@ -31,7 +34,7 @@ actor APIServer {
                 connection: connection,
                 token: token,
                 database: database,
-                enhanceTrigger: enhanceTrigger)
+                enhanceTrigger: enhanceTrigger, workspace: enabled, workspaceToken: enabled == nil ? nil : workspaceToken)
         }
         // Bind errors such as a port already in use arrive here, not as a throw.
         listener.stateUpdateHandler = { state in
@@ -59,7 +62,8 @@ actor APIServer {
         connection: NWConnection,
         token: String,
         database: AppDatabase,
-        enhanceTrigger: @escaping @Sendable (String) -> Void
+        enhanceTrigger: @escaping @Sendable (String) -> Void,
+        workspace: WorkspaceAPI?, workspaceToken: String?
     ) {
         connection.start(queue: connectionQueue)
         let timer = DispatchSource.makeTimerSource(queue: connectionQueue)
@@ -70,18 +74,19 @@ actor APIServer {
         timer.resume()
         receive(connection: connection, buffer: Data(), cachedHeader: nil) { request in
             timer.cancel()
-            let response: HTTPResponse
-            if let request {
-                response = APIRouter.route(
-                    request, token: token, database: database, enhanceTrigger: enhanceTrigger)
-            } else {
-                response = .error(400, "Malformed request.")
+            Task {
+                let response: HTTPResponse
+                if let request {
+                    response = await APIRouter.handle(
+                        request, token: token, database: database, enhanceTrigger: enhanceTrigger,
+                        workspace: workspace, workspaceToken: workspaceToken)
+                } else {
+                    response = .error(400, "Malformed request.")
+                }
+                connection.send(
+                    content: response.serialize(),
+                    completion: .contentProcessed { _ in connection.cancel() })
             }
-            connection.send(
-                content: response.serialize(),
-                completion: .contentProcessed { _ in
-                    connection.cancel()
-                })
         }
     }
 
@@ -118,7 +123,7 @@ actor APIServer {
                 }
             }
             if isComplete {
-                completion(HTTPRequest.parse(buffer))
+                completion(nil)
                 return
             }
             receive(

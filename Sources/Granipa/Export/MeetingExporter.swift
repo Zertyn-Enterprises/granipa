@@ -237,7 +237,7 @@ enum MeetingExporter {
     static func copyTranscript(meeting: Meeting, database: AppDatabase) {
         let meetingID = meeting.id
         Task.detached(priority: .userInitiated) {
-            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)) ?? []
             let text = EnhancementService.transcriptText(segments: segments)
             await MainActor.run {
                 guard !text.isEmpty else {
@@ -258,7 +258,7 @@ enum MeetingExporter {
     static func copyForNotion(meeting: Meeting, database: AppDatabase, folder: Folder?) {
         let meetingID = meeting.id
         Task.detached(priority: .userInitiated) {
-            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)) ?? []
             let text = notion(meeting: meeting, segments: segments, folder: folder)
             await MainActor.run { copyToPasteboard(text, toast: "Copied for Notion") }
         }
@@ -310,7 +310,7 @@ enum MeetingExporter {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let meetingID = meeting.id
         Task.detached(priority: .userInitiated) {
-            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true)) ?? []
+            let segments = (try? database.fetchSegments(meetingID: meetingID, finalOnly: true, includeWords: false)) ?? []
             let content = render(segments)
             do {
                 try content.write(to: url, atomically: true, encoding: .utf8)

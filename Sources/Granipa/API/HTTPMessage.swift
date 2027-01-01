@@ -7,6 +7,15 @@ struct HTTPRequest: Sendable {
     let headers: [String: String]
     let body: Data
 
+    var hasJSONContent: Bool {
+        headers["content-type"]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+            .lowercased() == "application/json"
+    }
+
+    var jsonObject: [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+    }
+
     static func headerEndRange(in data: Data) -> Range<Data.Index>? {
         data.range(of: Data("\r\n\r\n".utf8))
     }
@@ -53,11 +62,17 @@ struct HTTPRequest: Sendable {
         for line in lines.dropFirst() {
             let kv = line.split(separator: ":", maxSplits: 1)
             guard kv.count == 2 else { continue }
-            headers[kv[0].trimmingCharacters(in: .whitespaces).lowercased()] =
-                kv[1].trimmingCharacters(in: .whitespaces)
+            let key = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
+            if key == "transfer-encoding" { return nil }
+            if headers[key] != nil && (["host", "authorization", "origin", "content-length", "content-type"].contains(key)
+                || key.hasPrefix("mcp-")) { return nil }
+            headers[key] = kv[1].trimmingCharacters(in: .whitespaces)
         }
 
         let body = Data(data[headerEnd.upperBound...])
+        if let length = headers["content-length"] {
+            guard Int(length) == body.count else { return nil }
+        } else if !body.isEmpty { return nil }
         return HTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
     }
 }
@@ -66,6 +81,15 @@ struct HTTPResponse: Sendable {
     let status: Int
     let body: Data
     var contentType = "application/json"
+
+    var allow: String?
+
+    static func object(_ status: Int, _ object: [String: Any]) -> HTTPResponse {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            return .error(500, "Invalid response.")
+        }
+        return HTTPResponse(status: status, body: data)
+    }
 
     static func json(_ status: Int, _ object: some Encodable) -> HTTPResponse {
         let encoder = JSONEncoder()
@@ -82,9 +106,14 @@ struct HTTPResponse: Sendable {
     var statusText: String {
         switch status {
         case 200: return "OK"
+        case 201: return "Created"
         case 202: return "Accepted"
         case 400: return "Bad Request"
         case 401: return "Unauthorized"
+        case 403: return "Forbidden"
+        case 409: return "Conflict"
+        case 415: return "Unsupported Media Type"
+        case 503: return "Service Unavailable"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
         default: return "Internal Server Error"
@@ -95,6 +124,9 @@ struct HTTPResponse: Sendable {
         var head = "HTTP/1.1 \(status) \(statusText)\r\n"
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
+        if let allow { head += "Allow: \(allow)\r\n" }
+        if status == 401 { head += "WWW-Authenticate: Bearer\r\n" }
+        head += "Cache-Control: no-store\r\n"
         head += "Connection: close\r\n\r\n"
         return Data(head.utf8) + body
     }

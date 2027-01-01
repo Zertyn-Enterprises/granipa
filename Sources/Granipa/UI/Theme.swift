@@ -49,8 +49,8 @@ enum Theme {
     static let accentBorder = accent.opacity(0.34)
 
     static let textPrimary = Color.white.opacity(0.95)
-    static let textSecondary = Color.white.opacity(0.65)
-    static let textTertiary = Color.white.opacity(0.42)
+    static let textSecondary = Color.white.opacity(0.7)
+    static let textTertiary = Color.white.opacity(0.55)
 
     // High-contrast semantic status tokens matching zertyn-ui status-tokens (dark).
     static let channelMe = Color(hex: 0x60A5FA)
@@ -311,7 +311,7 @@ struct GranipaAskButtonStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = Capsule(style: .continuous)
+        let shape = Capsule(style: .circular)
         configuration.label
             .foregroundStyle(Theme.textPrimary.opacity(isEnabled ? 0.96 : 0.45))
             .padding(.horizontal, 13)
@@ -321,7 +321,7 @@ struct GranipaAskButtonStyle: ButtonStyle {
                 in: shape)
             .overlay(
                 shape
-                    .stroke(
+                    .strokeBorder(
                         hovering && isEnabled
                             ? Theme.accent.opacity(0.52)
                             : Theme.accent.opacity(0.30),
@@ -338,20 +338,13 @@ struct GranipaAskButtonStyle: ButtonStyle {
 /// Quiet day group heading separating chronological rows in Home & Dictation.
 struct DaySectionHeader: View {
     let title: String
-    let count: Int
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-            Text("\(count)")
-                .font(.system(size: 11.5, weight: .regular).monospacedDigit())
-                .foregroundStyle(Theme.textTertiary)
-            Rectangle()
-                .fill(Theme.borderSubtle)
-                .frame(height: 1)
-        }
+        Text(title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

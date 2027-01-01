@@ -1,9 +1,61 @@
 import Foundation
 
-/// In-meeting transcript filter and talk-time. Search is a case-insensitive
-/// substring of already-loaded rows — distinct from `AppDatabase.searchMeetings`,
-/// which runs a meeting-level SQL LIKE across title/notes/transcript (escaping
-/// `%` and `_` literally).
+extension Array {
+    func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Int {
+        var low = 0
+        var high = count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if belongsInSecondPartition(self[mid]) {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        return low
+    }
+}
+
+/// Bound timestamp lookups by the sorted starts and the furthest end seen
+/// so far. The two channels can overlap, so ends alone are not ordered.
+struct TranscriptTimeline {
+    let rows: [TranscriptSegment]
+    private let latestEnds: [Double]
+
+    init(_ rows: [TranscriptSegment]) {
+        self.rows = rows
+        var ends: [Double] = []
+        ends.reserveCapacity(rows.count)
+        var previous = -Double.infinity
+        for row in rows {
+            guard row.startSeconds.isFinite, row.endSeconds.isFinite,
+                row.startSeconds >= previous, row.endSeconds >= row.startSeconds
+            else {
+                // Preserve original order and inverted-interval semantics.
+                latestEnds = []
+                return
+            }
+            previous = row.startSeconds
+            ends.append(max(ends.last ?? -Double.infinity, row.endSeconds))
+        }
+        latestEnds = ends
+    }
+
+    func candidates(from start: Double, through end: Double) -> ArraySlice<TranscriptSegment> {
+        guard !latestEnds.isEmpty, start <= end else { return rows[...] }
+        let lower = latestEnds.partitioningIndex { $0 >= start }
+        let upper = rows.partitioningIndex { $0.startSeconds > end }
+        return rows[lower..<upper]
+    }
+
+    func containing(at seconds: Double) -> [TranscriptSegment] {
+        TranscriptQuery.containing(
+            candidates(from: seconds, through: seconds), at: seconds, timelineEnd: latestEnds.last)
+    }
+}
+
+/// In-meeting search filters the loaded lines. Library search uses FTS5
+/// with a literal fallback for punctuation.
 enum TranscriptQuery {
     static func normalizedQuery(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,12 +104,11 @@ enum TranscriptQuery {
     /// At a segment's exact end the next row owns the boundary, except when
     /// `seconds` is the last end in the list (EOF), which keeps that row.
     static func containing(
-        _ segments: [TranscriptSegment],
-        at seconds: Double
+        _ segments: some Collection<TranscriptSegment>,
+        at seconds: Double,
+        timelineEnd: Double? = nil
     ) -> [TranscriptSegment] {
         guard seconds.isFinite, !segments.isEmpty else { return [] }
-        // Single-pass scan with zero intermediate allocations when unsorted;
-        // fast-skip suffixes once sorted startSeconds strictly exceeds `seconds`.
         var hits: [TranscriptSegment] = []
         var lastEnd = -Double.infinity
         var sawFinite = false
@@ -72,7 +123,7 @@ enum TranscriptQuery {
             }
         }
         if !hits.isEmpty { return hits }
-        guard sawFinite, lastEnd == seconds else { return [] }
+        guard sawFinite, (timelineEnd ?? lastEnd) == seconds else { return [] }
         var eofHits: [TranscriptSegment] = []
         for segment in segments {
             guard let (lo, hi) = bounds(of: segment) else { continue }

@@ -103,6 +103,17 @@ import Testing
         #expect(TranscriptQuery.containing(rows, at: 5).map(\.speaker) == ["Speaker 1"])
     }
 
+    @Test func indexedSeeksPreserveOverlapsGapsAndOnlyTheTrueEnd() {
+        let rows = [
+            seg("Me", "long", 0, 9), seg("Them", "short", 1, 2),
+            seg("Them", "more", 5, 6), seg("Me", "last", 12, 14),
+        ]
+        let timeline = TranscriptTimeline(rows)
+        for t in [14.0, 5.5, 9, 0, 1, 3, 10, 12, 15, -1] {
+            #expect(timeline.containing(at: t) == TranscriptQuery.containing(rows, at: t))
+        }
+    }
+
     @Test func invertedTimesStillContainTheInterval() {
         let rows = [seg("Me", "backwards", 4, 2, channel: .mic)]
         #expect(TranscriptQuery.containing(rows, at: 3).map(\.text) == ["backwards"])

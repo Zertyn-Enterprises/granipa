@@ -4,6 +4,7 @@ struct SidebarView: View {
     @Environment(AppState.self) private var app
     @FocusState private var searchFocused: Bool
     @State private var showNewFolder = false
+    @State private var showOrganizer = false
     @State private var newFolderName = ""
     @State private var newFolderTeam = ""
     @State private var renamingFolder: Folder?
@@ -29,16 +30,20 @@ struct SidebarView: View {
             searchField
                 .padding(.bottom, 6)
 
-            askSidebarButton
-                .padding(.bottom, 10)
+            Group {
+                if app.recorder.isRecording { liveRecordingPill } else { recordButton }
+            }
+            .padding(.bottom, 6)
+
+            askButton
+                .padding(.bottom, 14)
 
             ForEach(SidebarDestination.appDestinations, id: \.self) { destination in
                 SideItem(
                     title: destination.title,
                     icon: destination.icon,
                     isActive: currentHighlight == .destination(destination),
-                    accessory: destination == .home && !app.meetings.isEmpty
-                        ? "\(app.meetings.count)" : nil
+                    accessory: badge(for: destination)
                 ) {
                     app.reveal(destination)
                 }
@@ -76,6 +81,9 @@ struct SidebarView: View {
                             }
                             .accessibilityLabel(folder.name)
                             .contextMenu {
+                                Button("Project notes") { app.showProjectNotes(folder.id) }
+                                Button("Project tasks") { app.showProjectTasks(folder.id) }
+                                Divider()
                                 Button("Rename") {
                                     renameText = folder.name
                                     renamingFolder = folder
@@ -86,16 +94,22 @@ struct SidebarView: View {
                             }
                         }
                     }
+                    let pending = app.organizerReviews.count
+                    if pending > 0 {
+                        SideItem(title: "Suggestions", icon: "tray", isActive: showOrganizer,
+                                 quiet: true, accessory: String(pending)) { showOrganizer = true }
+                            .help("Meetings that could go in a project")
+                    }
                     if app.folders.isEmpty {
                         SideItem(
-                            title: "New folder",
+                            title: "New project",
                             icon: "plus",
                             isActive: false,
                             dimmed: true
                         ) {
                             showNewFolder = true
                         }
-                        .accessibilityLabel("Add folder")
+                        .accessibilityLabel("Add project")
                     }
                 }
             }
@@ -103,10 +117,7 @@ struct SidebarView: View {
 
             Spacer(minLength: 8)
 
-            if app.recorder.isRecording {
-                liveRecordingPill
-                    .padding(.bottom, 8)
-            } else if app.processingMeetingID != nil || !app.enhancingMeetingIDs.isEmpty {
+            if app.processingMeetingID != nil || !app.enhancingMeetingIDs.isEmpty {
                 processingPill
                     .padding(.bottom, 8)
             }
@@ -141,16 +152,17 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 11)
         .padding(.bottom, 10)
+        .sheet(isPresented: $showOrganizer) { OrganizerView() }
         .onChange(of: app.searchQuery) { _, newValue in
             guard MeetingLibrary.isSearching(newValue) else { return }
             if app.selectedMeetingID != nil {
                 app.selectedMeetingID = nil
             }
-            if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+            if app.sidebarDestination != .home {
                 app.sidebarDestination = .home
             }
         }
-        .alert("New folder", isPresented: $showNewFolder) {
+        .alert("New project", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
             TextField("Team (optional)", text: $newFolderTeam)
             Button("Create") {
@@ -167,7 +179,7 @@ struct SidebarView: View {
             }
         }
         .alert(
-            "Rename folder",
+            "Rename project",
             isPresented: Binding(
                 get: { renamingFolder != nil },
                 set: { if !$0 { renamingFolder = nil } })
@@ -181,6 +193,13 @@ struct SidebarView: View {
                 renamingFolder = nil
             }
             Button("Cancel", role: .cancel) { renamingFolder = nil }
+        }
+    }
+
+    private func badge(for destination: SidebarDestination) -> String? {
+        switch destination {
+        case .tasks: app.tasksDue > 0 ? "\(app.tasksDue)" : nil
+        default: nil
         }
     }
 
@@ -223,38 +242,15 @@ struct SidebarView: View {
         .help(app.recorder.captureWarningText ?? "Return to live recording")
     }
 
-    private var askSidebarButton: some View {
-        let disabled = app.meetings.isEmpty
-        return Button {
-            app.showGlobalAsk = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.accentLight)
-                Text("Ask AI")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(disabled ? Theme.textTertiary : Theme.textPrimary)
-                Spacer(minLength: 4)
-                KeycapBadge(label: "⌘J")
-            }
-            .padding(.horizontal, 10)
-            .frame(height: Theme.controlHeight)
-            .background(Theme.surfaceCard, in: RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous)
-                    .stroke(
-                        disabled ? Theme.borderSubtle : Theme.accent.opacity(0.28),
-                        lineWidth: 1)
-                    .allowsHitTesting(false))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusS, style: .continuous))
+    private var recordButton: some View {
+        Button { app.startRecording() } label: {
+            Label("Record", systemImage: "record.circle")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(PressFadeButtonStyle())
-        .hoverHighlight(cornerRadius: Theme.radiusS, strokeOnHover: !disabled)
-        .disabled(disabled)
-        .keyboardShortcut("j", modifiers: .command)
-        .help("Ask across all meetings (⌘J)")
-        .accessibilityLabel("Ask AI")
+        .granipaPrimaryControl()
+        .disabled(app.recorder.isBusy)
+        .help("Record a meeting")
     }
 
     private var processingPill: some View {
@@ -337,16 +333,41 @@ struct SidebarView: View {
 
     private var foldersHeader: some View {
         HStack(spacing: 6) {
-            Text("Folders")
+            Text("Projects")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
             Spacer(minLength: 0)
-            IconActionButton(systemImage: "plus", help: "Add folder", size: 20, iconSize: 11) {
-                showNewFolder = true
+            Menu {
+                Button("New project…") { showNewFolder = true }
+                Button("Organize past meetings…") { showOrganizer = true }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
+            .neutralBorderlessMenu(tint: Theme.textSecondary)
+            .fixedSize()
+            .help("Add or organize projects")
+            .accessibilityLabel("Add or organize projects")
         }
         .padding(.leading, 9)
         .padding(.trailing, 3)
+    }
+
+    private var askButton: some View {
+        Button { app.askAcrossMeetings() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkles").font(.system(size: 12.5, weight: .semibold))
+                Text("Ask AI").font(.system(size: 13, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .granipaAskControl()
+        .keyboardShortcut("j", modifiers: .command)
+        .disabled(app.meetings.isEmpty)
+        .help("Ask across all your meetings (⌘J)")
     }
 
     private var searchField: some View {
@@ -360,7 +381,7 @@ struct SidebarView: View {
         .background {
             Button("Search Grañipa") {
                 searchFocused = true
-                if app.sidebarDestination == .dictation || app.sidebarDestination == .settings {
+                if app.sidebarDestination != .home {
                     app.sidebarDestination = .home
                 }
                 app.selectedMeetingID = nil

@@ -4,6 +4,57 @@ All notable user-facing changes to **Grañipa** are documented here.
 
 ---
 
+## Unreleased
+
+- Settings → Extras → Mouse controls an MX Master 3S and an MX Keys Mini over
+  Bluetooth without Logi Options+: buttons, gestures, thumb wheel, actions
+  ring, pointer speed and wheel direction, with different buttons per app. It
+  is off until you turn it on and never connects to the internet.
+  Click a part of the drawn mouse to change what it does.
+- Home is now **Today**: the next meeting, what you have to do, what others
+  owe you and your recent meetings.
+- Tasks has three lists: For me, Waiting on and To sort. Everything else is in
+  one Filter menu. To sort answers each question in one click.
+- **Select** in Tasks completes, assigns or deletes several tasks at once, with
+  Undo. A deleted task does not come back when the notes are written again.
+- A meeting is one page: summary, tasks, notes and the follow-up email. The
+  tabs go from six to four.
+- **Ask AI** is always in view: a button in the sidebar, a question bar at the
+  top of Today and another at the foot of each meeting. While searching, the
+  same words can be sent to the AI in one click.
+- Settings are shorter: only the languages you use, and options that do not
+  apply are hidden. Secondary text is easier to read.
+- Audio problems are explained in plain words instead of error codes.
+
+### 2.3.0 (build 13) · Local testing
+
+- Tasks and Notes have their own sidebar destinations. Tasks created in
+  a note or meeting follow its project. Personal tasks can be assigned
+  directly to a project. Notes support Markdown, tags, saved versions,
+  checklists and links to meetings.
+- Tasks → Review distinguishes late work, check-ins, possible delivery,
+  suggested dates, repeated work and missing updates. Waiting on links to
+  later mentions. My day suggests up to three items to consider.
+- Find projects proposes groups of unfiled meetings and notes. Project
+  activity shows decisions and can create a linked review note. Notes can
+  link to one another and Home can include related on-device search results.
+- REST and MCP now support project suggestions, organizer decisions, task
+  review and related search. See [the workspace guide](docs/Workspace.md).
+- When power and temperature allow, speaker models can load during file
+  transcription. Meeting detail indicates missing audio tracks.
+- The compact recording bar shows elapsed time, audio activity and Stop.
+  Expand it to see the meeting title, separate mic and system levels, and
+  any capture warnings. Hiding the panel keeps the recording going.
+- Removed the clipped shadow and invisible margin around dictation.
+  The panel now reserves two lines for live text.
+- Fixed stale task rows after pinning, starring or scheduling a task. Quick
+  actions now keep the latest planning changes. My day and Important have
+  visible labels and selected states in the task list and editor. Tasks with
+  both a due date and a follow-up show both dates.
+- The recording panel detaches at Stop to address a macOS 27 crash during
+  processing, including when the main window is closed. Follow transcription
+  and notes progress in the sidebar or meeting.
+
 ## [2.1.0] — 2026-12-09
 
 `v2.1.0` transforms Grañipa into a complete local meeting intelligence studio — introducing **Ask AI (`⌘J`)** with full multi-hour context and manual meeting pinning, granular **Model / Effort / Codex `Ultrafast`** controls, **persistent speaker Voiceprints**, **word-level echo-bleed cleanup & interactive playback**, a refined **matte monochrome UI**, and **HID Caps Lock hold-to-chord shortcuts**.

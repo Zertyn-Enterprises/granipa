@@ -7,19 +7,6 @@ enum MeetingPlaybackError: Equatable, Sendable {
     case loadFailed(String)
 }
 
-/// Players started with play(atTime:) report isPlaying == false until the
-/// scheduled time; that window is playing, not end-of-file.
-enum PlaybackClock {
-    static let startGrace: TimeInterval = 0.25
-
-    static func isPlaying(
-        leadIsPlaying: Bool, intendsToPlay: Bool, deviceTime: TimeInterval,
-        scheduledStart: TimeInterval
-    ) -> Bool {
-        leadIsPlaying || (intendsToPlay && deviceTime < scheduledStart + startGrace)
-    }
-}
-
 /// What the meeting player plays: both recordings together (what was heard
 /// in the room), or one channel alone.
 enum PlaybackSource: String, CaseIterable, Sendable {
@@ -45,143 +32,11 @@ enum MeetingPlaybackState: Equatable, Sendable {
     case failed(MeetingPlaybackError)
 }
 
-/// Sole owner of the AVAudioPlayers. Opening and preparing a meeting-length
-/// recording does real I/O (measured ~150 ms on a one-hour AAC, unbounded on
-/// slow disks); owning the players here keeps that work off the main actor
-/// without any Sendable escape hatch. Calls serialize, so effects issued in
-/// order (seek, then play) apply in order.
-private actor PlaybackEngine {
-    /// Longest recording first: it drives the clock and the end of playback.
-    private var players: [AVAudioPlayer] = []
-    /// Intent, not AVAudioPlayer.isPlaying: during the sync lead the players
-    /// are scheduled but report not playing yet.
-    private var running = false
-    /// Output-device time the current start was scheduled for.
-    private var scheduledStart: TimeInterval = 0
-    /// Players started together share one output-device start time, so the
-    /// mic and system tracks stay aligned like the meeting itself.
-    private static let syncLead: TimeInterval = 0.05
-
-    /// Tears down any previous players, then opens and prepares the new ones.
-    func replace(
-        urls: [URL], rate: Float, delegate: PlaybackDelegateBox?,
-        secondaryDelegate: PlaybackDelegateBox?
-    ) throws -> TimeInterval {
-        reset()
-        var opened: [AVAudioPlayer] = []
-        for url in urls {
-            let audio = try AVAudioPlayer(contentsOf: url)
-            audio.enableRate = true
-            audio.rate = rate
-            audio.prepareToPlay()
-            opened.append(audio)
-        }
-        opened.sort { $0.duration > $1.duration }
-        for (index, player) in opened.enumerated() {
-            player.delegate = index == 0 ? delegate : secondaryDelegate
-        }
-        players = opened
-        return opened.first?.duration ?? 0
-    }
-
-    func play(rate: Float) -> Bool {
-        guard let lead = players.first else { return false }
-        if players.count == 1 {
-            lead.rate = rate
-            scheduledStart = lead.deviceCurrentTime
-            running = lead.play()
-            return running
-        }
-        // A shorter track that already ended reports currentTime 0, so every
-        // track is placed at the lead's time; tracks past their end stay quiet.
-        let position = lead.currentTime
-        let start = lead.deviceCurrentTime + Self.syncLead
-        scheduledStart = start
-        var started = true
-        for player in players {
-            player.rate = rate
-            guard position < player.duration else { continue }
-            player.currentTime = position
-            started = player.play(atTime: start) && started
-        }
-        // A half-started pair would play one track behind a failed facade.
-        if !started { players.forEach { $0.pause() } }
-        running = started
-        return started
-    }
-
-    func pause() {
-        players.forEach { $0.pause() }
-        running = false
-    }
-
-    func seek(to time: TimeInterval) {
-        let wasPlaying = running
-        let rate = players.first?.rate ?? 1
-        if wasPlaying, players.count > 1 { pause() }
-        for player in players {
-            player.currentTime = min(time, player.duration)
-        }
-        if wasPlaying, players.count > 1 { _ = play(rate: rate) }
-    }
-
-    func setRate(_ rate: Float) {
-        players.forEach { $0.rate = rate }
-    }
-
-    struct Snapshot: Sendable {
-        let currentTime: TimeInterval
-        let duration: TimeInterval
-        let isPlaying: Bool
-    }
-
-    func snapshot() -> Snapshot {
-        Snapshot(
-            currentTime: currentTime(),
-            duration: duration(),
-            isPlaying: isPlaying())
-    }
-
-    func currentTime() -> TimeInterval {
-        players.first?.currentTime ?? 0
-    }
-
-    func duration() -> TimeInterval {
-        players.first?.duration ?? 0
-    }
-
-    func isPlaying() -> Bool {
-        guard let lead = players.first else { return false }
-        let playing = PlaybackClock.isPlaying(
-            leadIsPlaying: lead.isPlaying, intendsToPlay: running,
-            deviceTime: lead.deviceCurrentTime, scheduledStart: scheduledStart)
-        if !playing { running = false }
-        return playing
-    }
-
-    /// The lead track finished on its own.
-    func endReached() {
-        running = false
-    }
-    func stopPlayback() {
-        players.forEach { $0.stop() }
-        running = false
-    }
-
-    func playingTrackCount() -> Int {
-        players.filter(\.isPlaying).count
-    }
-
-    func reset() {
-        for player in players {
-            player.stop()
-            player.delegate = nil
-        }
-        players = []
-        running = false
-    }
-}
-
+/// Plays a meeting's recordings as one timeline, so the mic and system tracks
+/// stay aligned like the meeting itself and it ends with the longest.
+///
+/// Opening a meeting only reads the tracks' headers, off the main actor. The
+/// player is built on the first play, with a quiet mic already raised.
 @MainActor
 @Observable
 final class MeetingPlaybackController {
@@ -197,30 +52,31 @@ final class MeetingPlaybackController {
 
     var isPlaying: Bool { state == .playing }
 
-    @ObservationIgnored private let engine = PlaybackEngine()
-    @ObservationIgnored private var delegateBox: PlaybackDelegateBox?
-    @ObservationIgnored private var secondaryDelegateBox: PlaybackDelegateBox?
+    /// The source being played: its tracks, and the mic's among them.
+    private struct Timeline {
+        let composition: AVComposition
+        let micTrack: AVCompositionTrack?
+    }
+
+    @ObservationIgnored private var timeline: Timeline?
+    @ObservationIgnored private var player: AVPlayer?
+    /// Decided on the first play of a meeting and kept while it is loaded.
+    @ObservationIgnored private var raisedVoice: Task<RaisedVoice?, Never>?
+    @ObservationIgnored private var openTask: Task<Void, Never>?
+    @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
-    /// Serializes engine effects so ordered calls (seek then play) and a
-    /// channel replacement apply in submission order.
-    @ObservationIgnored private var controlTask: Task<Void, Never> = Task {}
-    @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var pendingSeek: TimeInterval?
-    @ObservationIgnored private var seekQueued = false
+    /// `currentTime` was chosen by the user and the player is not there yet.
+    @ObservationIgnored private var needsSeek = false
     @ObservationIgnored private var micPath: String?
     @ObservationIgnored private var systemPath: String?
 
     func load(micPath: String?, systemPath: String?, preferred: PlaybackSource? = nil) {
-        cancelOpen()
-        currentTime = 0
-        duration = 0
-        loadedURLs = []
+        clear()
         self.micPath = micPath
         self.systemPath = systemPath
         availableSources = Self.sources(micPath: micPath, systemPath: systemPath)
         guard let first = availableSources.first else {
             state = .idle
-            releaseEngine()
             return
         }
         if let preferred, availableSources.contains(preferred) {
@@ -228,54 +84,28 @@ final class MeetingPlaybackController {
         } else {
             source = first
         }
-        openCurrentSource(resumingAt: nil)
+        openCurrentSource(resumingAt: 0)
     }
 
     func play() {
         switch state {
-        case .ready, .paused, .playing:
+        case .ready, .paused:
             break
         case .ended:
             currentTime = 0
-        case .idle, .preparing, .failed:
+            needsSeek = true
+        case .idle, .preparing, .playing, .failed:
             return
         }
-        let restartsFromStart = state == .ended
-        let appliedRate = rate
-        let current = generation
         state = .playing
-        enqueue { engine in
-            if restartsFromStart {
-                await engine.seek(to: 0)
-            }
-            let started = await engine.play(rate: appliedRate)
-            // The button already showed .playing; ticking may only start
-            // once the engine is actually playing for this generation and
-            // the intent is still to play. Earlier, a tick's first
-            // isPlaying read could run before engine.play and read as EOF.
-            guard started, current == self.generation, self.state == .playing else {
-                if started {
-                    await engine.pause()
-                } else if current == self.generation, self.state == .playing {
-                    self.state = .failed(.loadFailed("Could not start playback"))
-                }
-                return
-            }
-            self.startTick()
-        }
+        start()
     }
 
     func pause() {
         guard state == .playing else { return }
         state = .paused
-        tickTask?.cancel()
-        tickTask = nil
-        // Keep the last tick's time: it is what the user saw when pressing
-        // pause, and reading the engine clock back would race the tick's
-        // own staleness. The next play or seek resyncs.
-        enqueue { engine in
-            await engine.pause()
-        }
+        stopTick()
+        player?.pause()
     }
 
     func togglePlaying() {
@@ -291,58 +121,44 @@ final class MeetingPlaybackController {
         if currentTime != clamped {
             currentTime = clamped
         }
+        needsSeek = true
         if state == .ended, clamped < duration {
             state = .paused
         }
-        // Coalesce rapid scrubber drags so 60–120 Hz pointer events execute a
-        // single seek to the latest target instead of queuing back-to-back AAC seeks.
-        pendingSeek = clamped
-        guard !seekQueued else { return }
-        seekQueued = true
-        let current = generation
-        enqueue { engine in
-            self.seekQueued = false
-            guard current == self.generation, let target = self.pendingSeek else { return }
-            self.pendingSeek = nil
-            await engine.seek(to: target)
-        }
+        // Paused, the next play goes there.
+        if state == .playing { start() }
     }
 
     func setRate(_ rate: Float) {
         guard Self.rates.contains(rate) else { return }
         self.rate = rate
-        enqueue { engine in
-            await engine.setRate(rate)
-        }
+        if let player, player.rate != 0 { player.rate = rate }
     }
 
     func selectSource(_ source: PlaybackSource) {
         guard source != self.source, availableSources.contains(source) else { return }
-        let resumeTime = duration > 0 ? min(currentTime, duration) : nil
+        let resumeTime = currentTime
         self.source = source
-        duration = 0
         openCurrentSource(resumingAt: resumeTime)
     }
 
 #if DEBUG
-    func playingTrackCountForTesting() async -> Int {
-        await controlTask.value
-        return await engine.playingTrackCount()
-    }
+    var isPlayerRunningForTesting: Bool { (player?.rate ?? 0) != 0 }
+    var raisesVoiceForTesting: Bool { player?.currentItem?.audioMix != nil }
 #endif
 
     func stopAndRelease() {
-        cancelOpen()
+        clear()
         micPath = nil
         systemPath = nil
         availableSources = []
         state = .idle
-        releaseEngine()
     }
 
-    // MARK: - Preparation
+    // MARK: - Opening
 
-    private func openCurrentSource(resumingAt resume: TimeInterval?) {
+    private func openCurrentSource(resumingAt resume: TimeInterval) {
+        release()
         let paths: [String?]
         switch source {
         case .both: paths = [micPath, systemPath]
@@ -350,149 +166,167 @@ final class MeetingPlaybackController {
         case .system: paths = [systemPath]
         }
         let present = paths.compactMap { $0 }
-        guard present.count == paths.count, !present.isEmpty else {
-            state = .idle
-            releaseEngine()
-            return
-        }
         for path in present {
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
                 !isDirectory.boolValue
             else {
+                clear()
                 state = .failed(.missingFile)
-                releaseEngine()
                 return
             }
         }
-        // Also covers selectSource: anything that abandons the current
-        // players must stop its tick before preparing the replacement.
-        cancelOpen()
-        let current = generation
         let urls = present.map { URL(fileURLWithPath: $0) }
+        let micURL = source == .system ? nil : urls.first
         state = .preparing
-        delegateBox?.controller = nil
-        secondaryDelegateBox?.controller = nil
-        let box = PlaybackDelegateBox(generation: current)
-        box.controller = self
-        delegateBox = box
-        let secondaryBox = PlaybackDelegateBox(generation: current, drivesEnd: false)
-        secondaryBox.controller = self
-        secondaryDelegateBox = secondaryBox
-        let appliedRate = rate
-        enqueue { engine in
+        openTask = Task { [weak self] in
             do {
-                let preparedDuration = try await engine.replace(
-                    urls: urls, rate: appliedRate, delegate: box,
-                    secondaryDelegate: secondaryBox)
-                guard current == self.generation else { return }
+                let timeline = try await Self.timeline(of: urls, micURL: micURL)
+                guard let self, !Task.isCancelled else { return }
+                self.timeline = timeline
                 self.loadedURLs = urls
-                self.duration = preparedDuration
-                self.currentTime = 0
+                self.duration = timeline.composition.duration.seconds
+                self.currentTime = min(resume, self.duration)
+                self.needsSeek = true
                 self.state = .ready
-                if let resume {
-                    let position = min(resume, preparedDuration)
-                    self.currentTime = position
-                    await engine.seek(to: position)
-                }
             } catch {
-                guard current == self.generation else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.state = .failed(.loadFailed(error.localizedDescription))
             }
         }
     }
 
-    /// Runs `operation` after every previously issued one. State reads and
-    /// writes stay on the main actor; only engine effects hop.
-    private func enqueue(_ operation: @escaping @MainActor (PlaybackEngine) async -> Void) {
-        controlTask = Task { @MainActor [previous = controlTask] in
-            await previous.value
-            await operation(engine)
+    private static func timeline(of urls: [URL], micURL: URL?) async throws -> Timeline {
+        let composition = AVMutableComposition()
+        var micTrack: AVCompositionTrack?
+        for url in urls {
+            let asset = AVURLAsset(
+                url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            guard let source = try await asset.loadTracks(withMediaType: .audio).first,
+                let track = composition.addMutableTrack(
+                    withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw CocoaError(.fileReadCorruptFile) }
+            try track.insertTimeRange(
+                try await source.load(.timeRange), of: source, at: .zero)
+            if url == micURL { micTrack = track }
         }
+        return Timeline(composition: composition, micTrack: micTrack)
     }
 
-    /// Abandons the current player on every path that will not replace it:
-    /// detaches the delegate and clears the loaded-file facade on the main
-    /// actor, then stops and releases the engine's player through the
-    /// command chain. Without this, loading nil/nil or a missing path left a
-    /// playing file audible under an idle/failed facade.
-    private func releaseEngine() {
-        delegateBox?.controller = nil
-        delegateBox = nil
-        secondaryDelegateBox?.controller = nil
-        secondaryDelegateBox = nil
-        loadedURLs = []
+    /// Forgets the open source. Nothing it started can be heard or published
+    /// afterwards: its tasks are cancelled and check it after every wait.
+    private func release() {
+        openTask?.cancel()
+        openTask = nil
+        startTask?.cancel()
+        startTask = nil
+        stopTick()
+        player?.pause()
+        player = nil
+        timeline = nil
+        needsSeek = false
         duration = 0
+    }
+
+    /// Also forgets the meeting, and what the views show of it.
+    private func clear() {
+        release()
+        raisedVoice?.cancel()
+        raisedVoice = nil
+        loadedURLs = []
         currentTime = 0
-        enqueue { engine in
-            await engine.reset()
+    }
+
+    // MARK: - Playing
+
+    /// Takes the player to `currentTime` and plays. Only one runs at a time:
+    /// scrubbing meanwhile moves its target instead of queuing seeks, and
+    /// pausing meanwhile keeps it from starting.
+    private func start() {
+        guard startTask == nil else { return }
+        stopTick()
+        startTask = Task { [weak self] in
+            await self?.reachCurrentTime()
+            guard let self, !Task.isCancelled else { return }
+            self.startTask = nil
+            guard self.state == .playing else { return }
+            self.player?.playImmediately(atRate: self.rate)
+            self.startTick()
         }
     }
 
-    private func cancelOpen() {
-        generation += 1
-        pendingSeek = nil
-        seekQueued = false
-        tickTask?.cancel()
-        tickTask = nil
+    private func reachCurrentTime() async {
+        let voice = await voiceToRaise()
+        guard !Task.isCancelled, let timeline else { return }
+        if player == nil {
+            let item = AVPlayerItem(asset: timeline.composition)
+            if let voice, let track = timeline.micTrack {
+                item.audioMix = voice.audioMix(for: track)
+            }
+            let player = AVPlayer(playerItem: item)
+            player.automaticallyWaitsToMinimizeStalling = false
+            self.player = player
+        }
+        while needsSeek, !Task.isCancelled {
+            let target = currentTime
+            needsSeek = false
+            await prepare(voice, at: target)
+            guard !Task.isCancelled else { return }
+            await player?.seek(
+                to: CMTime(seconds: target, preferredTimescale: 48_000),
+                toleranceBefore: .zero, toleranceAfter: .zero)
+        }
     }
 
-    // MARK: - End of playback
-
-    fileprivate func handleFinished(successfully: Bool, generation eventGeneration: Int) {
-        guard eventGeneration == generation, state == .playing else { return }
-        tickTask?.cancel()
-        tickTask = nil
-        enqueue { engine in
-            await engine.endReached()
-        }
-        if successfully {
-            currentTime = duration
-            state = .ended
-        } else {
-            state = .paused
-            let current = generation
-            enqueue { engine in
-                let time = await engine.currentTime()
-                guard current == self.generation else { return }
-                self.currentTime = time
+    private func voiceToRaise() async -> RaisedVoice? {
+        guard source != .system, let micPath else { return nil }
+        if raisedVoice == nil {
+            let micURL = URL(fileURLWithPath: micPath)
+            let systemURL = systemPath.map { URL(fileURLWithPath: $0) }
+            raisedVoice = Task.detached(priority: .userInitiated) {
+                RaisedVoice(micURL: micURL, systemURL: systemURL)
             }
         }
+        return await raisedVoice?.value
     }
 
-    fileprivate func handleDecodeError(_ message: String, generation eventGeneration: Int) {
-        guard eventGeneration == generation else { return }
+    private func prepare(
+        _ voice: RaisedVoice?, at time: TimeInterval, ahead: TimeInterval = 5
+    ) async {
+        guard let voice else { return }
+        await Task.detached(priority: .userInitiated) {
+            voice.prepare(at: time, ahead: ahead)
+        }.value
+    }
+
+    private func stopTick() {
         tickTask?.cancel()
         tickTask = nil
-        state = .failed(.loadFailed(message))
-        enqueue { engine in
-            await engine.stopPlayback()
-        }
     }
 
     private func startTick() {
-        tickTask?.cancel()
-        let current = generation
-        tickTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, current == self.generation,
-                self.state == .playing
-            {
-                let snap = await self.engine.snapshot()
-                // The await frees the main actor: a load, stop or pause can
-                // have advanced the state in between, so nothing may be
-                // published — and EOF declared — without re-validating.
-                guard !Task.isCancelled, current == self.generation,
-                    self.state == .playing
-                else { break }
-                if self.pendingSeek == nil, self.currentTime != snap.currentTime {
-                    self.currentTime = snap.currentTime
+        stopTick()
+        tickTask = Task { [weak self] in
+            var preparedUntil: TimeInterval = 0
+            while let self, !Task.isCancelled, let player = self.player {
+                if let error = player.currentItem?.error ?? player.error {
+                    self.state = .failed(.loadFailed(error.localizedDescription))
+                    return
                 }
-                if snap.duration > 0, self.duration != snap.duration {
-                    self.duration = snap.duration
+                let time = player.currentTime().seconds
+                // The player stops by itself at the end of the longest track.
+                if player.rate == 0 {
+                    let atEnd = time >= self.duration - 0.25
+                    self.currentTime = atEnd ? self.duration : time
+                    self.state = atEnd ? .ended : .paused
+                    return
                 }
-                if !snap.isPlaying {
-                    self.handleFinished(successfully: true, generation: current)
-                    break
+                if self.currentTime != time { self.currentTime = time }
+                if time + 30 > preparedUntil {
+                    preparedUntil = time + 60
+                    Task {
+                        await self.prepare(await self.voiceToRaise(), at: time, ahead: 60)
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(50), tolerance: .milliseconds(10))
             }
@@ -505,36 +339,6 @@ final class MeetingPlaybackController {
         case (true, false): [.mic]
         case (false, true): [.system]
         case (false, false): []
-        }
-    }
-}
-
-/// AVAudioPlayer callbacks can arrive off the main actor; hop back in.
-private final class PlaybackDelegateBox: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
-    weak var controller: MeetingPlaybackController?
-    let generation: Int
-    /// Only the longest track's finish ends playback; any track's decode
-    /// error is reported.
-    private let drivesEnd: Bool
-
-    init(generation: Int, drivesEnd: Bool = true) {
-        self.generation = generation
-        self.drivesEnd = drivesEnd
-    }
-
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        guard drivesEnd else { return }
-        let gen = generation
-        Task { @MainActor in
-            controller?.handleFinished(successfully: flag, generation: gen)
-        }
-    }
-
-    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        let message = error?.localizedDescription ?? "Decode failed"
-        let gen = generation
-        Task { @MainActor in
-            controller?.handleDecodeError(message, generation: gen)
         }
     }
 }

@@ -6,21 +6,24 @@ import SwiftUI
 @MainActor
 final class TranscriptRowsCache {
     private var inputs: (segments: [TranscriptSegment], query: String, speaker: String?)?
-    private var rows: [TranscriptSegment] = []
+    private var timeline = TranscriptTimeline([])
+    private var grouped: [TranscriptDisplayRow] = []
     private var speakers: [String] = []
 
     func rows(for segments: [TranscriptSegment], query: String, speaker: String?)
-        -> (rows: [TranscriptSegment], speakers: [String])
+        -> (timeline: TranscriptTimeline, grouped: [TranscriptDisplayRow], speakers: [String])
     {
         if let inputs, inputs.query == query, inputs.speaker == speaker,
             inputs.segments == segments
         {
-            return (rows, speakers)
+            return (timeline, grouped, speakers)
         }
         inputs = (segments, query, speaker)
-        rows = TranscriptQuery.filter(segments: segments, query: query, speaker: speaker)
+        let rows = TranscriptQuery.filter(segments: segments, query: query, speaker: speaker)
+        timeline = TranscriptTimeline(rows)
+        grouped = TranscriptGrouping.group(rows)
         speakers = TranscriptQuery.speakers(in: segments)
-        return (rows, speakers)
+        return (timeline, grouped, speakers)
     }
 }
 
@@ -28,11 +31,11 @@ final class TranscriptRowsCache {
 /// re-renders when the current line changes, not on every 50 ms tick.
 struct TranscriptPlaybackCursor: View {
     let playback: MeetingPlaybackController
-    let rows: [TranscriptSegment]
+    let timeline: TranscriptTimeline
     @Binding var currentIDs: Set<String>
 
     var body: some View {
-        let ids = Set(TranscriptQuery.containing(rows, at: playback.currentTime).map(\.id))
+        let ids = Set(timeline.containing(at: playback.currentTime).map(\.id))
         Color.clear
             .frame(width: 0, height: 0)
             .onChange(of: ids, initial: true) { currentIDs = ids }

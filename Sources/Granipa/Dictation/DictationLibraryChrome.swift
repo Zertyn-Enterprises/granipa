@@ -18,7 +18,7 @@ enum DictationHeaderAction: Equatable {
 
     var title: String {
         switch self {
-        case .record: "Record"
+        case .record: "Dictate"
         case .stop: "Stop"
         case .transcribing: "Transcribing…"
         }
@@ -26,7 +26,7 @@ enum DictationHeaderAction: Equatable {
 
     var systemImage: String {
         switch self {
-        case .record: "record.circle"
+        case .record: "mic"
         case .stop: "stop.circle.fill"
         case .transcribing: "waveform"
         }
@@ -47,6 +47,8 @@ enum DictationHeaderAction: Equatable {
 struct DictationDestinationHeader: View {
     @Environment(AppState.self) private var app
     @Bindable var dictation: DictationController
+    /// nil until the first load, so no zeros flash by.
+    let stats: DictationStats?
 
     private var action: DictationHeaderAction {
         DictationHeaderAction.resolve(
@@ -55,55 +57,19 @@ struct DictationDestinationHeader: View {
 
     var body: some View {
         DestinationChrome(
-            title: "Dictation"
+            title: "Dictation",
+            subtitle: stats.map { "\($0.words.formatted()) words   ·   about \($0.savedLabel()) of typing saved" } ?? " "
         ) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    quickNoteButton(labeled: true)
-                    recordButton(labeled: true)
-                }
-                HStack(spacing: 8) {
-                    quickNoteButton(labeled: false)
-                    recordButton(labeled: true)
-                }
-                HStack(spacing: 8) {
-                    quickNoteButton(labeled: false)
-                    recordButton(labeled: false)
-                }
-            }
+            recordButton
         }
     }
 
-    private func quickNoteButton(labeled: Bool) -> some View {
-        Button {
-            app.createMeeting()
-        } label: {
-            if labeled {
-                Label("Quick note", systemImage: "plus")
-                    .font(.system(size: 13, weight: .medium))
-            } else {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .medium))
-            }
+    private var recordButton: some View {
+        Button { dictation.toggleFromMenu() } label: {
+            Label(action.title, systemImage: action.systemImage)
+                .font(.system(size: 13, weight: .medium))
         }
         .granipaSecondaryControl()
-        .help("Quick note")
-        .accessibilityLabel("Quick note")
-    }
-
-    private func recordButton(labeled: Bool) -> some View {
-        Button {
-            dictation.toggleFromMenu()
-        } label: {
-            if labeled {
-                Label(action.title, systemImage: action.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-            } else {
-                Image(systemName: action.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-            }
-        }
-        .granipaPrimaryControl()
         .disabled(!action.isEnabled)
         .help(helpText)
         .accessibilityLabel(action == .stop ? "Stop dictation" : action.title)
@@ -114,7 +80,7 @@ struct DictationDestinationHeader: View {
         case .stop: "Stop dictation"
         case .transcribing: "Transcribing…"
         case .record(true): "Mic in use — meeting recording"
-        case .record(false): "Record dictation"
+        case .record(false): "Start dictating"
         }
     }
 }
@@ -200,34 +166,6 @@ struct DictationLibraryQuery: Equatable, Sendable {
     }
 }
 
-struct DictationStatCard: View {
-    let value: String
-    let label: String
-    let systemImage: String
-    var help: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 22, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .card(cornerRadius: Theme.radiusM)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(value), \(label)")
-        .modifier(OptionalHelp(help: help))
-    }
-}
-
 private struct OptionalHelp: ViewModifier {
     let help: String?
 
@@ -241,51 +179,6 @@ private struct OptionalHelp: ViewModifier {
 }
 
 /// The four real history metrics in a calm responsive strip.
-struct DictationStatsGrid: View {
-    let stats: DictationStats
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                wpmCard
-                wordsCard
-                savedCard
-                appsCard
-            }
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    wpmCard
-                    wordsCard
-                }
-                HStack(spacing: 10) {
-                    savedCard
-                    appsCard
-                }
-            }
-        }
-    }
-
-    private var wpmCard: some View {
-        DictationStatCard(
-            value: "\(stats.averageWPM)", label: "Words / min", systemImage: "gauge")
-    }
-
-    private var wordsCard: some View {
-        DictationStatCard(
-            value: stats.words.formatted(), label: "Words", systemImage: "text.word.spacing")
-    }
-
-    private var savedCard: some View {
-        DictationStatCard(
-            value: stats.savedLabel(), label: "Est. time saved", systemImage: "clock",
-            help: "Typing time for these words at 40 words per minute.")
-    }
-
-    private var appsCard: some View {
-        DictationStatCard(value: "\(stats.apps)", label: "Apps", systemImage: "app")
-    }
-}
-
 struct DictationEntryCard: View {
     let entry: DictationEntry
     let tapCopies: Bool
