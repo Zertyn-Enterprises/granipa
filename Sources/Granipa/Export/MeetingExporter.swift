@@ -103,7 +103,7 @@ enum MeetingExporter {
 
     /// Clean Markdown with a metadata callout tailored for Notion / Obsidian paste.
     static func notion(meeting: Meeting, segments: [TranscriptSegment], folder: Folder?) -> String {
-        var callout = ["> **Date:** \(meeting.createdAt.formatted(date: .long, time: .shortened))"]
+        var callout = ["> **Date:** \(meeting.heldAt.formatted(date: .long, time: .shortened))"]
         if let folder {
             callout.append("> **Folder:** \(folder.team.map { "\($0) / " } ?? "")\(folder.name)")
         }
@@ -325,7 +325,7 @@ enum MeetingExporter {
     }
 
     private static func metadataLine(meeting: Meeting, folder: Folder?) -> String {
-        var meta = meeting.createdAt.formatted(date: .long, time: .shortened)
+        var meta = meeting.heldAt.formatted(date: .long, time: .shortened)
         if let folder {
             meta += " · \(folder.team.map { "\($0) / " } ?? "")\(folder.name)"
         }

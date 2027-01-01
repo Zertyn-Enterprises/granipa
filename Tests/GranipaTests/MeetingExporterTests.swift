@@ -32,6 +32,15 @@ import Testing
         #expect(markdown.contains("[0:00] Me: hello there"))
     }
 
+    @Test(arguments: [#","owner":"""#, #","owner":" ""#, ""])
+    func aTaskWithoutOwnerIsExportedWithoutAMark(owner: String) {
+        var meeting = Meeting.new(title: "Plan", language: "en-US")
+        meeting.actionItemsJSON = #"[{"text":"Call"\#(owner)}]"#
+        #expect(MeetingExporter.markdown(meeting: meeting, segments: [], folder: nil).hasSuffix("- [ ] Call\n"))
+        #expect(MeetingExporter.notion(meeting: meeting, segments: [], folder: nil).hasSuffix("- [ ] Call\n"))
+        #expect(MeetingExporter.slack(meeting: meeting, folder: nil).hasSuffix("☐ Call"))
+    }
+
     @Test func markdownFallsBackToRawNotes() {
         var meeting = Meeting.new(title: "Quick note", language: "auto")
         meeting.notesMarkdown = "- remember the budget"
