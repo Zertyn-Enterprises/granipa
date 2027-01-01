@@ -23,7 +23,7 @@ enum QuietMicBoost {
     private static let targetGap: Float = 3
     private static let maximumGain: Float = 45
     /// Peak ceiling of a raised voice; leaves the other track room in the mix.
-    private static let ceiling: Float = 0.5
+    fileprivate static let ceiling: Float = 0.5
     /// Louder than the expected echo by this much, it is the user talking.
     private static let echoMargin: Float = 4
     /// Without anyone else to compare with, a normal speaking level.
@@ -33,17 +33,43 @@ enum QuietMicBoost {
     /// The system track is digital: nobody talks under this.
     private static let systemQuiet: Float = -50
 
+    // MARK: - Opening the recordings
+
+    /// The only way to a recording from here: once the work has been cancelled
+    /// it opens nothing, so nobody has to remember to check before.
+    private static func open(_ url: URL) -> AVAudioFile? {
+        guard !Task.isCancelled else { return nil }
+#if DEBUG
+        opened.withLock { $0[url, default: 0] += 1 }
+#endif
+        return try? AVAudioFile(forReading: url)
+    }
+
+    private static func duration(_ url: URL) -> TimeInterval? {
+        guard let file = open(url), file.fileFormat.sampleRate > 0 else { return nil }
+        return Double(file.length) / file.fileFormat.sampleRate
+    }
+
+#if DEBUG
+    private static let opened = Mutex<[URL: Int]>([:])
+    /// How many times a recording has been opened to work on its volume.
+    static func timesOpenedForTesting(_ url: URL) -> Int { opened.withLock { $0[url] ?? 0 } }
+#endif
+
     // MARK: - Is the mic quiet?
 
     /// Nil when the recording is fine as it is, or there is no voice to raise.
     /// Looks at a few hundred moments spread over the meeting, not all of it.
-    static func correction(micURL: URL, systemURL: URL?) -> Correction? {
-        guard let duration = MeetingWaveform.duration(url: micURL) else { return nil }
+    @concurrent
+    static func correction(micURL: URL, systemURL: URL?) async -> Correction? {
+        guard let duration = duration(micURL) else { return nil }
         let step = max(1, duration / 600)
-        guard let mic = sampledLevels(url: micURL, every: step, lead: 0) else { return nil }
+        async let mic = sampledLevels(url: micURL, every: step, lead: 0)
         // The system window starts earlier to cover the room's reverberation.
-        let system = systemURL.flatMap { sampledLevels(url: $0, every: step, lead: 0.3) } ?? []
-        return correction(mic: mic, system: system)
+        async let system = sampledLevels(url: systemURL, every: step, lead: 0.3)
+        let levels = (mic: await mic, system: await system)
+        guard !Task.isCancelled else { return nil }
+        return correction(mic: levels.mic, system: levels.system)
     }
 
     static func correction(mic: [Float], system: [Float]) -> Correction? {
@@ -77,23 +103,45 @@ enum QuietMicBoost {
         return speech[speech.count / 2]
     }
 
-    private static func sampledLevels(url: URL, every step: Double, lead: Double) -> [Float]? {
-        guard let file = try? AVAudioFile(forReading: url) else { return nil }
+    /// Jumping around a compressed file is slow, so several readers share it.
+    @concurrent
+    private static func sampledLevels(url: URL?, every step: Double, lead: Double) async -> [Float] {
+        guard let url, let duration = duration(url) else { return [] }
+        let readers = 4
+        let share = Int(duration / step) / readers + 1
+        return await withTaskGroup(of: (Int, [Float]).self) { group in
+            for reader in 0..<readers {
+                let moments = (reader * share)..<((reader + 1) * share)
+                group.addTask {
+                    (reader, sampledLevels(url: url, moments: moments, every: step, lead: lead))
+                }
+            }
+            var parts = [[Float]](repeating: [], count: readers)
+            for await (reader, levels) in group { parts[reader] = levels }
+            // A part cut short is where the recording ends.
+            let whole = parts.prefix { $0.count == share }.count
+            return Array(parts.prefix(whole + 1).joined())
+        }
+    }
+
+    private static func sampledLevels(
+        url: URL, moments: Range<Int>, every step: Double, lead: Double
+    ) -> [Float] {
+        guard let file = open(url) else { return [] }
         let rate = file.processingFormat.sampleRate
         let window = AVAudioFrameCount(rate * (lead + 0.1))
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: window)
-        else { return nil }
+        else { return [] }
         var levels: [Float] = []
-        while true {
+        for moment in moments {
             // Half a second in: the lead never reaches before the start.
-            let time = Double(levels.count) * step + 0.5 - lead
-            let frame = AVAudioFramePosition(time * rate)
-            guard frame + AVAudioFramePosition(window) < file.length else { return levels }
-            if Task.isCancelled { return nil }
+            let frame = AVAudioFramePosition((Double(moment) * step + 0.5 - lead) * rate)
+            guard !Task.isCancelled, frame + AVAudioFramePosition(window) < file.length
+            else { break }
             file.framePosition = frame
             guard (try? file.read(into: buffer, frameCount: window)) != nil,
                 let channels = buffer.floatChannelData
-            else { return levels }
+            else { break }
             var total: Float = 0
             for channel in 0..<Int(buffer.format.channelCount) {
                 var power: Float = 0
@@ -102,6 +150,7 @@ enum QuietMicBoost {
             }
             levels.append(10 * log10(total + 1e-12))
         }
+        return levels
     }
 
     // MARK: - Gains
@@ -119,11 +168,12 @@ enum QuietMicBoost {
             self.peaks = peaks
         }
 
-        /// `hops` may reach outside the file, which is silent there.
+        /// `hops` may reach outside the file, which is silent there. Left
+        /// unfinished when the task is cancelled.
         init(url: URL?, hops: Range<Int>) {
             powers = [Float](repeating: 0, count: hops.count)
             peaks = powers
-            guard let url, let file = try? AVAudioFile(forReading: url),
+            guard let url, let file = open(url),
                 let buffer = AVAudioPCMBuffer(
                     pcmFormat: file.processingFormat, frameCapacity: 32_768)
             else { return }
@@ -137,8 +187,8 @@ enum QuietMicBoost {
             var hop = max(0, hops.lowerBound)
             guard frame < end else { return }
             file.framePosition = AVAudioFramePosition(frame)
-            while frame < end, (try? file.read(into: buffer)) != nil, buffer.frameLength > 0,
-                let channels = buffer.floatChannelData
+            while frame < end, !Task.isCancelled, (try? file.read(into: buffer)) != nil,
+                buffer.frameLength > 0, let channels = buffer.floatChannelData
             {
                 var offset = 0
                 while offset < Int(buffer.frameLength), frame < end {
@@ -217,11 +267,11 @@ enum QuietMicBoost {
     }
 }
 
-/// Raises one meeting's quiet voice as it plays. Gains are worked out a minute
-/// at a time around the playhead, so starting to listen never waits for the
-/// whole recording to be read.
+/// Raises one meeting's quiet voice as it plays. Gains are worked out a few
+/// seconds at a time around the playhead, so starting to listen and jumping
+/// never wait for the rest of the recording to be read.
 final class RaisedVoice: Sendable {
-    private static let chunkHops = 60 * QuietMicBoost.hopsPerSecond
+    private static let chunkHops = 10 * QuietMicBoost.hopsPerSecond
     /// More than every window `gains` looks through, so chunks join seamlessly.
     private static let margin = QuietMicBoost.hopsPerSecond
 
@@ -231,8 +281,8 @@ final class RaisedVoice: Sendable {
     private let chunks = Mutex<[Int: [Float]]>([:])
 
     /// Nil when the meeting sounds fine as it was recorded.
-    init?(micURL: URL, systemURL: URL?) {
-        guard let correction = QuietMicBoost.correction(micURL: micURL, systemURL: systemURL)
+    init?(micURL: URL, systemURL: URL?) async {
+        guard let correction = await QuietMicBoost.correction(micURL: micURL, systemURL: systemURL)
         else { return nil }
         self.micURL = micURL
         self.systemURL = systemURL
@@ -240,54 +290,98 @@ final class RaisedVoice: Sendable {
     }
 
     /// Makes sure the gains from `time` on are there. The player asks for
-    /// audio a little ahead of what is heard.
-    func prepare(at time: TimeInterval, ahead: TimeInterval = 5) {
+    /// audio a little ahead of what is heard. Stops when the task is cancelled.
+    @concurrent
+    func prepare(at time: TimeInterval, ahead: TimeInterval = 5) async {
         let hops = Double(QuietMicBoost.hopsPerSecond)
         for chunk in (Int(time * hops) / Self.chunkHops)...(Int((time + ahead) * hops) / Self.chunkHops)
         where chunks.withLock({ $0[chunk] == nil }) {
             let first = chunk * Self.chunkHops
             let range = (first - Self.margin)..<(first + Self.chunkHops + Self.margin)
+            async let mic = QuietMicBoost.Envelope(url: micURL, hops: range)
+            async let system = QuietMicBoost.Envelope(url: systemURL, hops: range)
             let gains = QuietMicBoost.gains(
-                mic: .init(url: micURL, hops: range), system: .init(url: systemURL, hops: range),
-                correction: correction)
+                mic: await mic, system: await system, correction: correction)
+            guard !Task.isCancelled else { return }
             // One more than the chunk: the last hop ramps towards the next.
             let kept = Array(gains[Self.margin...(Self.margin + Self.chunkHops)])
             chunks.withLock { $0[chunk] = kept }
         }
     }
 
-    /// Multiplies samples that play from `time` on.
-    func raise(_ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, time: Double, rate: Double) {
+    /// Multiplies samples that play `duration` seconds of the meeting from
+    /// `time` on: more than they last when it is played faster.
+    ///
+    /// The player only knows that time to within 20 ms, twice as much at
+    /// double speed, so a knock can arrive a little before or after its own
+    /// gain: what is actually in the samples has the last word.
+    func raise(
+        _ buffers: UnsafeMutableAudioBufferListPointer, frames: Int, time: Double, duration: Double
+    ) {
+        guard frames > 0 else { return }
         let chunks = chunks.withLock { $0 }
-        let hopFrames = rate / Double(QuietMicBoost.hopsPerSecond)
-        let start = max(0, time) * rate
-        var done = 0
-        while done < frames {
-            let position = (start + Double(done)) / hopFrames
+        let start = max(0, time) * Double(QuietMicBoost.hopsPerSecond)
+        let hopsPerFrame = max(0, duration) * Double(QuietMicBoost.hopsPerSecond) / Double(frames)
+
+        /// Gains bend at every hop: where the stretch that starts at `frame` ends.
+        func end(_ frame: Int) -> Int {
+            let position = start + Double(frame) * hopsPerFrame
+            let left = (Double(Int(position) + 1) - position) / hopsPerFrame
+            return left < Double(frames - frame) ? frame + max(1, Int(left.rounded(.up))) : frames
+        }
+        func gain(_ frame: Int) -> Float {
+            let position = start + Double(frame) * hopsPerFrame
             let hop = Int(position)
-            let left = (Double(hop + 1) - position) * hopFrames
-            let count = min(frames - done, max(1, Int(left.rounded(.up))))
-            defer { done += count }
-            guard let gains = chunks[hop / Self.chunkHops] else { continue }
+            guard let gains = chunks[hop / Self.chunkHops] else { return 1 }
             let from = gains[hop % Self.chunkHops]
             let to = gains[hop % Self.chunkHops + 1]
+            return from + (to - from) * Float(position - Double(hop))
+        }
+        func forEachChannel(_ body: (UnsafeMutablePointer<Float>, vDSP_Stride) -> Void) {
             for buffer in buffers {
-                let channels = Int(buffer.mNumberChannels)
                 guard let samples = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                for channel in 0..<channels {
-                    var gain = from + (to - from) * Float(position - Double(hop))
-                    var step = (to - from) / Float(hopFrames)
-                    let first = samples + done * channels + channel
-                    vDSP_vrampmul(first, channels, &gain, &step, first, channels, vDSP_Length(count))
-                }
+                let channels = Int(buffer.mNumberChannels)
+                for channel in 0..<channels { body(samples + channel, channels) }
             }
+        }
+        func limit(_ frame: Int) -> Float {
+            guard frame < frames else { return .infinity }
+            var loudest: Float = 0
+            forEachChannel { samples, stride in
+                var peak: Float = 0
+                vDSP_maxmgv(
+                    samples + frame * stride, stride, &peak, vDSP_Length(end(frame) - frame))
+                loudest = max(loudest, peak)
+            }
+            return max(1, QuietMicBoost.ceiling / loudest)
+        }
+
+        var allowed = limit(0)
+        var from = min(gain(0), allowed)
+        var frame = 0
+        while frame < frames {
+            let count = end(frame) - frame
+            let next = limit(frame + count)
+            let to = min(gain(frame + count), allowed, next)
+            forEachChannel { samples, stride in
+                var gain = from
+                var slope = (to - from) / Float(count)
+                let first = samples + frame * stride
+                vDSP_vrampmul(first, stride, &gain, &slope, first, stride, vDSP_Length(count))
+            }
+            (from, allowed, frame) = (to, next, frame + count)
         }
     }
 
     // MARK: - Inside the player
 
-    func audioMix(for track: AVCompositionTrack) -> AVAudioMix? {
-        guard let tap = makeTap() else { return nil }
+    func audioMix(
+        for track: AVCompositionTrack,
+        // Before the effects, the player takes 0.3–0.5 s more to start and to
+        // jump every time.
+        flags: MTAudioProcessingTapCreationFlags = kMTAudioProcessingTapCreationFlag_PostEffects
+    ) -> AVAudioMix? {
+        guard let tap = makeTap(flags: flags) else { return nil }
         let parameters = AVMutableAudioMixInputParameters(track: track)
         parameters.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
@@ -298,25 +392,31 @@ final class RaisedVoice: Sendable {
     /// What one tap keeps between callbacks, which the system serializes.
     private final class TapStorage {
         let voice: RaisedVoice
-        /// 0 while the samples are not in the one format `raise` handles.
-        var rate = 0.0
+        /// Whether the samples are in the one format `raise` handles.
+        var isFloat = false
         init(voice: RaisedVoice) { self.voice = voice }
     }
 
-    private func makeTap() -> MTAudioProcessingTap? {
+    private func makeTap(flags: MTAudioProcessingTapCreationFlags) -> MTAudioProcessingTap? {
+        let storage = TapStorage(voice: self)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
-            clientInfo: Unmanaged.passRetained(TapStorage(voice: self)).toOpaque(),
-            init: { _, storage, storageOut in storageOut.pointee = storage },
+            clientInfo: Unmanaged.passUnretained(storage).toOpaque(),
+            // The tap keeps its storage only once it exists: when it cannot be
+            // created, nothing would ever call `finalize` to let it go.
+            init: { _, storage, storageOut in
+                guard let storage else { return }
+                _ = Unmanaged<TapStorage>.fromOpaque(storage).retain()
+                storageOut.pointee = storage
+            },
             finalize: { tap in
                 Unmanaged<TapStorage>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
             },
             prepare: { tap, _, format in
                 let storage = Unmanaged<TapStorage>.fromOpaque(MTAudioProcessingTapGetStorage(tap))
                     .takeUnretainedValue()
-                let isFloat = format.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0
+                storage.isFloat = format.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0
                     && format.pointee.mBitsPerChannel == 32
-                storage.rate = isFloat ? format.pointee.mSampleRate : 0
             },
             unprepare: nil,
             process: { tap, frames, _, buffers, framesOut, flagsOut in
@@ -325,14 +425,17 @@ final class RaisedVoice: Sendable {
                     tap, frames, buffers, flagsOut, &range, framesOut)
                 let storage = Unmanaged<TapStorage>.fromOpaque(MTAudioProcessingTapGetStorage(tap))
                     .takeUnretainedValue()
-                guard status == noErr, storage.rate > 0, range.start.isNumeric else { return }
+                guard status == noErr, storage.isFloat, range.start.isNumeric,
+                    range.duration.isNumeric
+                else { return }
                 storage.voice.raise(
                     UnsafeMutableAudioBufferListPointer(buffers), frames: framesOut.pointee,
-                    time: range.start.seconds, rate: storage.rate)
+                    time: range.start.seconds, duration: range.duration.seconds)
             })
         var tap: MTAudioProcessingTap?
-        let status = MTAudioProcessingTapCreate(
-            kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap)
+        let status = withExtendedLifetime(storage) {
+            MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, flags, &tap)
+        }
         return status == noErr ? tap : nil
     }
 }
