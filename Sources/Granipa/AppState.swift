@@ -214,6 +214,21 @@ final class AppState {
         processingMeetingID == meetingID ? processor?.stage : nil
     }
 
+    /// What a recording that is not ready yet is waiting for.
+    func processingTitle(for meetingID: String) -> String {
+        Self.processingTitle(
+            stage: processingStage(for: meetingID), running: processingMeetingID, meetingID: meetingID)
+    }
+
+    static func processingTitle(stage: MeetingProcessor.Stage?, running: String?, meetingID: String) -> String {
+        if let stage { return stage.title }
+        switch running {
+        case meetingID: return "Finishing the transcript…"
+        case nil: return OverviewPresentation.Busy.processing.title
+        default: return "Waiting for another recording to finish…"
+        }
+    }
+
     func processingProgress(for meetingID: String) -> Double? {
         processingMeetingID == meetingID ? processor?.stageProgress : nil
     }
@@ -402,10 +417,18 @@ final class AppState {
             templates = try db.fetchTemplates()
             webhooks = try db.fetchWebhooks()
             folders = try db.fetchFolders()
+            let rehearsal = V2FixtureRehearsal(scene: V2FixtureRuntime.scene(CommandLine.arguments) ?? .talking)
+            try rehearsal.prepare(self)
+            self.rehearsal = rehearsal
         } catch {
             loadError = error.localizedDescription
         }
     }
+
+    /// Set only by an invented launch: plays its recordings.
+    @ObservationIgnored var rehearsal: V2FixtureRehearsal?
+
+    func rehearse(transcription coordinator: TranscriptionCoordinator?) { transcription = coordinator }
     #endif
 
     private func makeProcessor(database db: AppDatabase) -> MeetingProcessor {
@@ -462,6 +485,8 @@ final class AppState {
     }
 
     func registerDictationHotkey() {
+        // The keyboard belongs to whoever is at the Mac, not to a try-out.
+        guard !Rehearsal.isActive else { return }
         let rawKeyCode = UserDefaults.standard.object(forKey: "dictationKeyCode") as? Int
         let keyCode = rawKeyCode.flatMap(UInt32.init(exactly:)) ?? UInt32(kVK_RightOption)
         let rawModifiers = UserDefaults.standard.object(forKey: "dictationModifiers") as? Int
@@ -787,7 +812,10 @@ final class AppState {
 
     func startRecording(meetingID: String? = nil, fromEvent selectedEvent: CalendarMeeting? = nil) {
         #if DEBUG
-        if V2FixtureRuntime.isActive { return }
+        if V2FixtureRuntime.isActive {
+            rehearsal?.record(in: self, meetingID: meetingID)
+            return
+        }
         #endif
         guard database != nil else { return }
         guard recordingStartTask == nil, !recorder.isBusy else { return }
@@ -914,6 +942,9 @@ final class AppState {
     }
 
     func stopRecording() async {
+        #if DEBUG
+        if let rehearsal { return rehearsal.stop(in: self) }
+        #endif
         let earlierPass = earlierPassSegmentIDs
         guard let capture = await stopCapture() else { return }
         let id = capture.id
@@ -1272,6 +1303,12 @@ final class AppState {
         }
         meeting.status = .processing
         guard update(meeting) else { return }
+        #if DEBUG
+        if let rehearsal {
+            rehearsal.transcribe(meeting, in: self)
+            return
+        }
+        #endif
         processor.submit(
             meetingID: meetingID,
             source: .files(

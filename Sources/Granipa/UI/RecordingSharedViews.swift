@@ -12,9 +12,9 @@ extension MeetingPipelinePhase {
         switch self {
         case .idle, .ready: ""
         case .recording: "Recording"
-        case .finishing: "Finishing"
+        case .finishing: "Finishing the transcript"
         case .transcribing: "Transcribing"
-        case .enhancing: "Enhancing"
+        case .enhancing: "Writing notes"
         case .failed: "Failed"
         }
     }
@@ -69,18 +69,95 @@ struct AudioWarningLabel: View {
     }
 }
 
-struct TranscriptionFailedLabel: View {
-    let message: String
-    let retry: () -> Void
+/// Everything wrong with the recording in progress, one notice each. The same
+/// on the page and in the floating panel, so neither can leave one out.
+struct RecordingProblems: View {
+    let recorder: RecordingEngine
+    let live: TranscriptionCoordinator?
+
+    private var failure: String? {
+        if case .failed(let message) = live?.phase { return message }
+        return nil
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            Label("Transcription failed: \(message)", systemImage: "xmark.circle")
-                .font(.caption)
-                .foregroundStyle(Theme.statusFailed)
-                .lineLimit(2)
-            Button("Retry", action: retry)
-                .controlSize(.small)
+        if let warning = recorder.micWarning {
+            InlineNoticeBanner(icon: "mic.slash", text: warning)
+        }
+        if let warning = recorder.systemAudioWarning {
+            InlineNoticeBanner(icon: "speaker.slash", text: warning)
+        }
+        if let warning = live?.systemWarning {
+            InlineNoticeBanner(icon: "captions.bubble", text: warning)
+        }
+        if let failure {
+            InlineNoticeBanner(
+                icon: "captions.bubble", text: Self.noLiveText(failure),
+                actionTitle: "Retry", onAction: { live?.retryIfFailed() })
+        }
+    }
+
+    /// Losing the live text loses nothing of the recording, so it says so first.
+    static func noLiveText(_ reason: String) -> String {
+        "Still recording, but without live text. \(reason)"
+    }
+}
+
+/// The one way to stop, wherever the recording shows.
+struct StopRecordingButton: View {
+    @Environment(AppState.self) private var app
+    var compact = false
+
+    var body: some View {
+        Button {
+            Task { await app.stopRecording() }
+        } label: {
+            HStack(spacing: 7) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .frame(width: 10, height: 10)
+                if !compact {
+                    Text("Stop").font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: compact ? 32 : 82, height: 32)
+            .background(Color(hex: 0xD73D3A), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .accessibilityLabel("Stop recording")
+    }
+}
+
+/// The last lines of a text that keeps growing, cut between lines and never
+/// inside a word: `Text` can only drop letters from the middle of the last one.
+struct LastLines: View {
+    let text: Text
+    let lines: Int
+
+    var body: some View {
+        Clip {
+            text.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            // Only measured: how tall that many lines are in this font.
+            text.lineLimit(lines).hidden().accessibilityHidden(true)
+        }
+        .clipped()
+    }
+
+    private struct Clip: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let width = ProposedViewSize(width: proposal.width, height: nil)
+            let whole = subviews[0].sizeThatFits(width), room = subviews[1].sizeThatFits(width)
+            // All the width on offer: one that followed the words would cut the next ones.
+            return CGSize(width: proposal.width ?? whole.width, height: min(whole.height, room.height))
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let width = ProposedViewSize(width: bounds.width, height: nil)
+            let whole = subviews[0].sizeThatFits(width)
+            let y = whole.height > bounds.height ? bounds.maxY - whole.height : bounds.minY
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: y), proposal: width)
+            subviews[1].place(at: bounds.origin, proposal: width)
         }
     }
 }
@@ -112,7 +189,7 @@ struct LiveTranscriptSnippet: View {
             } else if let lastSegment {
                 captionLine(speaker: lastSegment.speaker, text: lastSegment.text, volatile: false)
             } else {
-                Label("Live transcript", systemImage: "captions.bubble")
+                Label("What is said appears here", systemImage: "captions.bubble")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -140,14 +217,15 @@ struct LiveTranscriptSnippet: View {
     private func captionLine(speaker: String, text: String, volatile: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(speaker)
-                .font(Theme.fontCaption.weight(.semibold))
-                .foregroundStyle(speaker == "Me" ? Theme.channelMe : Theme.accent)
-            Text(text)
-                .font(.system(size: style == .hud ? 13 : 17, weight: .medium))
-                .italic(volatile)
-                .foregroundStyle(volatile ? Theme.textSecondary : Theme.textPrimary)
-                .lineLimit(2)
-                .truncationMode(.head)
+                .font(.system(size: style == .hud ? 11.5 : 13, weight: .semibold))
+                .foregroundStyle(speaker == "Me" ? Theme.channelMe : Theme.accentLight)
+                .lineLimit(1)
+                .fixedSize()
+            LastLines(
+                text: Text(text)
+                    .font(.system(size: style == .hud ? 13 : 17, weight: .medium))
+                    .foregroundStyle(volatile ? Theme.textSecondary : Theme.textPrimary),
+                lines: 2)
         }
     }
 }

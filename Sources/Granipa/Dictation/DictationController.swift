@@ -60,6 +60,13 @@ final class DictationController {
         func publishPreviewForTesting(_ text: String, generation: Int) {
             publishPreview(text, generation: generation)
         }
+
+        /// An invented dictation has no microphone or model to publish these.
+        func rehearse(preview text: String) {
+            publishPreview(text, generation: sessionGeneration)
+        }
+
+        func rehearse(level: Float) { pushLevel(level) }
     #endif
 
     static var shortcutLabel: String {
@@ -136,7 +143,7 @@ final class DictationController {
 
     private func start(latched: Bool) {
         #if DEBUG
-        if V2FixtureRuntime.isActive { return }
+        if V2FixtureRuntime.isActive, testHooks == nil { return }
         #endif
         if meetingIsRecording {
             fail(DictationError.micBusy)
@@ -593,6 +600,8 @@ final class DictationController {
     }
 
     private func registerEscape() {
+        // Esc belongs to whoever is at the Mac unless they are really dictating.
+        guard !Rehearsal.isActive else { return }
         HotkeyManager.shared.register(
             id: 4,
             keyCode: UInt32(kVK_Escape),

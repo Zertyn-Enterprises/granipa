@@ -103,7 +103,7 @@ enum OverviewPresentation {
     static func noTextMessage(hasAudio: Bool, audioUsable: Bool) -> String? {
         guard hasAudio else { return nil }
         return audioUsable
-            ? "This recording has no text yet. Transcribe it in Transcript, or write something in My notes first."
+            ? "This recording has no text. If someone spoke in it, transcribe it again in Transcript, or write something in My notes first."
             : "This recording has no audio that can be transcribed. Write something in My notes first."
     }
 }
@@ -220,7 +220,7 @@ struct MeetingTranscriptView: View {
     let loadPhase: TranscriptLoadPhase
     let live: TranscriptionCoordinator?
     let isProcessing: Bool
-    let processingStage: MeetingProcessor.Stage?
+    let processingTitle: String
     var processingProgress: Double? = nil
     var meetingLanguage: String = "auto"
     var candidateLocales: [String] = LanguageDetection.defaultProbeLocales
@@ -268,7 +268,7 @@ struct MeetingTranscriptView: View {
                 TranscriptSkeletonView()
             } else if shown.isEmpty, live == nil, isProcessing {
                 CenteredProcessingProgress(
-                    title: processingStage?.title ?? "Processing this recording…",
+                    title: processingTitle,
                     detail: "The transcript and AI notes appear when processing finishes.",
                     progress: processingProgress)
             } else if shown.isEmpty && live == nil {

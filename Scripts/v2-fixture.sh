@@ -14,7 +14,7 @@ FIXTURE_ID="com.zertyn.granipa.fixture"
 
 usage() {
   cat <<'EOF'
-Usage: Scripts/v2-fixture.sh [--build] <shell|many|empty>
+Usage: Scripts/v2-fixture.sh [--build] <shell|many|empty> [talking|live|quiet|trouble]
 
 Runs a copy of the existing debug bundle with --v2-fixture under a fresh
 CFFIXED_USER_HOME created in /private/tmp. The copy and the fixture dataset
@@ -28,6 +28,14 @@ no sound and keeps API keys in memory. One at a time.
   many      exactly 200 meetings for LazyVStack scroll profiling
   empty     nothing at all: every screen as on the first day
 
+Record, Stop, Dictate and Ask work with invented voices, text and answers:
+no microphone, no permissions, no shortcut taken from the keyboard, no AI.
+What they play, "talking" unless told otherwise:
+  talking   two people talk; the text comes after Stop
+  live      the same with live transcription and captions
+  quiet     nobody speaks, over an hour in
+  trouble   the microphone, the live text, the dictation and the AI fail
+
 Options:
   --build   rebuild the debug bundle first (Scripts/bundle.sh)
   -h, --help  show this help
@@ -36,11 +44,13 @@ EOF
 
 BUILD=0
 FIXTURE=""
+SCENE="talking"
 for arg in "$@"; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --build) BUILD=1 ;;
     shell|many|empty) FIXTURE="$arg" ;;
+    talking|live|quiet|trouble) SCENE="$arg" ;;
     *)
       echo "ERROR: unknown argument '$arg'." >&2
       usage >&2
@@ -103,4 +113,4 @@ codesign --force --sign - "$COPY" 2>/dev/null
 forget_settings
 
 echo "Fixture '$FIXTURE' home (deleted on exit): $ROOT"
-CFFIXED_USER_HOME="$ROOT" "$COPY/Contents/MacOS/Granipa" --v2-fixture "$FIXTURE"
+CFFIXED_USER_HOME="$ROOT" "$COPY/Contents/MacOS/Granipa" --v2-fixture "$FIXTURE" --v2-scene "$SCENE"

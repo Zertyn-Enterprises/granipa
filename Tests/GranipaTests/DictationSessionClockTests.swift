@@ -61,15 +61,15 @@ import Testing
     @Test func elapsedLabelFormatsClockDigitsAndClamps() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         #expect(DictationSessionClock.elapsedLabel(startedAt: nil) == nil)
-        #expect(DictationSessionClock.elapsedLabel(startedAt: start, now: start) == "00:00:00")
+        #expect(DictationSessionClock.elapsedLabel(startedAt: start, now: start) == "0:00")
         #expect(
             DictationSessionClock.elapsedLabel(startedAt: start, now: start.addingTimeInterval(75))
-                == "00:01:15")
+                == "1:15")
         #expect(
             DictationSessionClock.elapsedLabel(
-                startedAt: start, now: start.addingTimeInterval(3_723)) == "01:02:03")
+                startedAt: start, now: start.addingTimeInterval(3_723)) == "1:02:03")
         #expect(
             DictationSessionClock.elapsedLabel(
-                startedAt: start.addingTimeInterval(10), now: start) == "00:00:00")
+                startedAt: start.addingTimeInterval(10), now: start) == "0:00")
     }
 }
