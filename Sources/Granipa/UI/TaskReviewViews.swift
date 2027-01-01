@@ -62,7 +62,7 @@ struct ReviewDetail: View {
         case .dateHint:
             if let hint = item.hint {
                 Button("Set due date: " + hint.day.shortLabel) { app.editTask(entry) { $0.due = hint.day } }
-                    .help("Mentioned as “\(hint.phrase)”")
+                    .help(hint.help)
                 Button("Leave without date") { app.editTask(entry) { $0.recordReview(on: today) } }
                     .help("Keep the task as it is and stop suggesting a date")
             }

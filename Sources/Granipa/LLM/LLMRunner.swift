@@ -4,6 +4,8 @@ import Synchronization
 enum LLMError: LocalizedError {
     case executableNotFound(String)
     case unknownProvider(String)
+    /// The program itself confirmed it. Holds the provider’s id.
+    case signedOut(String)
     case nonZeroExit(Int32, String)
     case terminated
     case crashed(Int32, String)
@@ -15,6 +17,9 @@ enum LLMError: LocalizedError {
             return "Could not find the \"\(name)\" CLI. Is it installed and on your PATH?"
         case .unknownProvider(let id):
             return "Unknown LLM provider \"\(id)\"."
+        case .signedOut(let id):
+            let hint = LLMProviders.spec(id: id)?.loginHint ?? "Open it once in Terminal to sign in."
+            return "\(LLMProviders.shortName(id)) isn’t signed in. \(hint)"
         case .nonZeroExit(let code, let detail):
             return detail.isEmpty
                 ? "LLM CLI exited with code \(code)."
@@ -28,6 +33,32 @@ enum LLMError: LocalizedError {
         case .emptyOutput:
             return "LLM CLI returned no output."
         }
+    }
+}
+
+extension LLMError {
+    /// No notes can be written until the person signs in or installs the program.
+    var needsSetup: Bool {
+        switch self {
+        case .executableNotFound, .signedOut: true
+        default: false
+        }
+    }
+
+    /// The last thing the program said, in its own words and short enough for
+    /// a notice. Traces are not something it says.
+    var lastWords: String? {
+        let detail: String
+        switch self {
+        case .nonZeroExit(_, let said), .crashed(_, let said): detail = said
+        default: return nil
+        }
+        let lines = detail.replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "")
+            .split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let line = lines.last(where: {
+            $0.contains(where: \.isLetter) && !$0.contains(/^(at .+:\d+:\d+\)?|Node\.js v[\d.]+)$/)
+        }) else { return nil }
+        return line.count > 160 ? line.prefix(160).trimmingCharacters(in: .whitespaces) + "…" : line
     }
 }
 

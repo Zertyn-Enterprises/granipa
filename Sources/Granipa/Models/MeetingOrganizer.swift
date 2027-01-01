@@ -176,10 +176,10 @@ struct MeetingOrganizer: Sendable {
         let topic = Self.words(current.title + " " + notesText + " " + summary)
             .union(currentTasks.flatMap { Self.words($0.task.text) })
         let allWords = topic.union(lookup.keys)
-        let past = meetings.filter { $0.id != current.id && $0.createdAt < current.createdAt && $0.status == .ready }
+        let past = meetings.filter { $0.id != current.id && $0.heldAt < current.heldAt && $0.status == .ready }
         let pastIDs = Set(past.map(\.id))
         let previousTasks = tasks.filter { row in
-            row.task.done != true && (row.task.addedAt ?? row.createdAt) < current.createdAt &&
+            row.task.done != true && (row.task.addedAt ?? row.createdAt) < current.heldAt &&
                 (row.meetingID.map(pastIDs.contains) ?? true)
         }
 

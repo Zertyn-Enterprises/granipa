@@ -61,7 +61,9 @@ enum LLMService {
         guard let spec = LLMProviders.spec(id: providerID) else {
             throw LLMError.unknownProvider(providerID)
         }
-        guard let executable = LLMProviders.resolveExecutable(named: spec.executableName) else {
+        guard let executable = LLMProviders.resolveExecutable(named: spec.executableName)
+            ?? LLMProviders.resolveExecutable(named: spec.executableName, useCache: false)
+        else {
             throw LLMError.executableNotFound(spec.executableName)
         }
 
@@ -69,26 +71,33 @@ enum LLMService {
             streaming: streaming, fast: fast, model: model, effort: effort, speedTier: speedTier)
         let fallback = spec.fallbackArguments(model: model)
         do {
-            return try await execute(
-                executable: executable,
-                spec: spec,
-                templateArgs: resolved.args,
-                format: resolved.format,
-                prompt: prompt,
-                timeout: timeout,
-                onDelta: onDelta)
-        } catch LLMError.nonZeroExit(_, let detail)
-            where resolved.args != fallback && looksLikeUnsupportedFlag(detail)
-        {
-            // Automatic fallback for older installed CLI versions that lack newer fast/stream flags.
-            return try await execute(
-                executable: executable,
-                spec: spec,
-                templateArgs: fallback,
-                format: .plainText,
-                prompt: prompt,
-                timeout: timeout,
-                onDelta: onDelta)
+            do {
+                return try await execute(
+                    executable: executable,
+                    spec: spec,
+                    templateArgs: resolved.args,
+                    format: resolved.format,
+                    prompt: prompt,
+                    timeout: timeout,
+                    onDelta: onDelta)
+            } catch LLMError.nonZeroExit(_, let detail)
+                where resolved.args != fallback && looksLikeUnsupportedFlag(detail)
+            {
+                // Automatic fallback for older installed CLI versions that lack newer fast/stream flags.
+                return try await execute(
+                    executable: executable,
+                    spec: spec,
+                    templateArgs: fallback,
+                    format: .plainText,
+                    prompt: prompt,
+                    timeout: timeout,
+                    onDelta: onDelta)
+            }
+        } catch LLMError.nonZeroExit(let code, let detail) {
+            let signedOut = if code == spec.signedOutExitCode { true } else {
+                await LLMProviders.isSignedIn(spec, executable: executable) == false
+            }
+            throw signedOut ? LLMError.signedOut(spec.id) : .nonZeroExit(code, detail)
         }
     }
 
@@ -141,12 +150,19 @@ enum LLMService {
             chunkHandler = nil
         }
 
-        let output = try await LLMRunner.run(
-            executable: executable,
-            arguments: arguments,
-            stdin: spec.promptViaStdin ? prompt : nil,
-            timeout: timeout,
-            onStdoutChunk: chunkHandler)
+        let output: LLMRunner.Output
+        do {
+            output = try await LLMRunner.run(
+                executable: executable,
+                arguments: arguments,
+                stdin: spec.promptViaStdin ? prompt : nil,
+                timeout: timeout,
+                onStdoutChunk: chunkHandler)
+        } catch LLMError.nonZeroExit(let code, let detail) where format == .ndjson && onDelta != nil {
+            // Its words come inside the last event, not as a line to read.
+            _ = decoderBox.finish(rawStdout: "")
+            throw LLMError.nonZeroExit(code, decoderBox.failure ?? (detail.hasSuffix("}") ? "" : detail))
+        }
 
         let text: String
         if let outputFile,
@@ -197,6 +213,7 @@ private final class StreamDecoderBox: Sendable {
     private let storage: Mutex<LLMStreamDecoder>
     init(format: LLMStreamFormat) { storage = Mutex(LLMStreamDecoder(format: format)) }
     var hasEmitted: Bool { storage.withLock(\.hasEmitted) }
+    var failure: String? { storage.withLock(\.failure) }
     func push(_ chunk: String) -> String { storage.withLock { $0.push(chunk) } }
     func finish(rawStdout: String) -> (String, String) {
         storage.withLock { ($0.finish(), $0.finalText(rawStdout: rawStdout)) }
@@ -211,6 +228,8 @@ struct LLMStreamDecoder: Sendable {
     private var emitted = ""
     private var fallbackResult = ""
     private var sawJSONEvent = false
+    /// What the closing event says went wrong, when the program fails.
+    private(set) var failure: String?
 
     var hasEmitted: Bool { !emitted.isEmpty }
 
@@ -284,10 +303,15 @@ struct LLMStreamDecoder: Sendable {
                 let joined = blocks.compactMap { $0["text"] as? String }.joined()
                 if !joined.isEmpty { fallbackResult = joined }
             }
+        case "error":
+            failure = obj["message"] as? String ?? failure
         case "result":
             if let result = obj["result"] as? String, !result.isEmpty {
                 fallbackResult = result
+                failure = result
             }
+            failure = (obj["error"] as? [String: Any])?["message"] as? String
+                ?? (obj["errors"] as? [String])?.last ?? failure
         default:
             break
         }

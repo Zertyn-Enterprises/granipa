@@ -142,14 +142,6 @@ import Testing
         #expect(LLMRunner.failureDetail(stderr: "boom", stdout: "ignored") == "boom")
     }
 
-    @MainActor
-    @Test func enhancementFailureMessageRecognizesNotLoggedInWithProviderHint() {
-        let error = LLMError.nonZeroExit(1, "Error: Not logged in. Please authenticate.")
-        let message = MeetingProcessor.enhancementFailureMessage(error, providerID: "grok")
-        #expect(message.contains("grok login"))
-        #expect(message.contains("Settings → AI"))
-    }
-
     @Test func enhancementParserSkipsStrayBracesInSurroundingProse() throws {
         let raw = """
             Sure! Here is the structured JSON output (note: {placeholder} ignored):
@@ -886,8 +878,9 @@ import Testing
         let toolsIdx = try #require(grok.arguments.firstIndex(of: "--tools"))
         #expect(grok.arguments[toolsIdx + 1] == "")
 
-        #expect(ElapsedClockText.format(2.4) == "2.4s")
-        #expect(ElapsedClockText.format(65.0) == "1m 05.0s")
+        #expect(ElapsedClockText.format(2.4) == "2s")
+        #expect(ElapsedClockText.format(65.9) == "1m 05s")
+        #expect(ElapsedClockText.format(59.97) == "59s")
     }
 
     @Test @MainActor func statusOverlayHostDisablesDynamicWindowSizingOptions() {
@@ -1151,12 +1144,12 @@ import Testing
         #expect(inherited.model == "gpt-6.2-sol")
         #expect(inherited.effort == .low)
         #expect(inherited.speedTier == .ultrafast)
-        #expect(inherited.timeout == 180)
+        #expect(inherited.timeout == 360 && automatic.timeout == 360)
         #expect(
             AskPreferences.activeProviderSummary(defaults: defaults)
                 == "Codex · gpt-6.2-sol · Low · Ultrafast")
 
-        // One-shot regenerate override wins cleanly and scales timeout for high-latency effort.
+        // One-shot regenerate override wins cleanly. The time limit is the same for all.
         let oneShot = NotesEnhanceOptions(
             providerID: "claude",
             templateID: "1on1",

@@ -26,6 +26,9 @@ struct Meeting: Codable, Identifiable, Hashable, Sendable, FetchableRecord, Pers
     var audioSystemPath: String?
     var folderID: String?
 
+    /// When it took place. One prepared in advance was created before that.
+    var heldAt: Date { startedAt ?? createdAt }
+
     var hasAudio: Bool { audioMicPath != nil || audioSystemPath != nil }
 
     var hasEnhancedNotes: Bool {

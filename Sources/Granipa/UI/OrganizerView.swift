@@ -123,7 +123,7 @@ private struct OrganizerCard: View {
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 4)
-                Text(LibraryCopy.dateLabel(meeting.createdAt)).foregroundStyle(Theme.textSecondary)
+                Text(LibraryCopy.dateLabel(meeting.heldAt)).foregroundStyle(Theme.textSecondary)
                 if busy { ProgressView().controlSize(.small) }
                 if review != nil {
                     Button("Dismiss") { decide(.dismiss) }.granipaSecondaryControl()

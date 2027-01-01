@@ -452,10 +452,7 @@ private struct ProviderRow: View {
                 onTestSucceeded()
             } catch {
                 guard !Task.isCancelled else { return }
-                let raw = error.localizedDescription
-                let prefix = MeetingProcessor.looksLikeAuthFailure(raw)
-                    ? "Not signed in. \(spec.loginHint) " : ""
-                testState = .failed(prefix + String(raw.prefix(180)))
+                testState = .failed(String(error.localizedDescription.prefix(180)))
             }
         }
     }

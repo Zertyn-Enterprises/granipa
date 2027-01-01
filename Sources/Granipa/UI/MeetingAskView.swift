@@ -493,11 +493,7 @@ struct MeetingAskView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 let msg = MeetingProcessor.enhancementFailureMessage(error, providerID: selectedProvider)
-                if MeetingProcessor.looksLikeAuthFailure(error.localizedDescription),
-                    let hint = LLMProviders.spec(id: selectedProvider)?.loginHint
-                {
-                    app.setAIProviderIssue("AI provider isn't signed in. \(hint)")
-                }
+                if case .signedOut? = error as? LLMError { app.setAIProviderIssue(msg) }
                 if let idx = exchanges.firstIndex(where: { $0.id == id }) {
                     exchanges[idx].error = msg
                     exchanges[idx].isStreaming = false
@@ -945,7 +941,7 @@ struct LibraryAskSheet: View {
                                             .font(.system(size: 12.5, weight: selected ? .medium : .regular))
                                             .foregroundStyle(Theme.textPrimary)
                                             .lineLimit(1)
-                                        Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        Text(item.heldAt.formatted(date: .abbreviated, time: .shortened))
                                             .font(.system(size: 10.5).monospacedDigit())
                                             .foregroundStyle(Theme.textTertiary)
                                     }

@@ -132,6 +132,8 @@ struct HomeView: View {
     @State private var segmentMeetingIDs: Set<String>?
     @State private var showActivity = false
     @State private var deletingMeetingID: String?
+    /// Without the scroll bar, when the Mac always shows it.
+    @State private var listWidth: CGFloat?
 
     private var isSearching: Bool { MeetingLibrary.isSearching(app.searchQuery) }
 
@@ -186,12 +188,7 @@ struct HomeView: View {
                     .font(.system(size: 13, weight: .medium))
                 }
                 .padding(.bottom, 22)
-                if !searching, let issue = app.aiProviderIssue, !app.dismissedProviderIssue {
-                    aiAuthNoticeBanner(issue)
-                        .padding(.bottom, 16)
-                } else if !searching,
-                    let progress = app.batchEnhanceProgress
-                {
+                if !searching, app.homeProviderIssue == nil, let progress = app.batchEnhanceProgress {
                     batchEnhanceProgressBanner(current: progress.current, total: progress.total)
                         .padding(.bottom, 16)
                 }
@@ -279,6 +276,18 @@ struct HomeView: View {
             .frame(maxWidth: Theme.maxReadableWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let issue = app.homeProviderIssue {
+                aiAuthNoticeBanner(issue)
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: Theme.maxReadableWidth)
+                    .frame(maxWidth: listWidth ?? .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.canvasBg)
+            }
+        }
+        .onScrollGeometryChange(for: CGFloat.self, of: \.contentSize.width) { listWidth = $1 }
         .background(Theme.canvasBg)
         .sheet(isPresented: $showActivity) {
             if let folder { ProjectBriefView(id: folder.id) }
@@ -595,7 +604,7 @@ private struct HeroEventCard: View {
 
     private func preMeetingBriefStrip(_ brief: PreMeetingBrief) -> some View {
         let taskCount = brief.openTasks.count
-        let dateStr = brief.meeting.createdAt.formatted(.dateTime.month(.abbreviated).day())
+        let dateStr = brief.meeting.heldAt.formatted(.dateTime.month(.abbreviated).day())
         let meta = taskCount == 0
             ? "Last: \(dateStr)"
             : "Last: \(dateStr) · \(taskCount == 1 ? "1 open task" : "\(taskCount) open tasks")"
@@ -732,7 +741,7 @@ private struct HomeMeetingRow: View {
     }
 
     private var timing: String {
-        let start = meeting.createdAt.formatted(.dateTime.hour().minute())
+        let start = meeting.heldAt.formatted(.dateTime.hour().minute())
         guard let from = meeting.startedAt, let to = meeting.endedAt else { return start }
         let minutes = max(1, Int((to.timeIntervalSince(from) / 60).rounded()))
         return "\(start)  ·  \(minutes) min"
