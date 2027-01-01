@@ -357,13 +357,13 @@ struct PixelGridLoader: View {
     }
 }
 
-/// Tabular-nums mono elapsed clock (`2.4s`, `1m 08.1s`) matching `zertyn-ui/agentes/loading-state`.
+/// Tabular-nums mono elapsed clock (`2s`, `1m 08s`) matching `zertyn-ui/agentes/loading-state`.
 struct ElapsedClockText: View {
     let since: Date
     var fontSize: CGFloat = 11
 
     var body: some View {
-        TimelineView(.periodic(from: since, by: 0.1)) { ctx in
+        TimelineView(.periodic(from: since, by: 1)) { ctx in
             Text(Self.format(max(0, ctx.date.timeIntervalSince(since))))
                 .font(.system(size: fontSize, design: .monospaced).monospacedDigit())
                 .foregroundStyle(Theme.textTertiary)
@@ -371,10 +371,8 @@ struct ElapsedClockText: View {
     }
 
     static func format(_ seconds: TimeInterval) -> String {
-        if seconds < 60 { return String(format: "%.1fs", seconds) }
-        let mins = Int(seconds) / 60
-        let rem = seconds - Double(mins * 60)
-        return String(format: "%dm %04.1fs", mins, rem)
+        let whole = Int(seconds)
+        return whole < 60 ? "\(whole)s" : String(format: "%dm %02ds", whole / 60, whole % 60)
     }
 }
 

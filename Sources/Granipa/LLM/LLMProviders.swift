@@ -216,9 +216,8 @@ enum AskPreferences {
             }
             return savedSpd == .auto ? nil : savedSpd
         }()
-        let fast = effort == nil
-        let timeout: TimeInterval = effort?.isHighLatency == true ? 360 : 180
-        return (pid, model, effort, speedTier, fast, timeout)
+        // Running out of time would lose the notes of a long meeting.
+        return (pid, model, effort, speedTier, effort == nil, timeout: 360)
     }
 
     /// Human-readable summary of the effective AI Notes configuration (e.g. `"Codex · gpt-6.2-sol · Ultrafast"`).
@@ -227,14 +226,7 @@ enum AskPreferences {
         defaults: UserDefaults = .standard
     ) -> String {
         let resolved = resolvedEnhanceParameters(options: options, defaults: defaults)
-        let base: String = switch resolved.providerID {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "gemini": "Gemini"
-        case "grok": "Grok"
-        default: LLMProviders.spec(id: resolved.providerID)?.displayName ?? resolved.providerID
-        }
-        var parts = [base]
+        var parts = [LLMProviders.shortName(resolved.providerID)]
         if let model = resolved.model { parts.append(model) }
         if let effort = resolved.effort, effort != .auto { parts.append(effort.shortTitle) }
         if let speed = resolved.speedTier, speed != .auto { parts.append(speed.shortTitle) }
@@ -527,6 +519,11 @@ enum LLMProviders {
         all.first { $0.id == id }
     }
 
+    /// "Claude", without the program in brackets.
+    static func shortName(_ id: String) -> String {
+        spec(id: id)?.displayName.components(separatedBy: " (").first ?? id
+    }
+
     static func extraSearchDirectories(home: String = NSHomeDirectory()) -> [String] {
         var dirs = [
             "\(home)/.local/bin",
@@ -675,21 +672,11 @@ enum LLMProviders {
                     arguments: ["whoami"],
                     stdin: nil,
                     timeout: 6)
-                let combined = result.stdout.lowercased()
-                let signedOut =
-                    combined.contains("not logged")
-                    || combined.contains("login required")
-                    || combined.contains("unauthenticated")
-                    || combined.contains("sign in")
-                status = signedOut ? .signedOut(spec.loginHint) : .healthy
+                status = MeetingProcessor.looksLikeAuthFailure(result.stdout)
+                    ? .signedOut(spec.loginHint) : .healthy
             } catch LLMError.nonZeroExit(_, let detail) {
-                let lower = detail.lowercased()
-                let signedOut =
-                    lower.contains("not logged")
-                    || lower.contains("login")
-                    || lower.contains("auth")
-                    || lower.contains("sign in")
-                status = signedOut ? .signedOut(spec.loginHint) : .unknown
+                status = MeetingProcessor.looksLikeAuthFailure(detail)
+                    ? .signedOut(spec.loginHint) : .unknown
             } catch {
                 status = .unknown
             }
@@ -700,7 +687,11 @@ enum LLMProviders {
         return status
     }
 
+    /// The tests put a script here, so that no real AI program runs.
+    @TaskLocal static var standIn: URL?
+
     static func resolveExecutable(named name: String, useCache: Bool = true) -> URL? {
+        if let standIn { return standIn }
         let now = ContinuousClock.now
         if useCache,
             let entry = cache.withLock({ $0[name] }),

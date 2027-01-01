@@ -50,7 +50,7 @@ struct ProjectBriefView: View {
                                         Image(systemName: item.isMeetingSource ? "waveform" : "note.text")
                                         Text(item.title).fontWeight(.semibold).lineLimit(1)
                                         Spacer()
-                                        Text(LibraryCopy.dateLabel(item.createdAt)).foregroundStyle(Theme.textSecondary)
+                                        Text(LibraryCopy.dateLabel(item.heldAt)).foregroundStyle(Theme.textSecondary)
                                         Image(systemName: "arrow.up.right")
                                     }
                                 }.buttonStyle(.plain)

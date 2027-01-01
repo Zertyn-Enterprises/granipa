@@ -73,7 +73,8 @@ final class MeetingProcessor {
     private(set) var workStartedAt: [String: Date] = [:]
     /// Human-readable provider/model label for an active enhancement job.
     private(set) var activeEnhanceLabels: [String: String] = [:]
-    /// Last enhancement failure per meeting, kept for this session only.
+    /// Last enhancement failure per meeting, kept for this session only. The
+    /// meeting shows it; whoever asks from elsewhere has to say it there.
     private(set) var enhanceErrors: [String: String] = [:]
     /// Bumped when a meeting's stored transcript is rewritten outside a
     /// status change, so an open detail view reloads it.
@@ -583,11 +584,7 @@ final class MeetingProcessor {
                 else { return nil }
                 let template = try meeting.templateID.flatMap { try db.fetchTemplate(id: $0) }
                     ?? MeetingTemplate.builtins.first
-                return EnhancementService.buildPrompt(
-                    template: template, notes: meeting.notesMarkdown,
-                    transcript: EnhancementService.transcriptText(segments: segments),
-                    vocabulary: Glossary.current(),
-                    date: meeting.createdAt)
+                return EnhancementService.prompt(for: meeting, segments: segments, template: template)
             }
             try Task.checkCancellation()
             guard let prompt else { return .nothingToEnhance }
@@ -598,9 +595,7 @@ final class MeetingProcessor {
                 model: params.model,
                 effort: params.effort,
                 speedTier: params.speedTier,
-                // Checking every possible task takes longer to write; running out
-                // of time would lose the notes of a long meeting.
-                timeout: max(params.timeout, 360))
+                timeout: params.timeout)
             try Task.checkCancellation()
             host.onAuthStatusChanged(nil)
             try applyEnhancement(raw: raw, meetingID: meetingID)
@@ -611,44 +606,72 @@ final class MeetingProcessor {
             guard !Task.isCancelled else { return .failed("Cancelled") }
             let message = Self.enhancementFailureMessage(error, providerID: providerID)
             Self.llmLog.error(
-                "enhancement failed (provider=\(providerID, privacy: .public), meeting=\(meetingID, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+                "enhancement failed (provider=\(providerID, privacy: .public), meeting=\(meetingID, privacy: .public)): \(Self.enhancementFailureKind(error), privacy: .public)"
             )
-            enhanceErrors[meetingID] = message
-            if Self.looksLikeAuthFailure(error.localizedDescription) {
+            enhanceErrors[meetingID] = "Notes not written. " + message
+            if (error as? LLMError)?.reason == .signedOut {
                 let hint = LLMProviders.spec(id: providerID)?.loginHint
                     ?? "Open Settings → AI to test or sign in."
                 host.onAuthStatusChanged("AI provider isn't signed in. \(hint)")
             }
-            host.reportError(message)
             return .failed(message)
         }
     }
 
-    static func looksLikeAuthFailure(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        let authKeywords = [
-            "login", "logged in", "not logged", "sign in", "signed in",
-            "auth", "unauthorized", "unauthenticated", "credential",
-            "api key", "token expired", "401",
-        ]
-        return authKeywords.contains { lower.contains($0) }
+    /// Only what says that signing in failed or is needed. Programs also print
+    /// “Logged in as…” or “Loaded cached credentials” before failing for another reason.
+    nonisolated static func looksLikeAuthFailure(_ message: String) -> Bool {
+        message.replacingOccurrences(of: "’", with: "'")
+            .range(of: authFailure, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    private nonisolated static let authFailure = [
+        #"\b(not|never|no longer|isn't|aren't) (currently |yet )?(logged|signed)[ -]?in"#,
+        #"\b(logged|signed) out\b"#,
+        #"\b(not|isn't|aren't) authenticated|\bunauthenticated|\bunauthori[sz]ed"#,
+        #"\b(failed to|could not|couldn't|unable to|must|(?<!no )(?<!not )(?<!n't )need to|please|error) (re-?)?(authenticat(e|ing)|log ?in|sign ?in)\b"#,
+        #"\b(log|sign) in to (continue|use)\b|\b(must|(?<!no )(?<!not )(?<!n't )need to) be (logged|signed) in\b"#,
+        #"\b(run|use)\W+([\w-]+ ){0,2}/?login\b"#,
+        #"\b(auth|authentication|authorization|log[ -]?in|sign[ -]?in|session)[ _](is |has )?(error|failed|failure|required|expired)\b"#,
+        #"\bset an auth method"#,
+        #"\b(invalid|incorrect|missing|expired|no|no valid) ([\w-]+ )?(x-)?(credentials?|api[ _-]?key)\b"#,
+        #"\b(credentials?|api[ _-]?key) (is |are |has |have )?(been )?(not (valid|found|set)|invalid|missing|expired|revoked|required)\b"#,
+        #"\bcould not (load|find) (the |any )?(default )?credentials"#,
+        #"\btoken (is |has |was )?(been )?(expired|revoked|invalid)\b|\btoken could not be refreshed|\binvalid_grant\b"#,
+        #"\b(error|status|code|http\S*)\W{0,3}401\b|\(401\)"#,
+    ].joined(separator: "|")
+
+    /// What happened and what to do, for the person: no codes, and nothing the
+    /// program printed.
     static func enhancementFailureMessage(_ error: Error, providerID: String? = nil) -> String {
-        let message = error.localizedDescription
-        let isAuth = looksLikeAuthFailure(message)
-        let hint: String
-        if isAuth {
-            if let providerID, let spec = LLMProviders.spec(id: providerID) {
-                hint = " \(spec.loginHint) Or switch provider in Settings → AI."
-            } else {
-                hint =
-                    " The CLI isn't signed in — open Terminal, run it once, and complete the login (Settings → AI has a Test button)."
-            }
-        } else {
-            hint = ""
+        let name = providerID.map(LLMProviders.shortName) ?? "The AI"
+        let orAnother = "or choose another AI in Settings → AI."
+        switch (error as? LLMError)?.reason {
+        case .missing:
+            return "\(name) isn’t installed on this Mac. Install it, \(orAnother)"
+        case .unknownProvider:
+            return "The chosen AI isn’t available. Choose another one in Settings → AI."
+        case .signedOut:
+            let hint = providerID.flatMap(LLMProviders.spec)?.loginHint ?? "Open it once in Terminal to sign in."
+            return "\(name) isn’t signed in. \(hint) You can also choose another AI in Settings → AI."
+        case .usageLimit:
+            return "\(name) has reached its usage limit. Try again when it resets, \(orAnother)"
+        case .offline:
+            return "\(name) couldn’t connect. Check your internet connection and try again."
+        case .tooSlow:
+            return "\(name) took too long to answer. Try again, or choose a faster model in Settings → AI."
+        case .noAnswer:
+            return "\(name) didn’t answer. Try again. If it keeps happening, test it in Settings → AI."
+        case .stopped:
+            return "\(name) stopped before finishing. Try again. If it keeps happening, test it in Settings → AI."
+        case nil:
+            return "Something went wrong on this Mac. Try again. If it keeps happening, quit Grañipa and open it again."
         }
-        return "Enhancement failed: \(message)\(hint)"
+    }
+
+    /// Only the kind of failure: the program’s own message may quote the meeting.
+    static func enhancementFailureKind(_ error: Error) -> String {
+        DiarizationService.errorKind(error) + ((error as? LLMError).map { " (\($0.reason))" } ?? "")
     }
 
     private func applyEnhancement(raw: String, meetingID: String) throws {

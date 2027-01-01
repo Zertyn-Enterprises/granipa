@@ -31,6 +31,32 @@ enum LLMError: LocalizedError {
     }
 }
 
+extension LLMError {
+    /// Why it failed, as far as the person can do something about it.
+    enum Reason {
+        case missing, unknownProvider, signedOut, usageLimit, offline, tooSlow, noAnswer, stopped
+    }
+
+    var reason: Reason {
+        switch self {
+        case .executableNotFound: .missing
+        case .unknownProvider: .unknownProvider
+        case .terminated: .tooSlow
+        case .emptyOutput: .noAnswer
+        case .nonZeroExit(_, let detail), .crashed(_, let detail): Self.reason(in: detail.lowercased())
+        }
+    }
+
+    private static func reason(in detail: String) -> Reason {
+        func says(_ phrases: [String]) -> Bool { phrases.contains(where: detail.contains) }
+        if says(["usage limit", "rate limit", "limit reached", "hit your limit", "quota", "too many requests",
+                 "resource_exhausted", "credit balance"]) { return .usageLimit }
+        if says(["enotfound", "econnrefused", "etimedout", "connection error", "network error", "fetch failed",
+                 "could not resolve host", "unable to connect"]) { return .offline }
+        return MeetingProcessor.looksLikeAuthFailure(detail) ? .signedOut : .stopped
+    }
+}
+
 private final class DataBox: Sendable {
     private let storage = Mutex(Data())
 

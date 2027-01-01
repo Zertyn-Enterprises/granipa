@@ -26,8 +26,15 @@ final class AppState {
     private(set) var processor: MeetingProcessor?
     let dictation = DictationController.shared
     private(set) var libraryRevision = 0
+    /// Every list shows them by when they were held, the latest first. One
+    /// prepared the day before moves up when its recording starts.
     var meetings: [Meeting] = [] {
-        didSet { libraryRevision &+= 1 }
+        didSet {
+            libraryRevision &+= 1
+            if zip(meetings, meetings.dropFirst()).contains(where: { $0.heldAt < $1.heldAt }) {
+                meetings.sort { $0.heldAt > $1.heldAt }
+            }
+        }
     }
     private(set) var personalTasks: [PersonalTask] = [] {
         didSet { libraryRevision &+= 1 }
@@ -126,9 +133,9 @@ final class AppState {
             let matches = state?.scanned == true ? state?.followUps : historicalMentions[meeting.id]
             for evidence in matches ?? [] where !evidence.generated {
                 guard let row = catalog[evidence.id], evidence.matches(row), row.folderID == meeting.folderID,
-                      meeting.createdAt > (row.task.addedAt ?? row.createdAt),
-                      latest[row.id].map({ $0.date < meeting.createdAt }) ?? true else { continue }
-                latest[row.id] = .init(meetingID: meeting.id, date: meeting.createdAt, evidence: evidence)
+                      meeting.heldAt > (row.task.addedAt ?? row.createdAt),
+                      latest[row.id].map({ $0.date < meeting.heldAt }) ?? true else { continue }
+                latest[row.id] = .init(meetingID: meeting.id, date: meeting.heldAt, evidence: evidence)
             }
         }
         let review = TaskReview(entries: catalog.entries, today: today, interval: interval, mentions: latest)
@@ -163,6 +170,8 @@ final class AppState {
     var selectedFolderID: String?
     var searchQuery = ""
     var selectedMeetingID: String?
+    /// The meeting whose summary is in view. The summary itself says so.
+    @ObservationIgnored var summaryOnScreen: String?
     var sidebarDestination: SidebarDestination = .home
     var loadError: String?
     /// One-shot target consumed by `MeetingDetailView` when opening a search hit or Ask citation.
@@ -287,7 +296,8 @@ final class AppState {
                 self.batchEnhanceTask = nil
             }
             var succeeded = 0
-            for (index, id) in ids.enumerated() {
+            var untold: [String] = []
+            meetings: for (index, id) in ids.enumerated() {
                 guard !Task.isCancelled else { break }
                 self.batchEnhanceProgress = (current: index + 1, total: ids.count)
                 let outcome = await self.enhance(meetingID: id)
@@ -295,9 +305,10 @@ final class AppState {
                 case .ran:
                     succeeded += 1
                 case .failed(let message):
+                    if self.summaryOnScreen != id { untold.append(id) }
                     if MeetingProcessor.looksLikeAuthFailure(message) {
                         // Stop early instead of failing every remaining meeting with the same auth error.
-                        return
+                        break meetings
                     }
                 case .nothingToEnhance, .alreadyRunning, nil:
                     break
@@ -307,7 +318,24 @@ final class AppState {
                 let label = succeeded == 1 ? "Enhanced 1 meeting" : "Enhanced \(succeeded) meetings"
                 ToastController.shared.show(label)
             }
+            self.tellNotesFailure(of: untold)
         }
+    }
+
+    /// The AI that needs signing in or installing, where Home tells it.
+    var homeProviderIssue: String? {
+        guard sidebarDestination == .home, selectedMeeting == nil, !MeetingLibrary.isSearching(searchQuery),
+            !dismissedProviderIssue
+        else { return nil }
+        return aiProviderIssue
+    }
+
+    /// Only what is not already on screen: a meeting’s summary tells its own
+    /// failure, and Home tells when the AI is not signed in.
+    private func tellNotesFailure(of meetingIDs: [String]) {
+        let untold = meetingIDs.filter { $0 != summaryOnScreen }.compactMap(enhancementError)
+            .filter { homeProviderIssue == nil || !MeetingProcessor.looksLikeAuthFailure($0) }
+        if let error = untold.last { loadError = error }
     }
 
     func cancelBatchEnhance() {
@@ -1055,7 +1083,9 @@ final class AppState {
             ToastController.shared.show("No transcript or notes to enhance", style: .warning)
         case .alreadyRunning:
             ToastController.shared.show("Notes are already being written")
-        case .ran, .failed, nil:
+        case .failed:
+            tellNotesFailure(of: [meetingID])
+        case .ran, nil:
             break
         }
     }
