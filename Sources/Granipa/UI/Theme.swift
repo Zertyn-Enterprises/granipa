@@ -299,6 +299,11 @@ extension View {
         buttonStyle(GranipaSecondaryButtonStyle())
     }
 
+    /// Keys set apart: the symbols touch each other in a monospaced font.
+    func shortcutKeys(size: CGFloat = 12) -> some View {
+        font(.system(size: size, weight: .medium)).tracking(1.5)
+    }
+
     func granipaAskControl() -> some View {
         buttonStyle(GranipaAskButtonStyle())
     }

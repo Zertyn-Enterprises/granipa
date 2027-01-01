@@ -55,9 +55,9 @@ struct MainWindow: View {
 
     private var inspectorToggleHelp: String {
         if !AppNavigation.inspectorToggleEnabled(kind: inspectorKind) {
-            return "Inspector unavailable"
+            return "Open a meeting to see its details here"
         }
-        return inspectorPresentation == .hidden ? "Show inspector" : "Hide inspector"
+        return inspectorPresentation == .hidden ? "Show details" : "Hide details"
     }
 
     var body: some View {
@@ -112,12 +112,12 @@ struct MainWindow: View {
             get: { app.showGlobalAsk },
             set: { app.showGlobalAsk = $0 })
         ) {
-            let folder = app.selectedFolderID.flatMap { id in app.folders.first { $0.id == id } }
-            let scoped = folder.map { f in app.meetings.filter { $0.folderID == f.id } } ?? app.meetings
+            let scope = app.askScope
             LibraryAskSheet(
-                scopeTitle: folder?.name ?? "All meetings",
-                folderID: folder?.id,
-                meetings: scoped)
+                scopeTitle: scope.folder?.name ?? "All meetings",
+                folderID: scope.folder?.id,
+                meetings: scope.meetings,
+                blocked: scope.blocked)
         }
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
@@ -144,16 +144,8 @@ struct MainWindow: View {
             }
         }
         .toolbar {
-            if AppNavigation.showsInspectorToggle(destination: app.sidebarDestination) {
-                Button {
-                    inspectorOverride = inspectorPresentation == .hidden
-                } label: {
-                    Image(systemName: "sidebar.trailing")
-                }
-                .disabled(!AppNavigation.inspectorToggleEnabled(kind: inspectorKind))
-                .help(inspectorToggleHelp)
-                .accessibilityLabel(inspectorToggleHelp)
-            }
+            ToolbarItem { inspectorToggle }
+                .sharedBackgroundVisibility(showsInspectorToggle ? .automatic : .hidden)
         }
         .alert(
             "Error",
@@ -187,6 +179,27 @@ struct MainWindow: View {
             {
                 openWindow(id: "onboarding")
             }
+        }
+    }
+
+    private var showsInspectorToggle: Bool {
+        AppNavigation.showsInspectorToggle(destination: app.sidebarDestination)
+    }
+
+    /// Settings has nothing to toggle, but keeps the empty place: without any
+    /// item the title bar shrinks and the window buttons move.
+    @ViewBuilder private var inspectorToggle: some View {
+        if showsInspectorToggle {
+            Button {
+                inspectorOverride = inspectorPresentation == .hidden
+            } label: {
+                Image(systemName: "sidebar.trailing")
+            }
+            .disabled(!AppNavigation.inspectorToggleEnabled(kind: inspectorKind))
+            .help(inspectorToggleHelp)
+            .accessibilityLabel(inspectorToggleHelp)
+        } else {
+            Color.clear.frame(width: 28, height: 28).accessibilityHidden(true)
         }
     }
 

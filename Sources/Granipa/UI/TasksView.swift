@@ -142,9 +142,16 @@ struct TasksView: View {
     }
 
     private func summary(_ filters: TaskFilters, _ results: TaskFilters.Results) -> String? {
+        // Always one line, so the tabs stay put when switching lists.
         if filters.scope == .triage { return "Quick decisions: who does it, by when, or is it done." }
-        if filters.scope == .completed { return nil }
-        guard results.total > 0 else { return nil }
+        if filters.scope == .completed { return "What is already done." }
+        guard results.total > 0 else {
+            return switch filters.scope {
+            case .mine: "What you have to do."
+            case .waiting: "What others owe you."
+            default: "Nothing open."
+            }
+        }
         var pieces = ["\(results.total) open"]
         if results.lateDeliveries > 0 { pieces.append("\(results.lateDeliveries) overdue") }
         if results.dueToday > 0 { pieces.append("\(results.dueToday) due today") }
@@ -218,6 +225,7 @@ struct TasksView: View {
                     .buttonStyle(.plain)
                     .padding(.leading, 8)
                     .accessibilityLabel("Select all in \(section.title)")
+                    .help("Select all in \(section.title)")
             }
             Button {
                 if closed { collapsed.remove(section.id) } else { collapsed.insert(section.id) }
@@ -254,8 +262,9 @@ struct TasksView: View {
                 .help("Open \(row.source)")
             }
         }
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .frame(height: 26)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 
     private func empty(_ filters: TaskFilters, results: TaskFilters.Results) -> some View {
@@ -267,14 +276,18 @@ struct TasksView: View {
                     .granipaSecondaryControl()
             } else if filters.scope == .triage {
                 EmptyStateView(icon: "checkmark.circle", title: "Nothing to sort",
-                               message: "Tasks without an owner or with a suggested date land here.")
+                               message: "Tasks from your meetings land here when nobody took them or the date isn’t clear.")
             } else if filters.scope == .completed {
                 EmptyStateView(icon: "checkmark.circle", title: "No completed tasks yet",
-                               message: "Check off a task to keep it here with its source.")
+                               message: "Tasks you check off stay here, next to the meeting they came from.")
             } else {
                 let pending = results.counts[.open, default: 0]
-                EmptyStateView(icon: "checkmark.circle", title: pending == 0 ? "All caught up" : "No tasks in this list",
-                               message: pending == 0 ? "Create a task or add one from a note or meeting." : nil)
+                let waiting = filters.scope == .waiting
+                EmptyStateView(icon: "checkmark.circle",
+                               title: waiting ? "Nobody owes you anything" : "Nothing for you to do",
+                               message: waiting
+                                   ? "What others promise in your meetings lands here, grouped by person."
+                                   : "What you agree to do in a meeting lands here. You can also add a task yourself.")
                 if pending > 0 {
                     Button("View all open tasks (\(pending))") { select(.open) }.granipaSecondaryControl()
                 }
@@ -399,31 +412,29 @@ private struct TaskRow: View {
                         .padding(.top, 3)
                 }
             } else {
-                HStack(spacing: 6) {
-                    if task.inMyDay == true { Image(systemName: "sun.max.fill") }
-                    if task.important == true { Image(systemName: "star.fill") }
-                    dates
+                // Both share one place, so the actions never cover the title.
+                ZStack(alignment: .topTrailing) {
+                    HStack(spacing: 6) {
+                        if task.inMyDay == true { Image(systemName: "sun.max.fill") }
+                        if task.important == true { Image(systemName: "star.fill") }
+                        dates
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.accentLight)
+                    .fixedSize()
+                    .padding(.top, 5)
+                    .padding(.trailing, 7)
+                    .opacity(hovering && !selecting ? 0 : 1)
+                    .accessibilityHidden(true)
+                    quickActions
+                        .opacity(hovering && !selecting ? 1 : 0)
+                        .allowsHitTesting(!selecting)
+                        .accessibilityHidden(selecting)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.accentLight)
-                .fixedSize()
-                .padding(.top, 5)
-                .padding(.trailing, 7)
-                .opacity(hovering ? 0 : 1)
-                .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 9)
         .padding(.horizontal, 8)
-        .overlay(alignment: .topTrailing) {
-            if !done {
-                quickActions
-                    .background(Theme.cardElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .opacity(hovering ? 1 : 0)
-                    .padding(.top, 9)
-                    .padding(.trailing, 8)
-            }
-        }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .hoverHighlight(cornerRadius: Theme.radiusS)
@@ -475,7 +486,7 @@ private struct TaskRow: View {
                     .font(.system(size: 13.5))
                     .strikethrough(done)
                     .lineSpacing(2)
-                    .lineLimit(showSource ? 2 : nil)
+                    .lineLimit(showSource ? 4 : nil)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(done ? Theme.textSecondary : Theme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -495,7 +506,8 @@ private struct TaskRow: View {
                         Text(LibraryCopy.dateLabel(entry.createdAt)).fixedSize()
                     }
                     if task.note?.isEmpty == false {
-                        Image(systemName: "note.text").accessibilityLabel("Has private notes")
+                        if (showOwner && !unowned) || (showSource && entry.meetingID != nil) { Text("·") }
+                        Label("Has notes", systemImage: "note.text").fixedSize()
                     }
                 }
                 .font(.system(size: 12))

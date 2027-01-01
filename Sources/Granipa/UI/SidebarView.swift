@@ -47,6 +47,7 @@ struct SidebarView: View {
                 ) {
                     app.reveal(destination)
                 }
+                .help(badgeHelp(for: destination))
                 .accessibilityLabel(destination.title)
             }
 
@@ -79,6 +80,7 @@ struct SidebarView: View {
                             ) {
                                 app.revealFolder(id: folder.id)
                             }
+                            .help(folder.name)
                             .accessibilityLabel(folder.name)
                             .contextMenu {
                                 Button("Project notes") { app.showProjectNotes(folder.id) }
@@ -203,6 +205,11 @@ struct SidebarView: View {
         }
     }
 
+    private func badgeHelp(for destination: SidebarDestination) -> String {
+        guard badge(for: destination) != nil else { return "" }
+        return app.tasksDue == 1 ? "1 task for today or overdue" : "\(app.tasksDue) tasks for today or overdue"
+    }
+
     private var liveRecordingPill: some View {
         let hasWarning = app.recorder.captureWarningText != nil
         let color = hasWarning ? Theme.statusFailed : Theme.statusListening
@@ -249,8 +256,8 @@ struct SidebarView: View {
                 .frame(maxWidth: .infinity)
         }
         .granipaPrimaryControl()
-        .disabled(app.recorder.isBusy)
-        .help("Record a meeting")
+        .disabled(app.recordBlocked != nil)
+        .help(app.recordBlocked ?? "Record a meeting")
     }
 
     private var processingPill: some View {
@@ -357,17 +364,18 @@ struct SidebarView: View {
     }
 
     private var askButton: some View {
-        Button { app.askAcrossMeetings() } label: {
+        let scope = app.askScope
+        return Button { app.askAcrossMeetings() } label: {
             HStack(spacing: 7) {
                 Image(systemName: "sparkles").font(.system(size: 12.5, weight: .semibold))
-                Text("Ask AI").font(.system(size: 13, weight: .semibold))
+                Text(scope.label).font(.system(size: 13, weight: .semibold))
             }
             .frame(maxWidth: .infinity)
         }
         .granipaAskControl()
         .keyboardShortcut("j", modifiers: .command)
-        .disabled(app.meetings.isEmpty)
-        .help("Ask across all your meetings (⌘J)")
+        .disabled(scope.blocked != nil)
+        .help(scope.help)
     }
 
     private var searchField: some View {

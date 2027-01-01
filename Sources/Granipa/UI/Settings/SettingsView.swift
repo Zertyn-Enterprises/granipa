@@ -365,7 +365,6 @@ struct SettingsPage<Content: View>: View {
         }
         .padding(.horizontal, 28)
         .padding(.top, 26)
-        .padding(.bottom, 12)
         .frame(maxWidth: SettingsLayout.contentMaxWidth, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.canvasBg)

@@ -87,7 +87,7 @@ struct TaskEditor: View {
                     .neutralBorderlessMenu()
                     .accessibilityLabel("Choose person")
                 }
-                Divider()
+                divider
                 field("Source", icon: "doc.text") {
                     if let entry = draft.entry {
                         Text(entry.source).lineLimit(1)
@@ -111,18 +111,28 @@ struct TaskEditor: View {
                     }
                 }
                 if draft.meetingID == nil, !app.folders.isEmpty {
-                    Divider()
+                    divider
                     field("Project", icon: "folder") {
-                        Picker("Project", selection: $draft.projectID) {
-                            Text("No project").tag(nil as String?)
-                            ForEach(app.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                        Menu {
+                            Picker("Project", selection: $draft.projectID) {
+                                Text("No project").tag(nil as String?)
+                                ForEach(app.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                        } label: {
+                            Text(app.folders.first { $0.id == draft.projectID }?.name ?? "No project")
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "chevron.down").frame(width: 24)
                         }
-                        .labelsHidden()
+                        .neutralBorderlessMenu()
+                        .accessibilityLabel("Choose project")
                     }
                 }
-                Divider()
+                divider
                 dateField("Due date", icon: "calendar", selection: $draft.task.due)
-                Divider()
+                divider
                 dateField("Follow up", icon: "arrow.turn.up.left", selection: $draft.task.followUp)
             }
             .padding(16)
@@ -138,6 +148,17 @@ struct TaskEditor: View {
                 .padding(9)
                 .card(cornerRadius: Theme.radiusS)
                 .accessibilityLabel("Private notes")
+                .overlay(alignment: .topLeading) {
+                    if draft.task.note?.isEmpty != false {
+                        Text("Anything you want to remember. It stays with the task.")
+                            .foregroundStyle(Theme.textTertiary)
+                            .font(.system(size: 13))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .padding(.top, -8)
             if let error {
                 Text(error).font(.callout).foregroundStyle(Theme.statusFailed)
@@ -153,10 +174,12 @@ struct TaskEditor: View {
                 Button("Cancel") { dismiss() }
                     .granipaSecondaryControl()
                     .keyboardShortcut(.cancelAction)
+                let untitled = draft.task.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button(draft.entry == nil ? "Create task" : "Save") { save() }
                     .granipaPrimaryControl()
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.task.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(untitled)
+                    .help(untitled ? "Write what needs to happen first" : "")
             }
         }
         .padding(24)
@@ -164,6 +187,10 @@ struct TaskEditor: View {
         .foregroundStyle(Theme.textPrimary)
         .background(Theme.canvasBg)
         .onAppear { titleFocused = draft.entry == nil }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Theme.borderSubtle).frame(height: 1)
     }
 
     private func field<Content: View>(_ label: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
@@ -190,9 +217,9 @@ struct TaskEditor: View {
                     .foregroundStyle(Theme.textTertiary)
                     .accessibilityLabel("Clear \(label)")
             } else {
-                Button("Today") { selection.wrappedValue = TaskDay(.now) }
-                Button("Tomorrow") { selection.wrappedValue = TaskDay(Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now) }
-                Button("Pick date…") {
+                dateChip("Today") { selection.wrappedValue = TaskDay(.now) }
+                dateChip("Tomorrow") { selection.wrappedValue = TaskDay(Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now) }
+                dateChip("Pick date…") {
                     pickedDate = .now
                     calendarFor = label
                 }
@@ -213,5 +240,20 @@ struct TaskEditor: View {
                 }
             }
         }
+    }
+
+    private func dateChip(_ title: String, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(Theme.fillSubtle, in: shape)
+                .contentShape(shape)
+        }
+        .buttonStyle(PressFadeButtonStyle())
+        .hoverHighlight(cornerRadius: 7)
     }
 }

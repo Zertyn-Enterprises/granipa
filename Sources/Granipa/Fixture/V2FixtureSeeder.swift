@@ -3,8 +3,9 @@ import Foundation
 
 /// Deterministic seed data for `--v2-fixture`. Every row carries a fixed ID
 /// and a date derived from `referenceDate`, so screenshots and scroll profiles
-/// are reproducible. Content stays honest: real transcript-style segments and
-/// human-style notes only — no invented AI output, metrics, or providers.
+/// are reproducible. Tasks and dictations count from today instead: overdue,
+/// due today and "Last 7 days" only exist relative to it. One meeting has
+/// written notes; the others stay without them, as after a plain recording.
 enum V2FixtureSeeder {
     /// 2026-06-15T09:00:00Z.
     static let referenceDate = Date(timeIntervalSince1970: 1_781_514_000)
@@ -17,6 +18,7 @@ enum V2FixtureSeeder {
         switch fixture {
         case .shell: try seedShell(into: database, audioDirectory: audioDirectory)
         case .many: try seedMany(into: database)
+        case .empty: break
         }
     }
 
@@ -43,6 +45,19 @@ enum V2FixtureSeeder {
 
                 Follow-ups live in the transcript.
                 """)
+        sync.summary = """
+            The release stays on track, but the review step needs two more days. \
+            Staging is blocked until the config change lands.
+            """
+        sync.enhancedNotesMarkdown = """
+            ## Release timeline
+            - On track overall; review needs two more days
+            - Milestone dates move today
+
+            ## Blockers
+            - The staging deploy waits on the config change
+            """
+        sync.actionItemsJSON = try encode(syncTasks())
         try attachAudio(to: &sync, audioDirectory: audioDirectory)
         try database.save(sync)
         try saveSegments(
@@ -95,6 +110,7 @@ enum V2FixtureSeeder {
                 - Weekly summaries workflow
                 - Mentioned the workshop idea for templates
                 """)
+        interview.actionItemsJSON = try encode(interviewTasks())
         try attachAudio(to: &interview, audioDirectory: audioDirectory)
         try database.save(interview)
         try saveSegments(
@@ -111,6 +127,100 @@ enum V2FixtureSeeder {
             folderID: "fixture-folder-personal", dayOffset: -5, duration: 900, notes: "")
         try attachAudio(to: &personal, audioDirectory: audioDirectory)
         try database.save(personal)
+
+        for task in personalTasks() { try database.save(task) }
+        for entry in dictations() {
+            try database.deleteDictationEntry(id: entry.id)
+            try database.insertDictationEntry(entry)
+        }
+    }
+
+    // MARK: tasks — For me, Waiting on, To sort and Completed all have rows
+
+    private static func day(_ offset: Int) -> TaskDay { TaskDay(.now).adding(days: offset) }
+
+    private static func task(
+        _ text: String, _ owner: String?, due: Int? = nil, followUp: Int? = nil,
+        important: Bool? = nil, today: Bool? = nil, note: String? = nil
+    ) -> PlannedTask {
+        PlannedTask(
+            text: text, owner: owner, important: important, inMyDay: today,
+            due: due.map(day), followUp: followUp.map(day), note: note, addedAt: referenceDate)
+    }
+
+    /// Sorted keys: the same seed has to write the same text every time.
+    private static func encode(_ tasks: [PlannedTask]) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(tasks), as: UTF8.self)
+    }
+
+    private static func syncTasks() -> [PlannedTask] {
+        var done = task("Share the release checklist with the team", "You")
+        done.done = true
+        done.completedAt = referenceDate.addingTimeInterval(86_400)
+        return [
+            task("Update the milestone dates in the release plan", "You", due: 0, important: true),
+            task("Unblock the staging deploy by landing the config change", "Jordan Lee", due: -2),
+            task("Confirm the two extra days for the review step", "Priya Raman", followUp: 0),
+            task("Write down who signs off the release", nil),
+            done,
+        ]
+    }
+
+    /// Long wording and a long name, so a row that does not fit shows up here.
+    private static func interviewTasks() -> [PlannedTask] {
+        [
+            task(
+                "Draft a shorter weekly summary template from the three examples in the interview "
+                    + "and send it back for comments before the next design review", "You", due: 1),
+            task(
+                "Send the recordings of the two previous interviews, with the consent forms",
+                "Alexandra Papadopoulos-Montgomery", due: 5),
+            task("Send the interview recap by Friday", "You"),
+            task("Ask the design team to join the workshop", nil),
+        ]
+    }
+
+    private static func personalTasks() -> [PersonalTask] {
+        [
+            ("desk", "fixture-folder-personal", task("Renew the desk booking", "You", due: -1)),
+            ("agenda", nil, task("Prepare the workshop agenda", "You", today: true, note: "Keep it under an hour.")),
+            ("template", "fixture-folder-projects", task("Pick a note-taking template to demo", "You", important: true)),
+            ("backlog", nil, task("Tidy the ideas backlog", "You")),
+        ].enumerated().map { index, item in
+            PersonalTask(
+                id: "fixture-task-\(item.0)", createdAt: referenceDate.addingTimeInterval(TimeInterval(-index) * 3_600),
+                content: item.2, folderID: item.1)
+        }
+    }
+
+    // MARK: dictations — today, yesterday and last week, from several apps
+
+    private static func dictations() -> [DictationEntry] {
+        let noon = Calendar.current.startOfDay(for: .now).addingTimeInterval(12 * 3_600)
+        return [
+            (0, 0, "Mail", 6, "Thanks for the draft. I will read it this afternoon and send comments tomorrow."),
+            (0, -1, "Notes", 31, """
+                Workshop outline
+                Start with two real examples, then let everyone fill in a template for their own meeting.
+                Leave ten minutes at the end to compare results.
+                """),
+            (-1, 2, "Messages", 2, "Running five minutes late."),
+            (-1, -2, "Safari", 24, """
+                The sidebar reads much better now. What I still miss is a clear sign of where a new recording \
+                goes, because the first time I looked for it in the project and it was on the front page. Apart \
+                from that, the contrast on the dark theme is fine for me, and the larger titles help a lot when \
+                the window is narrow and the list and the note are both open.
+                """),
+            (-5, 0, nil, 4, "Move the design review to Thursday morning."),
+        ].enumerated().map { index, item in
+            let text = item.4
+            return DictationEntry(
+                id: "fixture-dictation-\(index + 1)", text: text,
+                createdAt: noon.addingTimeInterval(TimeInterval(item.0 * 24 + item.1) * 3_600),
+                durationSeconds: item.3, wordCount: DictationStats.wordCount(in: text), sourceApp: item.2)
+        }
     }
 
     // MARK: many — exactly 200 rows for LazyVStack scroll profiling

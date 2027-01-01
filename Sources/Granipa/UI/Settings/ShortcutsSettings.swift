@@ -21,7 +21,7 @@ struct ShortcutsSettings: View {
         SettingsScrollBody {
             SettingsGroup(
                 "Macro key",
-                footer: "Click any binding and press the new shortcut. Esc cancels. Hold-to-dictate stays in Settings → Dictation."
+                footer: "Click a shortcut below and press the new keys. Esc cancels. The dictation key is in Settings → Dictation."
             ) {
                 SettingsRow(title: "Global macro key", subtitle: hyperHelp) {
                     Menu {
@@ -104,6 +104,7 @@ struct ShortcutsSettings: View {
                 }
                 .font(.system(size: 12, weight: .medium))
                 .granipaSecondaryControl()
+                .help("Go back to the original shortcuts")
                 Spacer()
             }
         }
@@ -149,7 +150,7 @@ struct ShortcutsSettings: View {
                 }
             } label: {
                 Text(isRecording ? "Press keys…" : label)
-                    .font(.system(size: 11.5, weight: .medium).monospaced())
+                    .shortcutKeys()
                     .foregroundStyle(isRecording ? Theme.accent : Theme.textSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -161,6 +162,8 @@ struct ShortcutsSettings: View {
                             .stroke(isRecording ? Theme.accentBorder : Theme.border, lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .help(isRecording ? "Press the new shortcut, or Esc to cancel" : "Change this shortcut")
+            .accessibilityLabel("\(title): \(label)")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)

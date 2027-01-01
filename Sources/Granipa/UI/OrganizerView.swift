@@ -18,6 +18,7 @@ struct OrganizerView: View {
         }
         let reviews = app.organizerReviews
         let pending = meetings.filter { reviews[$0.id] != nil }
+        let nothingToScan = meetings.allSatisfy { app.organizerStates[$0.id]?.payload.scanned == true }
         let rows = showAll || meetingID != nil ? meetings : pending
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
@@ -25,10 +26,13 @@ struct OrganizerView: View {
                 Spacer()
                 if meetingID == nil {
                     Button("Find projects") { discovering = true }.granipaSecondaryControl().disabled(scanning)
+                        .help(scanning ? "Available once the scan ends" : "Suggest projects from your meetings")
                     Button(scanning ? "Stop scan" : "Scan past meetings") { scanning.toggle() }
                         .granipaSecondaryControl()
-                        .disabled(!scanning && meetings.allSatisfy { app.organizerStates[$0.id]?.payload.scanned == true })
-                        .help("Review unscanned meetings locally. No automatic changes.")
+                        .disabled(!scanning && nothingToScan)
+                        .help(meetings.isEmpty ? "There are no finished meetings to scan yet"
+                            : nothingToScan ? "All past meetings are already scanned"
+                            : "Looks for suggestions in past meetings, on this Mac. Nothing changes by itself.")
                 }
                 Button("Done") { dismiss() }.granipaSecondaryControl()
                     .keyboardShortcut(.cancelAction)
@@ -60,13 +64,12 @@ struct OrganizerView: View {
                             OrganizerCard(meeting: meeting, review: reviews[meeting.id], editing: $editing, error: $error)
                         }
                     }
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 22)
                 }
-                .scrollIndicators(.hidden)
             }
         }
-        .padding(22)
-        .frame(width: 684, height: 548)
+        .padding([.horizontal, .top], 22)
+        .frame(width: 684, height: 548, alignment: .top)
         .background(Theme.canvasBg)
         .sheet(isPresented: $discovering) { ProjectSuggestionsView() }
         .sheet(item: $editing) { TaskEditor(draft: $0) }

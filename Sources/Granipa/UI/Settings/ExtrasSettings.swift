@@ -47,20 +47,20 @@ struct ProductivitySettings: View {
 
             SettingsGroup(
                 "Utilities",
-                footer: "Bind shortcuts for Clipboard, OCR, and Emoji in Settings → Shortcuts."
+                footer: "Change these shortcuts in Settings → Shortcuts."
             ) {
                 SettingsRow(
                     title: "Text capture (OCR)",
-                    subtitle: "Recognizes screen regions into your clipboard. Uses Screen Recording permission."
+                    subtitle: "Select part of the screen and its text is copied. Needs Screen Recording."
                 ) {
-                    EmptyView()
+                    shortcut(.ocr)
                 }
                 SettingsDivider()
                 SettingsRow(
                     title: "Emoji & Symbols",
-                    subtitle: "Triggers macOS character picker (⌃⌘Space) in the front app."
+                    subtitle: "Opens the macOS emoji picker in the app you are using."
                 ) {
-                    EmptyView()
+                    shortcut(.emoji)
                 }
             }
         }
@@ -81,6 +81,12 @@ struct ProductivitySettings: View {
             Text("All saved clipboard entries and cached images will be permanently removed.")
         }
     }
+}
+
+@MainActor private func shortcut(_ item: ExtraShortcut) -> some View {
+    Text(WindowShortcuts.chordLabel(for: item))
+        .shortcutKeys()
+        .foregroundStyle(Theme.textSecondary)
 }
 
 struct WindowSettings: View {

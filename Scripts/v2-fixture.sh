@@ -12,7 +12,7 @@ BIN="$APP/Contents/MacOS/Granipa"
 
 usage() {
   cat <<'EOF'
-Usage: Scripts/v2-fixture.sh [--build] <shell|many>
+Usage: Scripts/v2-fixture.sh [--build] <shell|many|empty>
 
 Runs the existing signed debug bundle with --v2-fixture under a fresh
 CFFIXED_USER_HOME created in /private/tmp. The fixture dataset (database
@@ -20,9 +20,10 @@ and placeholder audio) lives inside that temp home, which is deleted when
 the app exits. Fixture startup does not write persisted UserDefaults.
 Opening Settings or otherwise mutating preferences is not sandboxed.
 
-  shell     small deterministic dataset: folders, meetings, transcript,
-            notes, and recordings (tiny placeholder files)
+  shell     small dataset: folders, meetings, transcript, notes, tasks,
+            dictations, and recordings (tiny placeholder files)
   many      exactly 200 meetings for LazyVStack scroll profiling
+  empty     nothing at all: every screen as on the first day
 
 Options:
   --build   rebuild the debug bundle first (Scripts/bundle.sh)
@@ -36,7 +37,7 @@ for arg in "$@"; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --build) BUILD=1 ;;
-    shell|many) FIXTURE="$arg" ;;
+    shell|many|empty) FIXTURE="$arg" ;;
     *)
       echo "ERROR: unknown argument '$arg'." >&2
       usage >&2
@@ -46,7 +47,7 @@ for arg in "$@"; do
 done
 
 if [ -z "$FIXTURE" ]; then
-  echo "ERROR: fixture name required (shell or many)." >&2
+  echo "ERROR: fixture name required (shell, many or empty)." >&2
   usage >&2
   exit 2
 fi

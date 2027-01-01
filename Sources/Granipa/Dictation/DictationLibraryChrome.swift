@@ -58,10 +58,16 @@ struct DictationDestinationHeader: View {
     var body: some View {
         DestinationChrome(
             title: "Dictation",
-            subtitle: stats.map { "\($0.words.formatted()) words   ·   about \($0.savedLabel()) of typing saved" } ?? " "
+            subtitle: stats.map(Self.subtitle) ?? " "
         ) {
             recordButton
         }
+    }
+
+    /// Counting nothing says nothing: until there are words, what this is for.
+    static func subtitle(_ stats: DictationStats) -> String {
+        guard stats.words > 0 else { return "Speak to write in any app." }
+        return "\(stats.words.formatted()) words   ·   about \(stats.savedLabel()) of typing saved"
     }
 
     private var recordButton: some View {
@@ -178,7 +184,34 @@ private struct OptionalHelp: ViewModifier {
     }
 }
 
-/// The four real history metrics in a calm responsive strip.
+/// Shows the first lines of a text and tells whether that left anything out.
+private struct ClampedLines: ViewModifier {
+    let limit: Int
+    let expanded: Bool
+    @Binding var isCut: Bool
+    @State private var shown: CGFloat = 0
+    @State private var whole: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .lineLimit(expanded ? nil : limit)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0; update() }
+            .background(alignment: .topLeading) {
+                content
+                    .fixedSize(horizontal: false, vertical: true)
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { whole = $0; update() }
+            }
+    }
+
+    /// Expanded, both are the same: what was cut before still is.
+    private func update() {
+        if !expanded { isCut = whole > shown + 1 }
+    }
+}
+
+/// One dictation: its first lines, or all of it once expanded.
 struct DictationEntryCard: View {
     let entry: DictationEntry
     let tapCopies: Bool
@@ -187,6 +220,9 @@ struct DictationEntryCard: View {
     let onDelete: () -> Void
 
     @State private var hovering = false
+    @State private var expanded = false
+    @State private var titleCut = false
+    @State private var excerptCut = false
 
     private var metaLine: String {
         var parts: [String] = []
@@ -201,14 +237,14 @@ struct DictationEntryCard: View {
     var body: some View {
         let parts = DictationLibraryFormat.displayParts(entry.text)
         let a11yTitle = parts.title ?? entry.text.replacingOccurrences(of: "\n", with: " ")
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
                 VStack(alignment: .leading, spacing: 3) {
                     if let title = parts.title {
                         Text(title)
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
+                            .modifier(ClampedLines(limit: 1, expanded: expanded, isCut: $titleCut))
                     }
                     Text(parts.excerpt)
                         .font(.system(size: 13.5))
@@ -216,35 +252,49 @@ struct DictationEntryCard: View {
                         .foregroundStyle(
                             parts.title == nil ? Theme.textPrimary.opacity(0.9) : Theme.textSecondary
                         )
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .modifier(ClampedLines(limit: 3, expanded: expanded, isCut: $excerptCut))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                HoverTimestampSwap(
-                    timestamp: entry.createdAt.formatted(.dateTime.hour().minute()),
-                    hovering: hovering,
-                    height: 24
-                ) {
-                    HStack(spacing: 2) {
-                        StatefulCopyButton(help: "Copy", iconSize: 11, size: 24, action: onCopy)
-                        if !tapCopies {
-                            IconActionButton(
-                                systemImage: "doc.on.clipboard",
-                                help: "Paste to frontmost app",
-                                size: 24,
-                                iconSize: 11,
-                                action: onPaste)
-                        }
-                        overflowMenu
+                HStack(spacing: 8) {
+                    Text(metaLine)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                    if titleCut || excerptCut {
+                        Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
+                            .buttonStyle(.plain)
+                            .fontWeight(.medium)
+                            .foregroundStyle(Theme.textSecondary)
+                            .hoverHighlight(cornerRadius: 4)
+                            .help(expanded ? "Show only the first lines" : "Read the whole dictation")
+                            .fixedSize()
                     }
-                    .accessibilityHidden(!hovering)
                 }
+                .font(.system(size: 11.5))
             }
 
-            Text(metaLine)
-                .font(.system(size: 11.5).monospacedDigit())
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
+            HoverTimestampSwap(
+                timestamp: entry.createdAt.formatted(.dateTime.hour().minute()),
+                hovering: hovering,
+                height: 24
+            ) {
+                HStack(spacing: 2) {
+                    StatefulCopyButton(help: "Copy", iconSize: 11, size: 24, action: onCopy)
+                    if !tapCopies {
+                        IconActionButton(
+                            systemImage: "doc.on.clipboard",
+                            help: "Paste to frontmost app",
+                            size: 24,
+                            iconSize: 11,
+                            action: onPaste)
+                    }
+                    overflowMenu
+                }
+                .accessibilityHidden(!hovering)
+            }
+            // Taller than a line of text: keep it level with the first one.
+            .padding(.vertical, -4)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

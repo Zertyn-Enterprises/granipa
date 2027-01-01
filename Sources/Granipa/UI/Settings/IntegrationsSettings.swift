@@ -12,7 +12,7 @@ struct APISettings: View {
             SettingsGroup("Local REST API") {
                 SettingsToggleRow(
                     title: "Enable server",
-                    subtitle: "Listens on localhost only with bearer token authentication.",
+                    subtitle: "Lets other programs on this Mac read your meetings, with the token below.",
                     isOn: $apiEnabled)
                 .onChange(of: apiEnabled) { app.restartAPIServer() }
 
@@ -48,14 +48,15 @@ struct APISettings: View {
 
                 SettingsRow(title: "Bearer token") {
                     HStack(spacing: 8) {
-                        Text(token.prefix(12) + "…")
+                        Text(hiddenSecret)
                             .font(.system(size: 12).monospaced())
                             .foregroundStyle(Theme.textSecondary)
                         Button("Copy") {
-                            copyBearer(token)
+                            copySecret(token)
                         }
                         .font(.system(size: 12, weight: .medium))
                         .granipaSecondaryControl()
+                        .help("Copy the token")
                         Button("Regenerate") {
                             UserDefaults.standard.removeObject(forKey: "apiToken")
                             token = AppState.apiToken()
@@ -63,6 +64,7 @@ struct APISettings: View {
                         }
                         .font(.system(size: 12, weight: .medium))
                         .granipaSecondaryControl()
+                        .help("Make a new token. Programs using the old one stop working.")
                     }
                 }
             }
@@ -93,14 +95,18 @@ struct APISettings: View {
     }
 }
 
+/// What a secret looks like on screen: it is there, and it can only be copied.
+private let hiddenSecret = String(repeating: "•", count: 12)
+
+/// Marked as concealed, so clipboard histories leave it out.
 @MainActor
-private func copyBearer(_ value: String) {
+private func copySecret(_ value: String, toast: String = "Token copied") {
     let board = NSPasteboard.general
     board.clearContents()
     let item = NSPasteboardItem()
     item.setString(value, forType: .string)
     item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-    if board.writeObjects([item]) { ToastController.shared.show("Token copied") }
+    if board.writeObjects([item]) { ToastController.shared.show(toast) }
 }
 
 private struct AgentSettings: View {
@@ -114,14 +120,21 @@ private struct AgentSettings: View {
 
     var body: some View {
         SettingsGroup("Agents · MCP & REST",
-                      footer: "Only share the agent token with trusted local clients. Access covers all projects, including archived notes and transcripts. Write access also allows AI enhancement with your configured provider.") {
-            SettingsRow(title: "Workspace access", subtitle: enabled ? "Applies to the separate agent token." : "Enable the local server above to connect.") {
-                Picker("Workspace access", selection: $access) {
-                    ForEach(WorkspaceAccess.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                      footer: "Give the agent token only to programs you trust. It opens all projects, with archived notes and transcripts. Write access can also have your AI write notes.") {
+            SettingsRow(title: "Workspace access", subtitle: accessHelp) {
+                Menu {
+                    Picker("Workspace access", selection: $access) {
+                        ForEach(WorkspaceAccess.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    SettingsMenuLabel(title: access.rawValue)
                 }
-                .labelsHidden()
-                .frame(width: 149)
+                .neutralBorderlessMenu()
                 .disabled(!hasToken && access == .off)
+                .help(accessHelp)
+                .accessibilityLabel("Workspace access")
                 .onChange(of: access) { app.restartAPIServer() }
             }
             SettingsDivider()
@@ -130,7 +143,7 @@ private struct AgentSettings: View {
                     if hasToken {
                         Button("Copy") {
                             if let value = KeychainStore.get(account: KeychainStore.workspaceTokenAccount) {
-                                copyBearer(value)
+                                copySecret(value)
                             } else { keyError = "Unable to read the agent token from Keychain." }
                         }.granipaSecondaryControl()
                         Button("Regenerate") { rotate = true }.granipaSecondaryControl()
@@ -148,6 +161,11 @@ private struct AgentSettings: View {
         .confirmationDialog("Replace the agent token?", isPresented: $rotate) {
             Button("Regenerate", role: .destructive) { createToken() }
         } message: { Text("Existing clients will need the new token.") }
+    }
+
+    private var accessHelp: String {
+        if !hasToken && access == .off { return "Create an agent token below first." }
+        return enabled ? "What a program with the agent token can do." : "Turn on the server above to connect."
     }
 
     @ViewBuilder private func endpoint(_ title: String, _ path: String) -> some View {
@@ -182,9 +200,10 @@ struct WebhookSettings: View {
     var body: some View {
         SettingsScrollBody {
             HStack {
-                Text("Payloads are signed with X-Granipa-Signature (HMAC-SHA256).")
+                Text("Each message is signed in X-Granipa-Signature (HMAC-SHA256).")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 Button {
                     app.saveWebhook(Webhook.new())
@@ -198,14 +217,14 @@ struct WebhookSettings: View {
             if app.webhooks.isEmpty {
                 EmptyStateView(
                     icon: "arrow.up.right.square",
-                    title: "No webhooks",
-                    message: "Push transcripts and notes to your own endpoints when meetings finish.")
+                    title: "No webhooks yet",
+                    message: "Add one to send the transcript and the notes to your own service when a meeting ends.")
                 .padding(.top, 36)
             } else {
                 VStack(spacing: 12) {
                     ForEach(app.webhooks) { webhook in
                         WebhookEditor(
-                            webhook: draftBinding(webhook),
+                            webhook: draftBinding(webhook), changed: drafts[webhook] != webhook,
                             onSave: { updated in
                                 app.saveWebhook(updated)
                                 drafts.remove(id: updated.id)
@@ -230,6 +249,7 @@ struct WebhookSettings: View {
 
 private struct WebhookEditor: View {
     @Binding var webhook: Webhook
+    let changed: Bool
     let onSave: (Webhook) -> Void
     let onDelete: () -> Void
 
@@ -285,17 +305,13 @@ private struct WebhookEditor: View {
                 Text("Secret")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.textTertiary)
-                Text(webhook.secret)
+                Text(hiddenSecret)
                     .font(.system(size: 11).monospaced())
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                    .accessibilityLabel("Hidden")
                 Spacer()
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(webhook.secret, forType: .string)
-                    ToastController.shared.show("Secret copied")
+                    copySecret(webhook.secret, toast: "Secret copied")
                 } label: {
                     Image(systemName: "doc.on.doc")
                         .font(.system(size: 11))
@@ -303,6 +319,7 @@ private struct WebhookEditor: View {
                 }
                 .buttonStyle(.plain)
                 .help("Copy signing secret")
+                .accessibilityLabel("Copy signing secret")
             }
         }
         .padding(16)
@@ -322,10 +339,13 @@ private struct WebhookEditor: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .help(webhook.enabled ? "Stop sending to this address" : "Send to this address")
                 .accessibilityLabel("Enable webhook")
             Button("Save") { onSave(webhook) }
                 .font(.system(size: 12, weight: .medium))
                 .granipaSecondaryControl()
+                .disabled(!changed)
+                .help(changed ? "Save this webhook" : "Nothing to save yet")
             IconActionButton(
                 systemImage: "trash",
                 help: "Delete webhook",

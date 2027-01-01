@@ -59,7 +59,7 @@ struct PermissionsSettings: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 22) {
                 header
                 requiredSection
                 optionalSection
@@ -122,20 +122,16 @@ struct PermissionsSettings: View {
                 .font(.system(size: 12, weight: .semibold))
             }
             .granipaSecondaryControl()
-            .controlSize(.small)
             .disabled(isRefreshing)
             .accessibilityLabel("Rescan permissions")
-            .help("Re-read permission status from macOS. Does not create a system-audio tap.")
+            .help("Check again what macOS allows")
         }
         .accessibilityElement(children: .contain)
     }
 
     private var requiredSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Required permissions")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-            PermissionRowsCard(
+        SettingsGroup("Needed to record") {
+            PermissionRows(
                 health: health,
                 rows: health.rows.filter(\.kind.isRequired),
                 onAction: perform,
@@ -144,14 +140,11 @@ struct PermissionsSettings: View {
     }
 
     private var optionalSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Optional permissions")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-            Text("Only the feature next to each one needs it. Recording works without them.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textSecondary)
-            PermissionRowsCard(
+        SettingsGroup(
+            "Optional",
+            footer: "Only the feature next to each one needs it. Recording works without them."
+        ) {
+            PermissionRows(
                 health: health,
                 rows: health.rows.filter { !$0.kind.isRequired },
                 onAction: perform,
@@ -166,7 +159,8 @@ struct PermissionsSettings: View {
                 PermissionLanguagesCard(localeIDs: locales, state: languagesState)
                 PermissionPrivacyCard()
             }
-            VStack(spacing: 12) {
+            .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 22) {
                 PermissionLanguagesCard(localeIDs: locales, state: languagesState)
                 PermissionPrivacyCard()
             }
@@ -207,18 +201,17 @@ struct PermissionsSettings: View {
             Button("Open System Settings") {
                 openPermissionPane(PermissionCenter.securityPane)
             }
+            .font(.system(size: 12, weight: .medium))
             .granipaSecondaryControl()
-            .controlSize(.small)
-            .accessibilityLabel("Open System Settings")
 
-            Button("Show welcome tour again…") {
+            Button("Show welcome tour again") {
                 openWindow(id: "onboarding")
                 NSApp.activate(ignoringOtherApps: true)
             }
             .buttonStyle(.plain)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Theme.textSecondary)
-            .accessibilityLabel("Show welcome tour again")
+            .hoverHighlight(cornerRadius: 5)
         }
     }
 
@@ -242,13 +235,14 @@ struct PermissionsListView: View {
     }
 
     var body: some View {
-        PermissionRowsCard(
+        PermissionRows(
             health: health,
             rows: health.rows,
             onAction: { row in
                 Task { await performPermissionAction(row, center: center) }
             },
             onOpenPane: openPermissionPane)
+            .card(cornerRadius: Theme.radiusM)
             .task {
                 isRefreshing = true
                 defer { isRefreshing = false }
@@ -263,7 +257,7 @@ struct PermissionsListView: View {
     }
 }
 
-private struct PermissionRowsCard: View {
+private struct PermissionRows: View {
     let health: PermissionHealth
     let rows: [PermissionRowModel]
     let onAction: (PermissionRowModel) -> Void
@@ -280,15 +274,11 @@ private struct PermissionRowsCard: View {
                     onOpenPane: { onOpenPane(row.kind.settingsPane) })
                     .id(row.kind)
                 if index < rows.count - 1 {
-                    Rectangle()
-                        .fill(Theme.border)
-                        .frame(height: 1)
-                        .padding(.leading, 50)
+                    SettingsDivider()
                 }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusM, style: .continuous))
-        .card(cornerRadius: Theme.radiusM)
     }
 }
 
@@ -309,11 +299,11 @@ private struct PermissionRowView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.kind.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textPrimary)
                 Text(row.kind.summary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,15 +339,13 @@ private struct PermissionRowView: View {
     @ViewBuilder
     private func actionButton(_ title: String) -> some View {
         let button = Button(title, action: onAction)
-            .controlSize(.small)
+            .font(.system(size: 12, weight: .medium))
             .accessibilityLabel(actionAccessibilityLabel(title))
             .help(actionHelp)
         if isPrimaryAction {
-            button
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
+            button.granipaPrimaryControl()
         } else {
-            button.buttonStyle(.bordered)
+            button.granipaSecondaryControl()
         }
     }
 
@@ -373,7 +361,7 @@ private struct PermissionRowView: View {
     private var actionHelp: String {
         switch row.action {
         case .checkSystemAudio:
-            "Creates a brief audio tap — macOS asks for the permission if it was never granted."
+            "Checks it with a moment of silence. macOS asks the first time."
         case .request:
             "Ask macOS for \(row.kind.title) access."
         case .openSettings:
@@ -457,48 +445,42 @@ private struct PermissionLanguagesCard: View {
     let state: PermissionLanguagesState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Languages")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-            Text(
-                "Change them in Settings → General."
-            )
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+        PermissionGroup(title: "Languages on this Mac") {
+            Text("Change them in Settings → General.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
 
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 108), spacing: 8, alignment: .leading)],
-                alignment: .leading,
-                spacing: 8
-            ) {
-                ForEach(localeIDs, id: \.self) { id in
-                    let status = LanguageChipStatus.resolve(
-                        knownInstalled: state.installedIDs, localeID: id)
-                    let name = LanguageDetection.displayName(id)
-                    HStack(spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(name)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                            chipAccessory(status, name: name)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(name) \(status.accessibilityStatus)")
-                        if status == .absent {
-                            downloadControl(id, name: name)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Theme.fillSubtle, in: Capsule())
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { chips }
+                VStack(alignment: .leading, spacing: 8) { chips }
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .card(cornerRadius: Theme.radiusM)
+    }
+
+    private var chips: some View {
+        ForEach(localeIDs, id: \.self) { id in
+            let status = LanguageChipStatus.resolve(
+                knownInstalled: state.installedIDs, localeID: id)
+            let name = LanguageDetection.displayName(id)
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(name)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                    chipAccessory(status, name: name)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(name) \(status.accessibilityStatus)")
+                if status == .absent {
+                    downloadControl(id, name: name)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Theme.fillSubtle, in: Capsule())
+            .fixedSize()
+        }
     }
 
     @ViewBuilder
@@ -533,12 +515,29 @@ private struct PermissionLanguagesCard: View {
     }
 }
 
+/// `SettingsGroup` with a card that fills its column, so the two at the
+/// bottom end at the same height.
+private struct PermissionGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 2)
+            VStack(alignment: .leading, spacing: 10) { content }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .card(cornerRadius: Theme.radiusM)
+        }
+    }
+}
+
 private struct PermissionPrivacyCard: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("System & privacy")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
+        PermissionGroup(title: "Privacy") {
             policyRow(
                 icon: "cpu",
                 title: "On-device by default",
@@ -547,10 +546,11 @@ private struct PermissionPrivacyCard: View {
                 icon: "internaldrive",
                 title: "Local storage",
                 detail: "Recordings and history stay on this Mac.")
+            policyRow(
+                icon: "wand.and.stars",
+                title: "Notes and questions",
+                detail: "The AI you choose gets the transcript and your notes, never the audio.")
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .card(cornerRadius: Theme.radiusM)
         .accessibilityElement(children: .contain)
     }
 
