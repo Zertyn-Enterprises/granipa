@@ -3,13 +3,24 @@ import Foundation
 /// Meetings record the mic without echo cancellation (voice processing pegged a
 /// core and hung Record), so with the Mac's speakers on, the other side plays
 /// into the mic and the "Me" transcript repeats what the system channel heard.
-/// Only remove words present in both transcripts whose sound follows the
-/// loudspeakers too. A short reply or a read-back can match the text exactly.
+/// Only remove words whose sound follows the loudspeakers too: a short reply
+/// or a read-back can match the text exactly. Most are present in both
+/// transcripts; the word or two left between them may be a misheard one.
 enum EchoBleedFilter {
     /// Recognizer times are not sample-accurate. Once we know the actual
     /// speaker delay, also require the words to agree within 400 ms of it.
     private static let wordLag = -0.25...0.8
     private static let timingSlack = 0.4
+    /// Short answers can sound and read like the words they were said over, so
+    /// a leftover with one of these always stays.
+    private static let replies: Set<String> = [
+        "si", "no", "vale", "claro", "bueno", "bien", "ya", "ok", "okay", "okey", "perfecto",
+        "genial", "exacto", "correcto", "listo", "dale", "acuerdo", "supuesto", "gracias",
+        "perdon", "hola", "adios", "aja", "mhm", "mmhmm", "uhhuh", "hmm", "ah", "eh",
+        "yes", "yeah", "yep", "yup", "nope", "right", "sure", "fine", "good", "great", "cool",
+        "nice", "perfect", "exactly", "correct", "course", "agree", "thank", "thanks", "sorry",
+        "please", "hi", "hello", "bye", "oh", "uh", "um",
+    ]
 
     private static func audioBackupPrefix(_ meetingID: String) -> String {
         "\(meetingID)-mic-before-bleed-filter-audio-"
@@ -107,10 +118,11 @@ enum EchoBleedFilter {
                 let sound, let echo = sound.match(for: segment)
             else { return [segment] }
 
-            // Match in order, never using the same source twice. Keep unmatched
-            // words even inside a long run of echoes.
+            // Match in order, never using the same source twice. Unmatched
+            // words stay for now, even inside a long run of echoes.
             var next = 0
             var drop = Set<Int>()
+            var used = Set<Int>()
             for index in matches {
                 let word = words[index]
                 let expected = word.start - echo.delay
@@ -120,10 +132,29 @@ enum EchoBleedFilter {
                     sound.isEcho(word, matching: echo)
                 else { continue }
                 drop.insert(index)
+                used.insert(source)
                 next = source + 1
             }
             guard Set(drop.map { tokens[$0] }).count >= 2 else { return [segment] }
-            return words.indices.split(whereSeparator: drop.contains).enumerated().map { index, run in
+
+            // A word or two left over from the cut is usually echo that the
+            // recognizer misheard. Drop it only if each word, on its own, also
+            // reads like what the other side was saying right then, leaving
+            // out the words already matched: anything else could be the user
+            // talking over them.
+            func isMisheardEcho(_ index: Int) -> Bool {
+                let word = words[index]
+                guard !replies.contains(tokens[index]), sound.isEcho(word, matching: echo)
+                else { return false }
+                let said = heard.indices.filter {
+                    !used.contains($0) && heard[$0].start < word.end - echo.delay + 0.1
+                        && heard[$0].end > word.start - echo.delay - 0.1
+                }.map { sources[$0] }
+                return resembles(tokens[index], anyRunOf: said)
+            }
+            let runs = words.indices.split(whereSeparator: drop.contains)
+                .filter { $0.count > 2 || !$0.allSatisfy(isMisheardEcho) }
+            return runs.enumerated().map { index, run in
                 var piece = segment
                 if index > 0 { piece.id = UUID().uuidString }
                 let kept = run.map { words[$0] }
@@ -134,6 +165,31 @@ enum EchoBleedFilter {
                 return piece
             }
         }
+    }
+
+    /// Whether at least half of the letters agree with some consecutive words:
+    /// the recognizer also splits and joins the words it mishears.
+    private static func resembles(_ text: String, anyRunOf words: [String]) -> Bool {
+        words.indices.contains { first in
+            (first..<words.count).contains { last in
+                let other = words[first...last].joined()
+                return editDistance(text, other) * 2 <= max(text.count, other.count)
+            }
+        }
+    }
+
+    private static func editDistance(_ a: String, _ b: String) -> Int {
+        var row = Array(0...b.count)
+        for (i, x) in a.enumerated() {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for (j, y) in b.enumerated() {
+                let replaced = diagonal + (x == y ? 0 : 1)
+                diagonal = row[j + 1]
+                row[j + 1] = min(replaced, diagonal + 1, row[j] + 1)
+            }
+        }
+        return row[b.count]
     }
 
     private static func normalized(_ word: String) -> String {
