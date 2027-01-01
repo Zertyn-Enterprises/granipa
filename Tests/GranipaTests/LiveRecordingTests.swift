@@ -226,23 +226,128 @@ import Testing
 }
 
 @Suite @MainActor struct LastLinesTests {
-    private func height(_ text: String) -> CGFloat {
+    private func height(_ text: String, size: CGFloat) -> CGFloat {
         NSHostingView(
-            rootView: LastLines(text: Text(text).font(.system(size: 15)), lines: 2)
+            rootView: LastLines(text: Text(text).font(.system(size: size)), lines: 2)
                 .frame(width: 200)
         ).fittingSize.height
     }
 
     /// More words never move what is below, nor leave half a line in sight.
-    @Test func neverTallerThanItsLines() {
+    @Test(arguments: [13, 15, 15.5, 17] as [CGFloat])
+    func alwaysAsTallAsItsLines(size: CGFloat) {
         let long = String(repeating: "one more word ", count: 40)
-        let two = height("first line\nsecond line")
-        #expect(height(long) == two)
-        #expect(height("short") < two)
+        let two = height("first line\nsecond line", size: size)
+        #expect(height(long, size: size) == two)
+        #expect(height("short", size: size) == two)
     }
 }
 
 #if DEBUG
+/// The captions in the small window and over the screen, as the app draws them.
+@Suite @MainActor struct LiveCaptionsStillnessTests {
+    private let app: AppState
+    private let live: TranscriptionCoordinator
+    private let meeting: Meeting
+
+    init() throws {
+        app = AppState(database: try AppDatabase(writer: try DatabaseQueue()))
+        var meeting = Meeting.new(title: "Invented", language: "en-US")
+        meeting.status = .recording
+        try app.database?.save(meeting)
+        app.refreshMeetings()
+        // Never started, so it opens nothing.
+        let session = RecordingSession(
+            meetingID: meeting.id, directory: FileManager.default.temporaryDirectory) { _, _ in }
+        live = TranscriptionCoordinator(
+            meetingID: meeting.id, language: "en-US", session: session, database: try #require(app.database))
+        app.rehearse(transcription: live)
+        app.recorder.rehearse(meeting.id, startedAt: .now)
+        self.meeting = meeting
+    }
+
+    private func finished(_ text: String) -> TranscriptSegment {
+        .new(
+            meetingID: meeting.id, channel: .mic, speaker: "Me", text: text,
+            startSeconds: 0, endSeconds: 1, isFinal: true)
+    }
+
+    private func picture(_ view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        return image
+    }
+
+    /// Rows, from the top, where the speaker's name is drawn: nothing else is blue.
+    private func nameRows(_ image: NSBitmapImageRep) -> ClosedRange<Int>? {
+        let rows = (0..<image.pixelsHigh).filter { y in
+            (0..<image.pixelsWide / 6).contains { x in
+                guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.alphaComponent > 0.5 && color.blueComponent - color.redComponent > 0.3
+            }
+        }
+        guard let first = rows.first, let last = rows.last else { return nil }
+        return first...last
+    }
+
+    private func expectStillness(keepsFinal: Bool, _ show: () throws -> NSView) throws {
+        live.rehearse(.preparing)
+        let size = try show().frame.size
+        live.rehearse(.live)
+        #expect(try show().frame.size == size)
+
+        var names = Set<ClosedRange<Int>>()
+        for lines in [1, 2, 3, 10] {
+            let sentence = (1...lines).map { "Line \($0) of what is being said." }.joined(separator: "\n")
+            for final in [true, false] {
+                live.rehearse(.live, segments: final ? [finished(sentence)] : [], mic: final ? "" : sentence)
+                let view = try show()
+                #expect(view.frame.size == size)
+                names.insert(try #require(nameRows(try picture(view))))
+            }
+            // The mic echo must never add a blue "Me". Only the overlay retains the final one.
+            live.rehearse(.live, segments: [finished(sentence)], mic: "Echo", system: sentence)
+            let both = try show()
+            #expect(both.frame.size == size)
+            let me = nameRows(try picture(both))
+            #expect(me == (keepsFinal ? names.first : nil))
+        }
+        #expect(names.count == 1)
+        live.rehearse(.live, warning: "Audio unavailable")
+        #expect(try show().frame.height > size.height)
+    }
+
+    @Test func theBoxOverTheScreenStaysPut() throws {
+        try expectStillness(keepsFinal: true) {
+            let host = NSHostingView(rootView: CaptionsOverlayView().environment(app))
+            host.frame.size = host.fittingSize
+            return host
+        }
+    }
+
+    @Test func theSmallWindowStaysPut() throws {
+        try expectStillness(keepsFinal: false) {
+            // Sized to its content as soon as it opens.
+            try #require(RecordingHUDPanel(app: app, meetingID: meeting.id, startedAt: .now).contentView)
+        }
+    }
+
+    /// Emoji and other scripts come from taller fonts, and the box holds them too.
+    @Test(arguments: ["hello there 🎉👏 ", "会議の予定を確認します。", "مرحبا بكم في الاجتماع ", "สวัสดีครับทุกคน "])
+    func otherScriptsFitTheSameBox(text: String) {
+        func height(_ text: String) -> CGFloat {
+            NSHostingView(
+                rootView: LiveTranscriptSnippet(
+                    lastSegment: nil, volatileSystem: text, volatileMic: "",
+                    style: .captions).frame(width: 600)
+            ).fittingSize.height
+        }
+        #expect(height(text) == height("short"))
+        #expect(height(String(repeating: text, count: 40)) == height("short"))
+    }
+}
+
 @Suite @MainActor struct RecordingStageFitTests {
     /// In the smallest window the page under the title is some 430 points
     /// high: the card with the clock and Stop has to leave room for the notes.

@@ -24,7 +24,7 @@ final class RecordingHUDPanel: NSPanel {
             .environment(app)
             .fixedSize()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { [weak self] size in
-                // Compact mode, warnings and captions can change the ideal size.
+                // Compact mode and warnings can change the ideal size.
                 // Apply it outside layout, never to a detached or subsequent HUD.
                 Task { @MainActor [weak self] in
                     guard let self, self.contentView != nil else { return }
@@ -171,14 +171,11 @@ private struct RecordingHUD: View {
             RecordingProblems(recorder: app.recorder, live: live)
             if let live {
                 switch live.phase {
-                case .preparing:
-                    Label("Getting the live text ready…", systemImage: "captions.bubble")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textSecondary)
                 case .failed:
                     EmptyView()
                 default:
                     HUDLiveSnippet(live: live)
+                        .frame(height: 36, alignment: .topLeading)
                 }
             }
         }
@@ -194,12 +191,16 @@ private struct HUDLiveSnippet: View {
     let live: TranscriptionCoordinator
 
     var body: some View {
-        // Reserve two lines. Partial words must not resize the panel.
-        LiveTranscriptSnippet(
-            lastSegment: live.liveSegments.last,
-            volatileSystem: live.volatileSystem,
-            volatileMic: live.volatileMic,
-            style: .hud)
-            .frame(height: 36, alignment: .topLeading)
+        if live.phase == .preparing {
+            Label("Getting the live text ready…", systemImage: "captions.bubble")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textSecondary)
+        } else {
+            LiveTranscriptSnippet(
+                lastSegment: live.liveSegments.last,
+                volatileSystem: live.volatileSystem,
+                volatileMic: live.volatileMic,
+                style: .hud)
+        }
     }
 }
