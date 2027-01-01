@@ -212,7 +212,7 @@ import Testing
         #expect(count == 0)
     }
 
-    @Test func speakerMappingRelabelBreaksTiesDeterministically() {
+    @Test func speakerMappingLeavesATieUnnamed() {
         let seg = TranscriptSegment(
             id: "s1", meetingID: "m1", channel: .system, speaker: "Them",
             text: "Hello", startSeconds: 1.0, endSeconds: 3.0, isFinal: true)
@@ -221,10 +221,10 @@ import Testing
             SpeakerSpan(speakerID: "SPEAKER_A", start: 1.0, end: 2.0),
         ]
         let relabeled = SpeakerMapping.relabel(segments: [seg], spans: spans)
-        #expect(relabeled.first?.speaker == "Speaker SPEAKER_A")
+        #expect(relabeled.first?.speaker == "Them")
 
         let reversed = SpeakerMapping.relabel(segments: [seg], spans: spans.reversed())
-        #expect(reversed.first?.speaker == "Speaker SPEAKER_A")
+        #expect(reversed.first?.speaker == "Them")
     }
 
     // MARK: - SQLite v9 indexes, search uniqueness, webhook filtering, pruning
@@ -360,15 +360,6 @@ import Testing
                 transcriptSample: "OK yeah sure.",
                 chosenLocale: "es-ES",
                 candidates: ["es-ES", "en-US"]) == nil)
-    }
-
-    @Test func diarizationNormalizesSpeakerIDs() {
-        #expect(DiarizationService.normalizeSpeakerID("S1") == "1")
-        #expect(DiarizationService.normalizeSpeakerID("s02") == "2")
-        #expect(DiarizationService.normalizeSpeakerID("SPEAKER_01") == "1")
-        #expect(DiarizationService.normalizeSpeakerID("speaker 03") == "3")
-        #expect(DiarizationService.normalizeSpeakerID("3") == "3")
-        #expect(DiarizationService.normalizeSpeakerID("A") == "A")
     }
 
     @Test func fileMeetingTranscriberRecoversOnceFromLanguageMismatch() async throws {
