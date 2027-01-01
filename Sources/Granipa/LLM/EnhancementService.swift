@@ -16,6 +16,35 @@ struct EnhancementResult: Codable, Sendable {
     }
 }
 
+extension EnhancementResult {
+    /// The model lists every candidate with its status before it chooses; only
+    /// what is still pending when the meeting ends becomes a task.
+    private struct Candidate: Decodable {
+        let text: String?
+        let owner: String?
+        let done: Bool?
+        let status: String?
+
+        var item: ActionItem? {
+            guard let text, text.contains(where: { !$0.isWhitespace }),
+                  status.map({ $0.lowercased() == "open" }) ?? true else { return nil }
+            let name = owner?.replacingOccurrences(of: "[unclear]", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // "Them" labels whoever could not be told apart, so it is nobody.
+            return ActionItem(text: text, owner: name?.lowercased() == "them" ? nil : name, done: done)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        summary = try values.decodeIfPresent(String.self, forKey: .summary)
+        enhancedNotes = try values.decodeIfPresent(String.self, forKey: .enhancedNotes)
+        actionItems = try values.decodeIfPresent([Candidate].self, forKey: .actionItems)?.compactMap(\.item)
+        emailDraft = try values.decodeIfPresent(String.self, forKey: .emailDraft)
+    }
+}
+
 enum EnhancementError: LocalizedError {
     case noJSONObject
 
@@ -41,7 +70,8 @@ enum EnhancementService {
         template: MeetingTemplate?,
         notes: String,
         transcript: String,
-        vocabulary: [String] = []
+        vocabulary: [String] = [],
+        date: Date? = nil
     ) -> String {
         let templateSection = template.map {
             "\n## Report structure for this meeting type (follow it exactly)\n\($0.prompt)\n"
@@ -49,6 +79,7 @@ enum EnhancementService {
         let vocabularySection = Glossary.promptSection(terms: vocabulary)
         let notesSection = notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "(none)" : notes
+        let dateSection = date.map { "\n## Meeting date\n\(longDay($0))\n" } ?? ""
         return """
             You are an elite chief-of-staff who writes meeting reports that people forward \
             to their boss unedited. Below is a meeting transcript with speaker labels and \
@@ -80,10 +111,12 @@ enum EnhancementService {
             The notes start directly at the first topic section - no intro, no TL;DR, no \
             recap - and no fact appears twice anywhere in the report.
 
+            \(actionItemsSection)
+
             \(outputFormatSection)
 
             Write all output in the dominant language of the meeting (e.g. English or Spanish).
-
+            \(dateSection)
             ## User's rough notes
             \(notesSection)
 
@@ -104,6 +137,95 @@ enum EnhancementService {
         ("Te envío el presupuesto el lunes").
         """
 
+    private static func longDay(_ date: Date) -> String {
+        var style = Date.FormatStyle(locale: Locale(identifier: "en_US"), calendar: TaskDay.calendar)
+        style.timeZone = TaskDay.calendar.timeZone
+        return date.formatted(style.weekday(.wide).month(.wide).day().year())
+    }
+
+    /// What counts as a task, whose it is and how it is written. `parse` keeps
+    /// the "open" ones.
+    static let actionItemsSection = """
+        ## Action items
+        The reader relies on this list to know what they have to do and what other people \
+        have to do for them. A wrong entry does as much harm as a missing one.
+
+        First go through the transcript from beginning to end and list every candidate: \
+        each promise, each request or instruction somebody was given, each errand, \
+        including small ones said in passing ("ask her about it", "that door needs a new \
+        lock", "it should warn us when that happens"). Leave out what people simply explained, \
+        showed or tried while talking. Then, for each one, check everything said \
+        afterwards and set "status" to where it stands when the meeting ends:
+        - "open": in this conversation somebody took it on or was told to do it, it is a \
+        specific job that can be finished, and it is still pending. Somebody in the \
+        meeting will expect to hear that it is done.
+        - "done": it was finished or solved during the meeting itself, or somebody \
+        answered that it already was.
+        - "dropped": somebody refused it, cancelled it or decided something that makes it \
+        unnecessary. Making do with something else ("use the side door meanwhile") is not \
+        a job and does not cancel the repair, which stays "open".
+        - "conditional": a later phase that only exists if a deal that is still unsettled \
+        goes ahead (its orders, invoices, payments, launch). The steps that settle the \
+        deal, such as sending the quote or asking the partner, are "open", and so is \
+        what people agreed to choose, prepare or share meanwhile, even if the price is \
+        still to be settled. A firm promise is "open" too although it has to wait for \
+        another job ("tell me the amount and I'll transfer it on Friday").
+        - "background": work somebody only reports on, because it was already under way or \
+        planned before this meeting ("we are repainting the shop", "I'm seeing the bank \
+        this afternoon"), or because it is up to somebody who is not here ("she has to \
+        ask her boss").
+        - "routine": the usual way of working, a standing role, how a process works, or an \
+        aim or strategy for the business that nobody could tick off after one piece of \
+        work, even if somebody answers "I will" or is already working on it ("keep the shop \
+        tidy", "get more customers", "improve all we can", "make a big effort in the \
+        spring", "I'm here if you need me").
+        - "repeated": another item already covers it. Reporting back on a job, \
+        confirming a detail of it, giving feedback when it arrives and its later steps \
+        belong to that job.
+        - "courtesy": greetings, goodbyes, "talk later", or the next call on the agenda.
+        - "unrelated": somebody's own business that the reader neither does nor waits for, \
+        even if they say they will do it ("I have to renew my passport").
+        - "unclear": you would have to guess what the job is. If only a detail is garbled, \
+        keep the job and mark the detail [unclear].
+        Ideas, hopes ("we should go there some day") and options under discussion are not \
+        open until somebody takes them on: "we could", "we have to" or agreeing that it is \
+        a good idea is not enough.
+
+        "owner" is whoever has to do the job, not whoever asked for it or benefits from it:
+        - Work it out from the words: "I'll send it" belongs to the speaker, "send it to \
+        me" to the person being spoken to. When somebody hands out work by name, each part \
+        belongs to the person named. Speech recognition may write a name as an ordinary \
+        word: "rose, for instance, the ground floor. Ana, upstairs" gives work to Rose and Ana.
+        - "We" is not a reason to leave it empty: it belongs to the person in the \
+        conversation who does that kind of work or, if it is about one side's own work, to \
+        the one who says it. When somebody briefs the person who builds it, it belongs to \
+        the person briefed.
+        - Speaker labels can be wrong. When two labels say nearly the same words at nearly \
+        the same time, one is an echo of the other: credit the fuller version. When a label \
+        contradicts the conversation, trust the conversation.
+        - When two people each have to do a part, write one item per person with their part.
+        - Write only the person's name. When a whole team or everybody in the call was \
+        given the job, name the group ("The designers"). Use null when the transcript \
+        leaves a real doubt: the app will ask the reader. Never guess.
+
+        "text" has to be clear to somebody who was not in the meeting:
+        - One item per result, with all its steps, also when it comes up again later.
+        - Start with the verb, and name the thing and the person it is for. In Spanish \
+        use the infinitive ("Enviar a Ana el presupuesto").
+        - "You" and "your" ("tú", "te", "tu") always mean the reader, also in tasks that \
+        belong to others. Name everybody else.
+        - Say only what was asked. Do not add requirements, tools, reasons or conditions, \
+        and do not attribute one person's business to another.
+        - When a day was said for the job, write it as a calendar date worked out from the \
+        meeting date, next to the verb: "by May 18", "el 18 de mayo". Never \
+        "today", "tomorrow" or only a weekday. When nobody named a day ("now", "right away", \
+        "as soon as possible"), do not write one. When only a week or a month was said, \
+        write that and no day ("in the week of May 4", "in June").
+        - The day of something else, such as the event the job is for, is not the day of \
+        the job. If it matters, attach it to that thing: "for the May 20 fair", "para la \
+        feria del 20 de mayo".
+        """
+
     /// The JSON contract `parse` reads.
     static let outputFormatSection = """
         Respond with ONLY a single JSON object - no markdown fences, no commentary. \
@@ -116,10 +238,10 @@ enum EnhancementService {
         Lead with the most consequential outcome, not with context.
         - "enhanced_notes": the full report in markdown, following the report structure \
         above when one is given.
-        - "action_items": array of {"text": string, "owner": string or null}. Every \
-        commitment, task or follow-up - phrased as a verifiable task ("Send the revised \
-        quote to Acme", never "follow up"), with the due date in the text when one was \
-        mentioned.
+        - "action_items": array with every candidate in the order it came up, following \
+        "Action items" above. The "open" ones are {"quote": string, "status": "open", \
+        "owner": string or null, "text": string}; the rest are only {"quote": string, \
+        "status": string}. "quote" is the few words, 12 at most, that show who takes the job on.
         - "email_draft": ready-to-send follow-up email: 2-3 sentence recap leading with \
         decisions, then a bullet list of next steps with owners. No pleasantry padding.
         """
