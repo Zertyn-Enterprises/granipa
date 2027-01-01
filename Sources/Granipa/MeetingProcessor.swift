@@ -264,8 +264,9 @@ final class MeetingProcessor {
             preparation?.cancel()
             enhanced = .nothingToEnhance
         } else {
-            await cleanSpeakerBleed(
-                meetingID: id, allowCoarseTiming: false, earlierPassIDs: earlierPassIDs)
+            if !transcriptionFailed {
+                await cleanSpeakerBleed(meetingID: id, earlierPassIDs: earlierPassIDs)
+            }
             stage = .identifyingSpeakers
             stageProgress = nil
             await diarize(meetingID: id, skipLocalDiarize: skipLocalDiarize, preparation: preparation)
@@ -424,7 +425,7 @@ final class MeetingProcessor {
     }
 
     private func cleanSpeakerBleed(
-        meetingID: String, allowCoarseTiming: Bool, earlierPassIDs: Set<String> = []
+        meetingID: String, earlierPassIDs: Set<String> = [], regeneratingNotes: Bool = false
     ) async {
         let db = database
         let backups = transcriptBackups
@@ -433,7 +434,7 @@ final class MeetingProcessor {
             let rewritten = try await Task.detached(priority: .utility) {
                 try EchoBleedFilter.apply(
                     meetingID: meetingID, database: db, backupDirectory: try backups(true),
-                    allowCoarseTiming: allowCoarseTiming, earlierPassIDs: earlierPassIDs)
+                    earlierPassIDs: earlierPassIDs, regeneratingNotes: regeneratingNotes)
             }.value
             if rewritten { transcriptRevisions[meetingID, default: 0] += 1 }
         } catch {
@@ -509,8 +510,8 @@ final class MeetingProcessor {
         return await runEnhance(meetingID: meetingID, options: options)
     }
 
-    /// The notes buttons clean speaker bleed first, so meetings processed
-    /// before the filter existed get it too; once cleaned it is a no-op.
+    /// Only the explicit notes button revisits a saved transcript. It needs
+    /// the same audio and word timings as a newly recorded meeting.
     func regenerateNotes(
         meetingID: String, options: NotesEnhanceOptions = .init()
     ) async -> EnhanceOutcome {
@@ -533,8 +534,7 @@ final class MeetingProcessor {
             if cleaningBleed,
                 Self.canRewriteTranscript(status: try? database.fetchMeeting(id: meetingID)?.status)
             {
-                // Explicit request: meetings without word timings get the coarse matcher.
-                await cleanSpeakerBleed(meetingID: meetingID, allowCoarseTiming: true)
+                await cleanSpeakerBleed(meetingID: meetingID, regeneratingNotes: true)
             }
             return await generateNotes(meetingID: meetingID, options: options)
         }
