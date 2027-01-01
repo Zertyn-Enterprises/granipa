@@ -135,17 +135,14 @@ struct HomeView: View {
 
     private var isSearching: Bool { MeetingLibrary.isSearching(app.searchQuery) }
 
-    private var activeFolder: Folder? {
-        app.selectedFolderID.flatMap { id in app.folders.first { $0.id == id } }
-    }
-
     private var upcomingEvents: [CalendarMeeting] {
         app.calendar.upcoming.filter { $0.end > .now }
     }
 
     var body: some View {
         let searching = isSearching
-        let folder = activeFolder
+        let folder = app.selectedFolder
+        let canAsk = app.askScope.blocked == nil
         let query = app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let searchKey = LibrarySearchKey(
             query: query, revision: searching ? app.libraryRevision : 0, retry: retry, folderID: folder?.id)
@@ -161,7 +158,7 @@ struct HomeView: View {
         let title = LibraryCopy.homeTitle(isSearching: searching, folderName: folder?.name)
         let events = upcomingEvents
         let pendingEnhanceIDs = searching ? [] : scoped.compactMap { meeting -> String? in
-            guard meeting.status == .ready, !meeting.hasEnhancedNotes,
+            guard meeting.status == .ready, meeting.lacksWrittenNotes,
                 segmentMeetingIDs?.contains(meeting.id) == true, !app.enhancingMeetingIDs.contains(meeting.id),
                 app.processingMeetingID != meeting.id
             else { return nil }
@@ -199,7 +196,7 @@ struct HomeView: View {
                         .padding(.bottom, 16)
                 }
 
-                if !searching, folder == nil, !app.meetings.isEmpty {
+                if !searching, folder == nil, canAsk {
                     AskBar(
                         placeholder: "Ask AI about your meetings…",
                         starters: [
@@ -215,7 +212,7 @@ struct HomeView: View {
                         .id(event)
                         .padding(.bottom, 14)
                 }
-                if searching, !app.meetings.isEmpty {
+                if searching, canAsk {
                     askRow(query)
                         .padding(.bottom, 18)
                 } else if !searching, folder == nil || app.taskCatalog.entries.contains(where: { $0.folderID == folder?.id }) {
@@ -338,7 +335,7 @@ struct HomeView: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.accentLight)
-                Text("Ask AI").foregroundStyle(Theme.textSecondary)
+                Text(app.askScope.label).foregroundStyle(Theme.textSecondary)
                 Text(query).foregroundStyle(Theme.textPrimary).fontWeight(.medium)
                 Spacer(minLength: 0)
                 KeycapBadge(label: "⌘J")
@@ -352,7 +349,7 @@ struct HomeView: View {
         }
         .buttonStyle(PressFadeButtonStyle())
         .hoverHighlight(cornerRadius: Theme.radiusM)
-        .accessibilityLabel("Ask AI: \(query)")
+        .accessibilityLabel("\(app.askScope.label): \(query)")
     }
 
     private func aiAuthNoticeBanner(_ message: String) -> some View {
@@ -400,7 +397,10 @@ struct HomeView: View {
         VStack(spacing: 14) {
             if isSearching {
                 if matchesAnywhere > 0 {
-                    EmptyStateView(icon: empty.icon, title: "No matches in this project")
+                    EmptyStateView(
+                        icon: empty.icon, title: "No matches in this project",
+                        message: matchesAnywhere == 1
+                            ? "1 meeting outside it matches." : "\(matchesAnywhere) meetings outside it match.")
                     Button("Search all meetings") {
                         app.selectedFolderID = nil
                     }
@@ -421,11 +421,10 @@ struct HomeView: View {
                         Button {
                             app.newNote(projectID: app.selectedFolderID)
                         } label: {
-                            Label("Quick note", systemImage: "plus")
+                            Label("New note", systemImage: "square.and.pencil")
                                 .font(.system(size: 13, weight: .medium))
                         }
                         .granipaSecondaryControl()
-                        .accessibilityLabel("Quick note")
                     }
                     if empty.showsRecord {
                         Button {
@@ -435,8 +434,8 @@ struct HomeView: View {
                                 .font(.system(size: 13, weight: .semibold))
                         }
                         .granipaPrimaryControl()
-                        .disabled(app.recorder.isBusy)
-                        .accessibilityLabel("Record")
+                        .disabled(app.recordBlocked != nil)
+                        .help(app.recordBlocked ?? "Record a meeting")
                     }
                 }
                 .padding(.top, 2)
@@ -571,7 +570,8 @@ private struct HeroEventCard: View {
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .granipaPrimaryControl()
-                    .disabled(app.recorder.isBusy)
+                    .disabled(app.recordBlocked != nil)
+                    .help(app.recordBlocked ?? "Record this meeting")
                 }
             }
             .padding(.horizontal, 16)
@@ -749,11 +749,15 @@ private struct HomeMeetingRow: View {
                 highlighted("“\(snippet)”")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
         } else if let excerpt = LibraryCopy.matchingExcerpt(in: meeting, query: searchQuery) {
             highlighted(excerpt.replacing("\n", with: " "))
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.textSecondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
         }
     }
 

@@ -156,9 +156,9 @@ import Testing
         #expect(
             !OverviewPresentation.Busy.processing.title.localizedCaseInsensitiveContains("ready"))
         #expect(
-            !OverviewPresentation.Busy.enhancing.detail.localizedCaseInsensitiveContains("ready"))
+            !OverviewPresentation.Busy.enhancing.detail(provider: "Claude").localizedCaseInsensitiveContains("ready"))
         #expect(
-            !OverviewPresentation.Busy.processing.detail.localizedCaseInsensitiveContains("ready"))
+            !OverviewPresentation.Busy.processing.detail(provider: "Claude").localizedCaseInsensitiveContains("ready"))
     }
 
     @Test func populatedReEnhanceKeepsContentWithEnhancingProgress() {
@@ -188,6 +188,43 @@ import Testing
         #expect(
             OverviewPresentation.enhanceDisabledReason(
                 isEnhancing: false, isProcessing: false, isRecordingThisMeeting: true) != nil)
+    }
+
+    @Test func enhanceStaysDisabledWithNothingToWriteFrom() {
+        #expect(
+            OverviewPresentation.enhanceDisabledReason(
+                isEnhancing: false, isProcessing: false, isRecordingThisMeeting: false,
+                hasText: false) != nil)
+        #expect(
+            OverviewPresentation.enhanceDisabledReason(
+                isEnhancing: false, isProcessing: false, isRecordingThisMeeting: false,
+                hasText: true) == nil)
+    }
+
+    @Test func missingNotesSayWhatEachMeetingNeeds() {
+        func message(_ transcript: Bool, _ notes: Bool, _ audio: Bool) -> String {
+            OverviewPresentation.missingNotesMessage(
+                hasTranscript: transcript, hasNotes: notes, hasAudio: audio)
+        }
+        #expect(message(true, false, true).contains("from the transcript"))
+        #expect(message(false, true, false).contains("what you wrote"))
+        #expect(message(false, false, true).contains("Transcribe it"))
+        #expect(message(false, false, false).hasPrefix("Record the meeting"))
+    }
+
+    @Test func unusableAudioIsNeverOfferedForTranscription() {
+        let message = OverviewPresentation.missingNotesMessage(
+            hasTranscript: false, hasNotes: false, hasAudio: true, audioUsable: false)
+        #expect(message.contains("no audio that can be transcribed"))
+        #expect(!message.contains("Transcribe it"))
+        #expect(OverviewPresentation.noTextMessage(hasAudio: false, audioUsable: false) == nil)
+    }
+
+    @Test func progressSaysWhoGetsTheTranscript() {
+        for busy in [OverviewPresentation.Busy.processing, .enhancing] {
+            let detail = busy.detail(provider: "Claude")
+            #expect(detail.contains("Claude") && detail.contains("never the audio"))
+        }
     }
 }
 

@@ -13,6 +13,13 @@ import Testing
         #expect(!page.contains("startRecording()"))
     }
 
+    @MainActor @Test func headerCountsOnlyOnceThereIsSomethingToCount() {
+        let none = DictationDestinationHeader.subtitle(.init(words: 0, durationSeconds: 0, apps: 0))
+        #expect(!none.contains("words") && !none.contains("saved"))
+        let some = DictationDestinationHeader.subtitle(.init(words: 124, durationSeconds: 60, apps: 1))
+        #expect(some.hasPrefix("124 words"))
+    }
+
     @Test func headerGuardsMicConflict() throws {
         let chrome = try granipaSource("Sources/Granipa/Dictation/DictationLibraryChrome.swift")
         #expect(chrome.contains("toggleFromMenu()"))

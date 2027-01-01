@@ -28,8 +28,14 @@ enum OverviewPresentation {
             }
         }
 
-        var detail: String {
-            "The overview fills in when processing finishes."
+        /// What leaves the Mac, and who gets it, said before and while it happens.
+        func detail(provider: String) -> String {
+            switch self {
+            case .processing:
+                "After transcribing, \(provider) gets the text and your notes, never the audio, and writes the summary and the tasks."
+            case .enhancing:
+                "\(provider) gets the transcript and your notes, never the audio. The summary and the tasks appear here."
+            }
         }
     }
 
@@ -73,12 +79,32 @@ enum OverviewPresentation {
     static func enhanceDisabledReason(
         isEnhancing: Bool,
         isProcessing: Bool,
-        isRecordingThisMeeting: Bool
+        isRecordingThisMeeting: Bool,
+        hasText: Bool = true
     ) -> String? {
         if isRecordingThisMeeting { return "Available once the recording stops." }
         if isEnhancing { return "Notes are being written." }
         if isProcessing { return "Available once processing finishes — it writes the notes itself." }
+        if !hasText { return "There is no transcript and nothing in My notes to write from." }
         return nil
+    }
+
+    /// What a meeting without notes needs before they can be written.
+    static func missingNotesMessage(
+        hasTranscript: Bool, hasNotes: Bool, hasAudio: Bool, audioUsable: Bool = true
+    ) -> String {
+        if hasTranscript { return "This meeting has no summary yet. Write it now from the transcript." }
+        if hasNotes { return "Grañipa can summarize what you wrote in My notes." }
+        return noTextMessage(hasAudio: hasAudio, audioUsable: audioUsable)
+            ?? "Record the meeting or write something in My notes first. Then Grañipa can summarize it."
+    }
+
+    /// A recording without text: what to do next. Nil when nothing was recorded.
+    static func noTextMessage(hasAudio: Bool, audioUsable: Bool) -> String? {
+        guard hasAudio else { return nil }
+        return audioUsable
+            ? "This recording has no text yet. Transcribe it in Transcript, or write something in My notes first."
+            : "This recording has no audio that can be transcribed. Write something in My notes first."
     }
 }
 
@@ -206,6 +232,7 @@ struct MeetingTranscriptView: View {
     @Binding var scrollToSegmentID: String?
     var jumpHighlightQuery: String = ""
     let onRename: (String) -> Void
+    var audioUsable = true
     let onRetry: () -> Void
     /// Set when the saved audio can be transcribed again.
     let onTranscribeAgain: (() -> Void)?
@@ -248,12 +275,14 @@ struct MeetingTranscriptView: View {
                 VStack(spacing: 14) {
                     EmptyStateView(
                         icon: "text.quote",
-                        title: "No transcript",
-                        message: onTranscribeAgain == nil
-                            ? "The transcript will appear here once a recording exists."
-                            : "The audio of this recording is saved, so it can be transcribed again.")
+                        title: "No transcript yet",
+                        message: !audioUsable
+                            ? "This recording has no audio that can be transcribed."
+                            : onTranscribeAgain == nil
+                            ? "Record this meeting and everything said appears here, with who said it."
+                            : "The audio of this recording is saved, so it can be transcribed now.")
                     if let onTranscribeAgain {
-                        Button("Transcribe again", action: onTranscribeAgain)
+                        Button("Transcribe", action: onTranscribeAgain)
                             .font(.system(size: 13, weight: .medium))
                             .granipaSecondaryControl()
                     }
@@ -602,6 +631,8 @@ struct CenteredProcessingProgress: View {
                     tint: Theme.accentLight)
             }
             Text(detail)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
                 .font(.system(size: 12.5))
                 .foregroundStyle(Theme.textTertiary)
             if let onCancel {

@@ -39,13 +39,14 @@ struct TaskSelectionBar: View {
                     .help("Delete the selected tasks (⌘⌫)")
             }
             .disabled(selected.isEmpty)
+            .help(selected.isEmpty ? "Select a task first" : "")
             Button("Cancel") { selection = nil }
                 .granipaSecondaryControl()
                 .keyboardShortcut(.cancelAction)
         }
         .font(.system(size: 13))
         .padding(.vertical, 12)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
     }
 
     private func assign(_ owner: String?) {

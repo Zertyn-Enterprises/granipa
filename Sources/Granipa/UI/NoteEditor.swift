@@ -93,9 +93,12 @@ struct NoteEditor: View {
                             if draft.markdown.isEmpty {
                                 Text("Start writing or choose an outline…")
                                     .foregroundStyle(Theme.textTertiary)
+                                    .font(.system(size: 15))
                                     .padding(.leading, 5).allowsHitTesting(false)
                             }
                         }
+                        // The editor insets its text; line it up with the title.
+                        .padding(.leading, -5)
                 }
             }
             .padding(.horizontal, 24)
@@ -104,7 +107,7 @@ struct NoteEditor: View {
             .frame(maxWidth: .infinity)
             Rectangle().fill(Theme.border).frame(height: 1)
             HStack(spacing: 10) {
-                Text("\(words) words")
+                Text(words == 1 ? "1 word" : "\(words.formatted()) words")
                 Spacer()
                 if error != nil {
                     Button("Retry") { save() }.buttonStyle(.plain)
@@ -182,11 +185,11 @@ struct NoteEditor: View {
 
     private var controls: some View {
         HStack(spacing: 9) {
-            IconActionButton(systemImage: "sidebar.left", help: focused ? "Show list" : "Hide list") {
+            IconActionButton(systemImage: "sidebar.left", help: focused ? "Show the list of notes" : "Hide the list of notes") {
                 focused.toggle()
             }
             IconActionButton(systemImage: draft.info.pinned ? "pin.fill" : "pin",
-                             help: draft.info.pinned ? "Unpin" : "Pin") { draft.info.pinned.toggle() }
+                             help: draft.info.pinned ? "Unpin note" : "Pin note to the top") { draft.info.pinned.toggle() }
             IconActionButton(systemImage: preview ? "pencil" : "eye", help: preview ? "Edit" : "Preview") {
                 textSelection = nil
                 preview.toggle()
@@ -239,6 +242,7 @@ struct NoteEditor: View {
                 Image(systemName: "ellipsis").frame(width: 24, height: 26).contentShape(Rectangle())
             }
             .neutralBorderlessMenu()
+            .help("More actions")
             .accessibilityLabel("Note actions")
         }
         .font(.system(size: 12, weight: .medium))
@@ -246,26 +250,40 @@ struct NoteEditor: View {
 
     private var attributes: some View {
         let count = draft.meetingIDs.count + (source.isMeetingSource ? 1 : 0)
-        return HStack(spacing: 8) {
-            Menu {
-                Button("No project") { draft.projectID = nil }
-                ForEach(app.folders) { folder in Button(folder.name) { draft.projectID = folder.id } }
-            } label: {
-                DropdownMenuChip(title: app.folders.first { $0.id == draft.projectID }?.name ?? "Project", icon: "folder")
-            }.neutralBorderlessMenu()
-            Button { showMeetings = true } label: {
-                DropdownMenuChip(title: count == 0 ? "Link meeting" : "\(count) linked", icon: "link")
+        // Two rows when a long project name leaves no room for the rest.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { projectMenu; links(count) }
+            VStack(alignment: .leading, spacing: 8) {
+                projectMenu
+                HStack(spacing: 8) { links(count) }
             }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showMeetings) {
-                MeetingLinkPicker(note: $draft, source: source) { id in
-                    showMeetings = false
-                    if save() { app.selectedMeetingID = id }
-                }
-            }
-            noteLinks
-            IconActionButton(systemImage: "tag", help: "Edit tags") { editTags() }
         }
+    }
+
+    private var projectMenu: some View {
+        Menu {
+            Button("No project") { draft.projectID = nil }
+            ForEach(app.folders) { folder in Button(folder.name) { draft.projectID = folder.id } }
+        } label: {
+            DropdownMenuChip(title: app.folders.first { $0.id == draft.projectID }?.name ?? "No project", icon: "folder")
+        }.neutralBorderlessMenu().help("Project this note belongs to")
+    }
+
+    @ViewBuilder private func links(_ count: Int) -> some View {
+        Button { showMeetings = true } label: {
+            DropdownMenuChip(
+                title: count == 0 ? "Link meeting" : count == 1 ? "1 meeting" : "\(count) meetings", icon: "link")
+        }
+        .buttonStyle(.plain)
+        .help(count == 0 ? "Link this note to a meeting" : "Meetings linked to this note")
+        .popover(isPresented: $showMeetings) {
+            MeetingLinkPicker(note: $draft, source: source) { id in
+                showMeetings = false
+                if save() { app.selectedMeetingID = id }
+            }
+        }
+        noteLinks
+        IconActionButton(systemImage: "tag", help: "Edit tags") { editTags() }
     }
 
     private var noteLinks: some View {
@@ -291,11 +309,12 @@ struct NoteEditor: View {
                 }
             }
         } label: {
-            DropdownMenuChip(title: incoming.isEmpty ? "Notes" : "Backlinks · " + String(incoming.count),
-                             icon: "doc.on.doc")
+            DropdownMenuChip(
+                title: incoming.isEmpty ? "Link note" : incoming.count == 1 ? "1 note" : "\(incoming.count) notes",
+                icon: "doc.on.doc")
         }.neutralBorderlessMenu()
         .disabled(documents.isEmpty)
-        .help("Insert a link or open a note that references this one")
+        .help(documents.isEmpty ? "Write another note to link it here" : "Link another note, or open one that links here")
     }
 
     private func editTags() {
@@ -330,7 +349,7 @@ struct NoteEditor: View {
             IconActionButton(systemImage: "italic", help: "Italic") { format("*", "*") }
                 .keyboardShortcut("i", modifiers: .command)
             IconActionButton(systemImage: "list.bullet", help: "List") { format("- ") }
-            IconActionButton(systemImage: "checklist", help: "Local checklist · use Add task for tracking in Tasks") { format("- [ ] ") }
+            IconActionButton(systemImage: "checklist", help: "Checklist inside this note. Use Add task to see it in Tasks") { format("- [ ] ") }
             Spacer(minLength: 0)
             NoteOutlineMenu(projectID: draft.projectID, markdown: $draft.markdown)
         }

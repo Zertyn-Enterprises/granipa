@@ -13,7 +13,10 @@ struct RecordingBar: View {
                     .font(.system(size: 13, weight: .semibold))
             }
             .granipaPrimaryControl()
-            .disabled(app.recorder.isBusy)
+            .disabled(app.recordBlocked != nil)
+            Text(app.recordBlocked ?? "Nothing recorded in this meeting yet.")
+                .font(.system(size: 12.5))
+                .foregroundStyle(Theme.textTertiary)
             Spacer()
         }
     }

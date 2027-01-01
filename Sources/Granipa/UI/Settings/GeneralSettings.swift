@@ -110,7 +110,7 @@ struct GeneralSettings: View {
             SettingsGroup("Transcription") {
                 SettingsToggleRow(
                     title: "Live transcription",
-                    subtitle: "Streams speech during recording. Off by default to keep CPU low; meetings transcribe right after you stop.",
+                    subtitle: "Shows the text while you record, and uses more battery. When off, the text comes right after you stop.",
                     isOn: $liveMeetingASR)
                 .onChange(of: liveMeetingASR) { syncLiveCaptionsOverlay() }
 
@@ -188,7 +188,7 @@ struct GeneralSettings: View {
                 SettingsRow(
                     title: "When call ends",
                     subtitle: meetingDetection
-                        ? "Action once the meeting app releases the microphone."
+                        ? "What to do when the meeting app stops using the microphone."
                         : "Requires automatic call detection.",
                     disabled: !meetingDetection
                 ) {
