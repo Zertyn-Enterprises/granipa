@@ -26,8 +26,15 @@ final class AppState {
     private(set) var processor: MeetingProcessor?
     let dictation = DictationController.shared
     private(set) var libraryRevision = 0
+    /// Every list shows them by when they were held, the latest first. One
+    /// prepared the day before moves up when its recording starts.
     var meetings: [Meeting] = [] {
-        didSet { libraryRevision &+= 1 }
+        didSet {
+            libraryRevision &+= 1
+            if zip(meetings, meetings.dropFirst()).contains(where: { $0.heldAt < $1.heldAt }) {
+                meetings.sort { $0.heldAt > $1.heldAt }
+            }
+        }
     }
     private(set) var personalTasks: [PersonalTask] = [] {
         didSet { libraryRevision &+= 1 }
@@ -126,9 +133,9 @@ final class AppState {
             let matches = state?.scanned == true ? state?.followUps : historicalMentions[meeting.id]
             for evidence in matches ?? [] where !evidence.generated {
                 guard let row = catalog[evidence.id], evidence.matches(row), row.folderID == meeting.folderID,
-                      meeting.createdAt > (row.task.addedAt ?? row.createdAt),
-                      latest[row.id].map({ $0.date < meeting.createdAt }) ?? true else { continue }
-                latest[row.id] = .init(meetingID: meeting.id, date: meeting.createdAt, evidence: evidence)
+                      meeting.heldAt > (row.task.addedAt ?? row.createdAt),
+                      latest[row.id].map({ $0.date < meeting.heldAt }) ?? true else { continue }
+                latest[row.id] = .init(meetingID: meeting.id, date: meeting.heldAt, evidence: evidence)
             }
         }
         let review = TaskReview(entries: catalog.entries, today: today, interval: interval, mentions: latest)

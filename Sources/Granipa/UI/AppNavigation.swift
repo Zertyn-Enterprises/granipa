@@ -152,7 +152,7 @@ enum MeetingLibrary {
     }
 
     static func dayGroups(from meetings: [Meeting]) -> [(day: Date, meetings: [Meeting])] {
-        meetings.groupedByDayDescending(date: \.createdAt).map { (day: $0.day, meetings: $0.items) }
+        meetings.groupedByDayDescending(date: \.heldAt).map { (day: $0.day, meetings: $0.items) }
     }
 
     static func durationLabel(from start: Date?, to end: Date?) -> String? {

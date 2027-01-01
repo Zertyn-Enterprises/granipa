@@ -96,7 +96,7 @@ struct TaskEditor: View {
                             Button("Personal") { draft.meetingID = nil }
                             Divider()
                             ForEach(app.meetings) { meeting in
-                                Button("\(meeting.title) · \(LibraryCopy.dateLabel(meeting.createdAt))") {
+                                Button("\(meeting.title) · \(LibraryCopy.dateLabel(meeting.heldAt))") {
                                     draft.meetingID = meeting.id
                                 }
                             }

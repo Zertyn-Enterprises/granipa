@@ -583,11 +583,7 @@ final class MeetingProcessor {
                 else { return nil }
                 let template = try meeting.templateID.flatMap { try db.fetchTemplate(id: $0) }
                     ?? MeetingTemplate.builtins.first
-                return EnhancementService.buildPrompt(
-                    template: template, notes: meeting.notesMarkdown,
-                    transcript: EnhancementService.transcriptText(segments: segments),
-                    vocabulary: Glossary.current(),
-                    date: meeting.createdAt)
+                return EnhancementService.prompt(for: meeting, segments: segments, template: template)
             }
             try Task.checkCancellation()
             guard let prompt else { return .nothingToEnhance }
@@ -598,9 +594,7 @@ final class MeetingProcessor {
                 model: params.model,
                 effort: params.effort,
                 speedTier: params.speedTier,
-                // Checking every possible task takes longer to write; running out
-                // of time would lose the notes of a long meeting.
-                timeout: max(params.timeout, 360))
+                timeout: params.timeout)
             try Task.checkCancellation()
             host.onAuthStatusChanged(nil)
             try applyEnhancement(raw: raw, meetingID: meetingID)

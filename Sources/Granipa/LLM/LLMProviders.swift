@@ -216,9 +216,8 @@ enum AskPreferences {
             }
             return savedSpd == .auto ? nil : savedSpd
         }()
-        let fast = effort == nil
-        let timeout: TimeInterval = effort?.isHighLatency == true ? 360 : 180
-        return (pid, model, effort, speedTier, fast, timeout)
+        // Running out of time would lose the notes of a long meeting.
+        return (pid, model, effort, speedTier, effort == nil, timeout: 360)
     }
 
     /// Human-readable summary of the effective AI Notes configuration (e.g. `"Codex · gpt-6.2-sol · Ultrafast"`).

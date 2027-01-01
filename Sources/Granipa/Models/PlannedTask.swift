@@ -163,6 +163,7 @@ struct TaskEntry: Identifiable, Equatable, Sendable {
     let id: ID
     let task: PlannedTask
     let source: String
+    /// For the tasks of a meeting, when it took place.
     let createdAt: Date
     let folderID: String?
     var meetingID: String? {
@@ -240,13 +241,13 @@ struct TaskCatalog {
             let list: List
             if let cached = lists[meeting.id], cached.json == json,
                 let first = cached.rows.first, first.source == meeting.title,
-                first.folderID == meeting.folderID, first.createdAt == meeting.createdAt
+                first.folderID == meeting.folderID, first.createdAt == meeting.heldAt
             {
                 list = cached
             } else if let parsed = try? PlannedTask.read(json) {
                 let rows = parsed.enumerated().map { index, item in
                     TaskEntry(id: .meeting(meeting.id, index), task: item,
-                              source: meeting.title, createdAt: meeting.createdAt, folderID: meeting.folderID)
+                              source: meeting.title, createdAt: meeting.heldAt, folderID: meeting.folderID)
                 }
                 let shown = rows.filter { $0.task.deletedAt == nil }
                 list = List(json: json, rows: rows, shown: shown, open: shown.count { $0.task.done != true })
