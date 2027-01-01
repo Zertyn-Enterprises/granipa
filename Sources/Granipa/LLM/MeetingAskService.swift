@@ -254,7 +254,7 @@ enum MeetingAskService {
             \(rules)
             \(vocabSection)
             ## Meeting
-            Title: \(meeting.title) · Date: \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))
+            Title: \(meeting.title) · Date: \(meeting.heldAt.formatted(date: .abbreviated, time: .shortened))
             \(summary.isEmpty ? "" : "\n## Summary\n\(summary)\n")
             \(enhanced.isEmpty ? "" : "\n## AI Notes\n\(String(enhanced.prefix(enhancedLimit)))\n")
             \(tasks.isEmpty ? "" : "\n## Action Items\n\(String(tasks.prefix(tasksLimit)))\n")
@@ -290,7 +290,7 @@ enum MeetingAskService {
         var blocks: [String] = []
         blocks.reserveCapacity(meetings.count)
         for (offset, meeting) in meetings.enumerated() {
-            let date = meeting.createdAt.formatted(date: .abbreviated, time: .omitted)
+            let date = meeting.heldAt.formatted(date: .abbreviated, time: .omitted)
             var body = ""
             if let summary = meeting.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !summary.isEmpty

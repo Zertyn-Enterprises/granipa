@@ -24,7 +24,9 @@ struct ActionItem: Codable, Hashable, Sendable {
 
         init(from decoder: Decoder) throws {
             let deleted = try decoder.container(keyedBy: Key.self).contains(.deletedAt)
-            item = deleted ? nil : try ActionItem(from: decoder)
+            var read = deleted ? nil : try ActionItem(from: decoder)
+            if TaskOwner(read?.owner) == .unassigned { read?.owner = nil }
+            item = read
         }
     }
 

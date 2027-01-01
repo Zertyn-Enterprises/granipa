@@ -475,7 +475,7 @@ struct MeetingLinkPicker: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        Text([LibraryCopy.dateLabel(item.createdAt), app.folder(for: item)?.name,
+                        Text([LibraryCopy.dateLabel(item.heldAt), app.folder(for: item)?.name,
                               item.id == source.id ? "Source" : nil].compactMap { $0 }.joined(separator: "  ·  "))
                             .foregroundStyle(Theme.textSecondary).font(.caption).lineLimit(1)
                     }

@@ -40,7 +40,8 @@ extension EnhancementResult {
             let name = owner?.replacingOccurrences(of: "[unclear]", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             // "Them" labels whoever could not be told apart, so it is nobody.
-            return ActionItem(text: text, owner: name?.lowercased() == "them" ? nil : name, done: done, due: due?.day)
+            let nobody = name?.lowercased() == "them" || TaskOwner(name) == .unassigned
+            return ActionItem(text: text, owner: nobody ? nil : name, done: done, due: due?.day)
         }
     }
 
@@ -73,6 +74,12 @@ enum EnhancementService {
                 return "[\(stamp)] \(segment.speaker): \(segment.text)"
             }
             .joined(separator: "\n")
+    }
+
+    static func prompt(for meeting: Meeting, segments: [TranscriptSegment], template: MeetingTemplate?) -> String {
+        buildPrompt(
+            template: template, notes: meeting.notesMarkdown, transcript: transcriptText(segments: segments),
+            vocabulary: Glossary.current(), date: meeting.heldAt)
     }
 
     static func buildPrompt(

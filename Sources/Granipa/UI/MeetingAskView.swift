@@ -945,7 +945,7 @@ struct LibraryAskSheet: View {
                                             .font(.system(size: 12.5, weight: selected ? .medium : .regular))
                                             .foregroundStyle(Theme.textPrimary)
                                             .lineLimit(1)
-                                        Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        Text(item.heldAt.formatted(date: .abbreviated, time: .shortened))
                                             .font(.system(size: 10.5).monospacedDigit())
                                             .foregroundStyle(Theme.textTertiary)
                                     }

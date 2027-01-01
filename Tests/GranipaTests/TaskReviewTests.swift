@@ -54,6 +54,46 @@ import Testing
         #expect(reopened.taskReview(today: today.adding(days: 7), interval: 7).items[.meeting(meeting.id, 3)]?.reason == .stale)
     }
 
+    /// Wednesday, March 15, 2028.
+    private static let wednesday = TaskDay(iso: "2028-03-15")!
+
+    @Test(arguments: [
+        "Enviar la muestra el lunes o martes", "Enviar la muestra el lunes/martes",
+        "Send the sample by Friday or Monday", "Monday's summary, send it by Friday",
+        "Preparar la reunión del lunes para mañana", "Enviar hoy o el 20",
+        "Enviar la muestra el 20 o 21 de marzo", "Enviar la muestra el 20 o el 21 de marzo",
+        "Enviar la muestra del 20 al 22 de marzo", "Enviar la muestra el 20-21 de marzo",
+        "Enviar la muestra el 20 de marzo o el 21", "Enviar la muestra el 20 de marzo o 21",
+        "Enviar la muestra el 20 o el viernes",
+        "Send the sample by March 20 or 21", "Send the sample by March 20-21",
+        "Send the sample by March 20 or the 21st, please", "Send it on the 20th or by Friday",
+        "Send the sample by Friday or 20 March", "Send the sample by Friday or 20 May",
+        "Send the sample by Friday or Mar 20", "Enviar la muestra mañana o el 20/3",
+        "Send the sample tonight or tomorrow", "Enviar la muestra esta noche o mañana",
+    ])
+    func twoDaysInTheTextSuggestNone(text: String) {
+        #expect(TaskDateHint.find(text, from: Self.wednesday) == nil)
+    }
+
+    @Test(arguments: [
+        ("Enviar la muestra el lunes", "2028-03-20"), ("Send 2 or 3 samples by Friday", "2028-03-17"),
+        ("Send the 2nd draft by Friday", "2028-03-17"), ("Ship the 2nd and 3rd versions by Friday", "2028-03-17"),
+        ("Send by Friday the 17th", "2028-03-17"), ("Send by Friday (3/17/2028)", "2028-03-17"),
+        ("Send on Friday, Mar 17", "2028-03-17"), ("Send it Monday March 20", "2028-03-20"),
+        ("Send the report by March 20 and 3 samples", "2028-03-20"), ("Send by March 20 to 10 people", "2028-03-20"),
+        ("Send by March 20, 2028", "2028-03-20"), ("The 2 may be sent by Friday", "2028-03-17"),
+        ("Llamar a Domingo el viernes", "2028-03-17"), ("Enviar mañana el 50% del pedido", "2028-03-16"),
+        ("Reunión a las 12, 20 de marzo", "2028-03-20"), ("Fase 2 - 20 de marzo", "2028-03-20"),
+        ("Llamar el viernes de 10 a 12", "2028-03-17"), ("Enviar hoy, esta tarde", "2028-03-15"),
+        ("Puntuar del 1 al 10 para el viernes", "2028-03-17"), ("Enviar el informe en 3 días", "2028-03-18"),
+        ("Enviar el 20 de marzo de 2028 la factura 18", "2028-03-20"),
+        ("Enviar el 2.º borrador mañana", "2028-03-16"), ("Revisar la 3.ª versión y el 2.º borrador mañana", "2028-03-16"),
+        ("Enviar el 20 de marzo o 21 muestras o ninguna", "2028-03-20"),
+    ])
+    func oneDayInTheTextIsStillSuggested(text: String, day: String) {
+        #expect(TaskDateHint.find(text, from: Self.wednesday)?.day.iso == day)
+    }
+
     @Test func laterMentionIsReadOnlyAndProjectSelectionRequiresFreshSources() async throws {
         let today = TaskDay(.now)
         let db = try AppDatabase(writer: DatabaseQueue())

@@ -10,7 +10,7 @@ struct ProjectBrief {
         name = app.folders.first { $0.id == id }?.name ?? "Project"
         sources = app.meetings.filter {
             $0.folderID == id && $0.status == .ready && ($0.isMeetingSource || app.noteIndex.info[$0.id]?.archived != true)
-        }.sorted { $0.createdAt > $1.createdAt }
+        }.sorted { $0.heldAt > $1.heldAt }
         tasks = TaskFilters(scope: .open, grouping: .date, folderID: id)
             .results(in: app.taskCatalog.entries, today: TaskDay(.now)).sections.flatMap(\.rows)
     }

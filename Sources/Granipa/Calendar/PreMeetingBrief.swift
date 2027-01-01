@@ -27,7 +27,7 @@ struct PreMeetingBrief: Equatable, Sendable {
         var best: (meeting: Meeting, score: Double)?
         for candidate in meetings {
             guard candidate.status == .ready,
-                candidate.createdAt < event.start,
+                candidate.heldAt < event.start,
                 hasBriefContent(candidate)
             else { continue }
 
@@ -49,7 +49,7 @@ struct PreMeetingBrief: Equatable, Sendable {
 
             if let current = best {
                 if score > current.score
-                    || (abs(score - current.score) < 0.001 && candidate.createdAt > current.meeting.createdAt)
+                    || (abs(score - current.score) < 0.001 && candidate.heldAt > current.meeting.heldAt)
                 {
                     best = (candidate, score)
                 }

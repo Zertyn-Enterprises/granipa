@@ -595,7 +595,7 @@ private struct HeroEventCard: View {
 
     private func preMeetingBriefStrip(_ brief: PreMeetingBrief) -> some View {
         let taskCount = brief.openTasks.count
-        let dateStr = brief.meeting.createdAt.formatted(.dateTime.month(.abbreviated).day())
+        let dateStr = brief.meeting.heldAt.formatted(.dateTime.month(.abbreviated).day())
         let meta = taskCount == 0
             ? "Last: \(dateStr)"
             : "Last: \(dateStr) · \(taskCount == 1 ? "1 open task" : "\(taskCount) open tasks")"
@@ -732,7 +732,7 @@ private struct HomeMeetingRow: View {
     }
 
     private var timing: String {
-        let start = meeting.createdAt.formatted(.dateTime.hour().minute())
+        let start = meeting.heldAt.formatted(.dateTime.hour().minute())
         guard let from = meeting.startedAt, let to = meeting.endedAt else { return start }
         let minutes = max(1, Int((to.timeIntervalSince(from) / 60).rounded()))
         return "\(start)  ·  \(minutes) min"

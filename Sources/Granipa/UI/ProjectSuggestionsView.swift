@@ -73,7 +73,7 @@ private struct SuggestedProjectCard: View {
                         Image(systemName: item.isMeetingSource ? "waveform" : "note.text")
                         Text(item.title).lineLimit(1).help(item.title)
                         Spacer()
-                        Text(LibraryCopy.dateLabel(item.createdAt)).foregroundStyle(Theme.textSecondary)
+                        Text(LibraryCopy.dateLabel(item.heldAt)).foregroundStyle(Theme.textSecondary)
                     }
                 }
                 .toggleStyle(.checkbox)
