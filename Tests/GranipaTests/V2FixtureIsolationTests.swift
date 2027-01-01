@@ -66,6 +66,20 @@ import Testing
         }
     }
 
+    /// Trying the app out takes no key from the keyboard: neither the one that
+    /// dictates, also when it is changed in Settings, nor Esc.
+    @Test func aTryOutTakesNoShortcut() throws {
+        for (file, method, takes) in [
+            ("Sources/Granipa/AppState.swift", "registerDictationHotkey", "HotkeyManager.shared.register"),
+            ("Sources/Granipa/Dictation/DictationController.swift", "registerEscape", "HotkeyManager.shared.register"),
+        ] {
+            let body = try #require(methodBody(try granipaSource(file), named: method))
+            let guarded = try #require(body.range(of: "guard !Rehearsal.isActive else { return }"))
+            let taken = try #require(body.range(of: takes))
+            #expect(guarded.lowerBound < taken.lowerBound)
+        }
+    }
+
     @Test func runnerOpensACopyWithItsOwnIdentifier() throws {
         let script = try granipaSource("Scripts/v2-fixture.sh")
         #expect(script.contains(#"FIXTURE_ID="\#(V2FixtureRuntime.appIdentifier).fixture""#))

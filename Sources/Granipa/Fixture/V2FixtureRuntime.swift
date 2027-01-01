@@ -31,6 +31,20 @@ enum V2Fixture: String, CaseIterable, Sendable {
     case empty
 }
 
+/// What happens when something is recorded, dictated or asked in a fixture,
+/// selected with `--v2-scene`. Nothing in it is real: no microphone, no
+/// permissions, no AI.
+enum V2FixtureScene: String, CaseIterable, Sendable {
+    /// Two people talk; the text comes after Stop, as the app is installed.
+    case talking
+    /// The same with live transcription and captions on.
+    case live
+    /// Nobody has spoken, and it has been recording for over an hour.
+    case quiet
+    /// The microphone, the live text, the dictation and the AI fail.
+    case trouble
+}
+
 enum V2FixtureLaunch: Equatable, Sendable {
     case off
     case run(V2Fixture)
@@ -39,6 +53,8 @@ enum V2FixtureLaunch: Equatable, Sendable {
 
 enum V2FixtureRuntime {
     static let flag = "--v2-fixture"
+    static let sceneFlag = "--v2-scene"
+    private static let sceneNames = V2FixtureScene.allCases.map(\.rawValue).joined(separator: ", ")
 
     /// True only for an honored `--v2-fixture` launch. Computed from the same
     /// argv/environment `GranipaApp.init` already resolves — not a mutable flag.
@@ -76,7 +92,16 @@ enum V2FixtureRuntime {
         guard let fixture = V2Fixture(rawValue: value) else {
             return .refuse("Unknown fixture '\(value)'. Use shell, many or empty.")
         }
+        guard scene(arguments) != nil else {
+            return .refuse("Unknown scene after \(sceneFlag). Use \(sceneNames).")
+        }
         return .run(fixture)
+    }
+
+    /// Talking unless another is asked for; nil when it does not exist.
+    static func scene(_ arguments: [String]) -> V2FixtureScene? {
+        guard let index = arguments.firstIndex(of: sceneFlag) else { return .talking }
+        return arguments.dropFirst(index + 1).first.flatMap(V2FixtureScene.init)
     }
 
     /// Full launch decision. A fixture request is honored only when

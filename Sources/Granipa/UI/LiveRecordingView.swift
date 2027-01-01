@@ -32,11 +32,11 @@ enum LiveStage {
 }
 
 enum LiveStageFormat {
-    /// HH:MM:SS from one hour on, M:SS below it (contract §3.3).
+    /// The one clock of the app: M:SS, and H:MM:SS from one hour on.
     static func elapsed(_ seconds: Int) -> String {
         let total = max(0, seconds)
         if total >= 3600 {
-            return String(format: "%02d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
+            return String(format: "%d:%02d:%02d", total / 3600, total % 3600 / 60, total % 60)
         }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
@@ -71,8 +71,7 @@ enum LiveNotesAnchor {
     static let cardID = "live-notes-card"
 }
 
-/// Ring of the most recent gated RMS peaks, appended from observation of the
-/// gated levels — no timer and no extra engine tap (contract §3.3 sparkline).
+/// Ring of the most recent gated RMS peaks.
 struct LevelHistory: Equatable {
     let capacity: Int
     private(set) var samples: [Float] = []
@@ -80,6 +79,11 @@ struct LevelHistory: Equatable {
     init(capacity: Int = 64) {
         self.capacity = max(1, capacity)
     }
+
+    var isFlat: Bool { samples.count == capacity && samples.allSatisfy { $0 == 0 } }
+
+    /// Nothing louder than room noise for as long as the history reaches.
+    var isQuiet: Bool { samples.count == capacity && samples.allSatisfy { $0 < 0.25 } }
 
     mutating func append(_ level: Float) {
         samples.append(min(max(level, 0), 1))
@@ -112,185 +116,136 @@ struct LiveRecordingView: View {
 
     var body: some View {
         if let state {
-            let langRaw = app.meetings.first { $0.id == meeting.id }?.language ?? meeting.language
-            let langCode = langRaw == "auto" ? "Auto" : String(langRaw.prefix(2)).uppercased()
-            stageCard(state, languageCode: langCode, languageRaw: langRaw)
+            stageCard(state)
                 .frame(maxWidth: .infinity)
         }
     }
 
-    private func stageCard(
-        _ state: LiveStageState,
-        languageCode: String,
-        languageRaw: String
-    ) -> some View {
-        VStack(spacing: Theme.spaceL) {
-            ZStack {
-                LiveStageRings()
-                VStack(spacing: 10) {
+    /// One low card: that it records, for how long and how to stop stay in
+    /// sight in the smallest window, and the notes get the rest of it.
+    private func stageCard(_ state: LiveStageState) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 3) {
                     timer(state)
                     statusLine(state)
-                    Text(languageCode)
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.6)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Theme.fillSubtle, in: Capsule(style: .continuous))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(Theme.border, lineWidth: 1))
-                        .accessibilityLabel("Language \(languageRaw)")
                 }
+                .fixedSize()
+                LiveWaveformSparkline(recorder: app.recorder)
+                    .frame(maxWidth: .infinity)
+                HStack(spacing: 10) { controls(state) }
+                    .fixedSize()
             }
-            .frame(minHeight: 196)
-            .frame(maxWidth: .infinity)
-
-            LiveWaveformSparkline(recorder: app.recorder)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .recessedDeck(cornerRadius: Theme.radiusM)
-
-            LiveMetersStrip(recorder: app.recorder)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Theme.surfaceRecessed, in: Capsule(style: .continuous))
-                .overlay(Capsule(style: .continuous).stroke(Theme.border, lineWidth: 1))
-
-            transcriptionStatus
-            warnings
-            controls(state)
+            Rectangle().fill(Theme.borderSubtle).frame(height: 1)
+            HStack(spacing: Theme.spaceL) {
+                LiveMetersStrip(recorder: app.recorder)
+                Spacer(minLength: 0)
+                textStatus
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                languageLabel
+            }
+            if state.isCapturing {
+                RecordingProblems(recorder: app.recorder, live: liveTranscription)
+            }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 28)
-        .frame(maxWidth: .infinity)
+        .padding(18)
         .card(cornerRadius: Theme.radiusL)
+    }
+
+    private var languageLabel: some View {
+        let language = app.meetings.first { $0.id == meeting.id }?.language ?? meeting.language
+        let name = language == "auto" ? "Auto" : String(language.prefix(2)).uppercased()
+        return Label(name, systemImage: "globe")
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.textTertiary)
+            .fixedSize()
+            .help(language == "auto" ? "The language is detected on its own" : "Language of this meeting")
+            .accessibilityLabel("Language \(language)")
     }
 
     @ViewBuilder
     private func statusLine(_ state: LiveStageState) -> some View {
-        if state == .starting {
-            HStack(spacing: 8) {
+        HStack(spacing: 7) {
+            if state == .starting {
                 ProgressView()
-                    .controlSize(.small)
+                    .controlSize(.mini)
                 Text("Starting…")
-                    .font(Theme.fontBody.weight(.semibold))
                     .foregroundStyle(Theme.textSecondary)
-            }
-        } else {
-            HStack(spacing: 8) {
+            } else {
                 PulsingDot(color: Theme.statusListening)
-                Text("Recording live…")
-                    .font(Theme.fontBody.weight(.semibold))
+                Text("Recording")
                     .foregroundStyle(Theme.textPrimary)
             }
         }
+        .font(.system(size: 13, weight: .semibold))
+        .frame(height: 16)
     }
 
     @ViewBuilder
     private func timer(_ state: LiveStageState) -> some View {
         if let started = app.recorder.startedAt, state.isCapturing {
             TimelineView(.periodic(from: started, by: 1)) { context in
-                let text = LiveStageFormat.elapsed(Int(context.date.timeIntervalSince(started)))
-                Text(text)
-                    .font(.system(size: 68, weight: .light).monospacedDigit())
+                let text = RecordingTimer.elapsed(from: started, to: context.date)
+                clock(text)
                     .foregroundStyle(Theme.textPrimary)
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
                     .accessibilityLabel("Recording time \(text)")
             }
         } else {
-            Text(LiveStageFormat.elapsed(0))
-                .font(.system(size: 68, weight: .light).monospacedDigit())
+            clock(LiveStageFormat.elapsed(0))
                 .foregroundStyle(Theme.textTertiary)
-                .minimumScaleFactor(0.5)
-                .lineLimit(1)
                 .accessibilityLabel("Recording not started yet")
         }
     }
 
+    private func clock(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 38, weight: .light).monospacedDigit())
+            .lineLimit(1)
+    }
+
+    /// When the text of what is said will be there.
     @ViewBuilder
-    private var transcriptionStatus: some View {
-        if let live = liveTranscription {
-            switch live.phase {
-            case .preparing:
-                Label(
-                    "Preparing the speech model — the first recording on this Mac downloads it, "
-                    + "which can take a few minutes.",
-                    systemImage: "arrow.down.circle")
-                    .font(Theme.fontCaption)
-                    .foregroundStyle(Theme.textSecondary)
-            case .failed(let message):
-                TranscriptionFailedLabel(message: message) {
-                    live.retryIfFailed()
-                }
-            default:
-                EmptyView()
-            }
-        } else {
-            Label("Transcript after you stop", systemImage: "text.quote")
-                .font(Theme.fontCaption)
-                .foregroundStyle(Theme.textTertiary)
+    private var textStatus: some View {
+        switch liveTranscription?.phase {
+        case .preparing:
+            Text("Getting the live text ready…")
+                .help("The first recording on this Mac downloads the speech model, which can take a few minutes.")
+        case nil:
+            Text("The transcript is made when you stop")
+        default:
+            EmptyView()
         }
     }
 
+    // Both states call stopRecording: it cancels a pending start and
+    // discards its partial audio (AppState.stopRecording wasStarting).
     @ViewBuilder
-    private var warnings: some View {
-        if let warning = app.recorder.micWarning {
-            AudioWarningLabel(text: warning, icon: "mic.slash")
-        }
-        if let warning = app.recorder.systemAudioWarning {
-            AudioWarningLabel(text: warning)
-        }
-        if let warning = liveTranscription?.systemWarning {
-            AudioWarningLabel(text: warning)
-        }
-    }
-
     private func controls(_ state: LiveStageState) -> some View {
-        HStack(spacing: Theme.spaceL) {
-            Button(action: quickNote) {
-                Label("Quick note", systemImage: "square.and.pencil")
+        Button(action: quickNote) {
+            Label("Quick note", systemImage: "square.and.pencil")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .granipaSecondaryControl()
+        .keyboardShortcut("n", modifiers: .command)
+        .help("Write in the notes of this meeting (⌘N)")
+
+        if state.isCapturing {
+            StopRecordingButton()
+                .keyboardShortcut(".", modifiers: .command)
+                .help("Stop recording (⌘.)")
+        } else {
+            Button {
+                Task { await app.stopRecording() }
+            } label: {
+                Text("Cancel")
                     .font(.system(size: 13, weight: .medium))
             }
             .granipaSecondaryControl()
-            .keyboardShortcut("n", modifiers: .command)
-            .help("Focus meeting notes (⌘N)")
-
-            // Both states call stopRecording: it cancels a pending start and
-            // discards its partial audio (AppState.stopRecording wasStarting).
-            if state.isCapturing {
-                Button {
-                    Task { await app.stopRecording() }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Theme.statusListening.opacity(0.45), lineWidth: 2)
-                        Circle()
-                            .fill(Theme.statusListening.opacity(0.12))
-                            .padding(3)
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Theme.statusListening)
-                            .frame(width: 16, height: 16)
-                    }
-                    .frame(width: 54, height: 54)
-                }
-                .buttonStyle(PressFadeButtonStyle())
-                .keyboardShortcut(".", modifiers: .command)
-                .help("Stop recording (⌘.)")
-                .accessibilityLabel("Stop recording")
-            } else {
-                Button {
-                    Task { await app.stopRecording() }
-                } label: {
-                    Text("Cancel")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .granipaSecondaryControl()
-                .keyboardShortcut(".", modifiers: .command)
-                .help("Cancel the recording start")
-                .accessibilityLabel("Cancel starting the recording")
-            }
+            .keyboardShortcut(".", modifiers: .command)
+            .help("Cancel the recording start")
+            .accessibilityLabel("Cancel starting the recording")
         }
     }
 }
@@ -301,14 +256,13 @@ struct LiveTranscriptPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Circle().fill(Theme.statusProcessing).frame(width: 7, height: 7)
                 Text("Live transcript")
-                    .font(Theme.fontCaption.weight(.semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
             }
             .padding(.horizontal, Theme.spaceL)
-            .padding(.top, Theme.spaceL)
+            .padding(.top, 14)
             .padding(.bottom, 8)
 
             ScrollViewReader { proxy in
@@ -321,16 +275,17 @@ struct LiveTranscriptPanel: View {
                                 .id(segment.id)
                         }
                         if live.liveSegments.isEmpty {
-                            Text("Lines appear as speech is recognized.")
-                                .font(Theme.fontCaption)
+                            Text("What is said appears here, one phrase at a time.")
+                                .font(.system(size: 13))
                                 .foregroundStyle(Theme.textTertiary)
                         }
                     }
                     .padding(.horizontal, Theme.spaceL)
-                    .padding(.bottom, Theme.spaceL)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(minHeight: 160, maxHeight: 280)
+                // Not padding: the newest phrase has to stop short of the edge too.
+                .contentMargins(.bottom, Theme.spaceM, for: .scrollContent)
+                .frame(minHeight: 76, idealHeight: 76, maxHeight: .infinity)
                 .onChange(of: live.liveSegments.count) { _, _ in
                     if let last = live.liveSegments.last {
                         proxy.scrollTo(last.id, anchor: .bottom)
@@ -338,8 +293,8 @@ struct LiveTranscriptPanel: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(cornerRadius: Theme.radiusL)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .card(cornerRadius: Theme.radiusM)
     }
 }
 
@@ -351,16 +306,30 @@ struct LiveWaveformSparkline: View {
     @State private var levels = LevelHistory()
 
     var body: some View {
-        let peak = WaveformGain.display(max(recorder.micLevel, recorder.systemLevel))
-        let count = compact ? 12 : 64
-        LiveLevelWaveform(samples: levels.samples, barCount: count)
-            .frame(height: compact ? 22 : 44)
-            .onChange(of: peak, initial: true) { _, value in
-                guard !reduceMotion else { return }
-                if levels.capacity != count || (compact && value == 0) {
-                    levels = LevelHistory(capacity: count)
+        let quiet = !compact && recorder.isRecording && levels.isQuiet
+        // Under Reduce Motion the line stays still: the meters carry the level.
+        LiveLevelWaveform(samples: reduceMotion ? [] : levels.samples, barCount: levels.capacity)
+            .opacity(quiet ? 0.35 : 1)
+            .overlay {
+                if quiet {
+                    Text("No one is talking right now")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .background(Theme.surfaceCard)
                 }
-                levels.append(value)
+            }
+            .frame(height: compact ? 22 : 40)
+            .task {
+                levels = LevelHistory(capacity: compact ? 12 : 48)
+                // The engine only publishes changes, so a silence would leave
+                // the last words on screen: read it at its own rate instead.
+                while (try? await Task.sleep(for: .milliseconds(250), tolerance: .milliseconds(50))) != nil {
+                    let level = WaveformGain.display(max(recorder.micLevel, recorder.systemLevel))
+                    // A line that is already flat has nothing to redraw.
+                    if level > 0 || !levels.isFlat { levels.append(level) }
+                }
             }
     }
 }
@@ -412,26 +381,6 @@ private struct LiveLevelWaveform: View {
             }
             context.fill(path, with: .color(Theme.statusListening.opacity(0.72)))
         }
-        .accessibilityHidden(true)
-    }
-}
-
-/// Static concentric rings behind the timer. Not animated — Reduce Motion
-/// does not need a branch (contract: no looping ambient animation).
-private struct LiveStageRings: View {
-    private static let diameters: [CGFloat] = [172, 236, 300]
-
-    var body: some View {
-        ZStack {
-            ForEach(Array(Self.diameters.enumerated()), id: \.offset) { index, diameter in
-                Circle()
-                    .stroke(
-                        Color.white.opacity(0.05 - Double(index) * 0.013),
-                        lineWidth: 1)
-                    .frame(width: diameter, height: diameter)
-            }
-        }
-        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }

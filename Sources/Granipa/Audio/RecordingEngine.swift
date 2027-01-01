@@ -164,6 +164,24 @@ final class RecordingEngine {
         }
     }
 
+    #if DEBUG
+    /// An invented recording opens no microphone: its state is set by hand.
+    /// Without `startedAt` it is still starting; without a meeting, it is over.
+    func rehearse(
+        _ id: String?, startedAt: Date? = nil, mic: Float = 0, system: Float = 0,
+        micWarning: String? = nil, systemWarning: String? = nil
+    ) {
+        meetingID = id
+        self.startedAt = startedAt
+        isStarting = id != nil && startedAt == nil
+        isRecording = startedAt != nil
+        micLevel = mic
+        systemLevel = system
+        self.micWarning = micWarning
+        systemAudioWarning = systemWarning
+    }
+    #endif
+
     func stop() async -> (micURL: URL, systemURL: URL)? {
         guard let activeSession = session ?? startingSession, !isStopping else { return nil }
         isStopping = true

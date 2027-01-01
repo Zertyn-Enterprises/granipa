@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import GRDB
+import SwiftUI
 import Testing
 
 @testable import Granipa
@@ -52,8 +54,8 @@ import Testing
         #expect(LiveStageFormat.elapsed(65) == "1:05")
         #expect(LiveStageFormat.elapsed(599) == "9:59")
         #expect(LiveStageFormat.elapsed(3599) == "59:59")
-        #expect(LiveStageFormat.elapsed(3600) == "01:00:00")
-        #expect(LiveStageFormat.elapsed(3661) == "01:01:01")
+        #expect(LiveStageFormat.elapsed(3600) == "1:00:00")
+        #expect(LiveStageFormat.elapsed(3661) == "1:01:01")
         #expect(LiveStageFormat.elapsed(45294) == "12:34:54")
         #expect(LiveStageFormat.elapsed(-5) == "0:00")
     }
@@ -193,3 +195,79 @@ import Testing
         #expect(merged.folderID == c.7)
     }
 }
+
+@Suite struct RecordingQuietTests {
+    @Test func onlyAWholeHistoryOfSilenceIsQuiet() {
+        var levels = LevelHistory(capacity: 4)
+        for _ in 0..<3 { levels.append(0) }
+        #expect(!levels.isQuiet)
+        levels.append(0.1)
+        #expect(levels.isQuiet && !levels.isFlat)
+        levels.append(0.6)
+        #expect(!levels.isQuiet)
+        for _ in 0..<4 { levels.append(0) }
+        #expect(levels.isQuiet && levels.isFlat)
+    }
+}
+
+@Suite struct ProcessingTitleTests {
+    @Test @MainActor func eachWaitSaysWhatItWaitsFor() {
+        #expect(
+            AppState.processingTitle(stage: .transcribingCall, running: "a", meetingID: "a")
+                == "Transcribing the call…")
+        #expect(
+            AppState.processingTitle(stage: nil, running: "a", meetingID: "a") == "Finishing the transcript…")
+        #expect(
+            AppState.processingTitle(stage: nil, running: "b", meetingID: "a")
+                == "Waiting for another recording to finish…")
+        #expect(
+            AppState.processingTitle(stage: nil, running: nil, meetingID: "a") == "Processing this recording…")
+    }
+}
+
+@Suite @MainActor struct LastLinesTests {
+    private func height(_ text: String) -> CGFloat {
+        NSHostingView(
+            rootView: LastLines(text: Text(text).font(.system(size: 15)), lines: 2)
+                .frame(width: 200)
+        ).fittingSize.height
+    }
+
+    /// More words never move what is below, nor leave half a line in sight.
+    @Test func neverTallerThanItsLines() {
+        let long = String(repeating: "one more word ", count: 40)
+        let two = height("first line\nsecond line")
+        #expect(height(long) == two)
+        #expect(height("short") < two)
+    }
+}
+
+#if DEBUG
+@Suite @MainActor struct RecordingStageFitTests {
+    /// In the smallest window the page under the title is some 430 points
+    /// high: the card with the clock and Stop has to leave room for the notes.
+    @Test func theCardLeavesRoomForNotesInTheSmallestWindow() throws {
+        let app = AppState(database: try AppDatabase(writer: try DatabaseQueue()))
+        var meeting = Meeting.new(title: "Invented", language: "en-US")
+        meeting.status = .recording
+        try app.database?.save(meeting)
+        app.refreshMeetings()
+        let width = ShellLayout.minWidth - ShellLayout.sidebarWidth - 1 - 2 * Theme.spaceXL
+        func height() -> CGFloat {
+            NSHostingView(
+                rootView: LiveRecordingView(meeting: meeting, quickNote: {}).environment(app).frame(width: width)
+            ).fittingSize.height
+        }
+        app.recorder.rehearse(meeting.id)
+        let starting = height()
+        app.recorder.rehearse(meeting.id, startedAt: .now.addingTimeInterval(-3_900))
+        #expect(height() == starting)
+        #expect((80...150).contains(starting))
+        app.recorder.rehearse(
+            meeting.id, startedAt: .now, micWarning: MicIssue.silent.message,
+            systemWarning: SystemAudioIssue.startFailedMessage)
+        #expect(height() > starting)
+        #expect(height() < 300)
+    }
+}
+#endif

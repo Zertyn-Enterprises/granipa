@@ -216,7 +216,7 @@ enum DictationError: LocalizedError {
         case .micBusy:
             return "Can't use the microphone while a meeting is recording."
         case .audioFormat:
-            return "Could not encode microphone audio."
+            return "Couldn’t read the microphone — try again."
         case .museConnect:
             return "Could not reach Muse Voice Transcribe."
         case .museFailed(let message):

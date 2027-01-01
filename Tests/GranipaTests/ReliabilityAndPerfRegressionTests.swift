@@ -323,7 +323,7 @@ import Testing
         #expect(
             RecordingTimer.elapsed(
                 from: Date(timeIntervalSince1970: 0),
-                to: Date(timeIntervalSince1970: 3_661)) == "01:01:01")
+                to: Date(timeIntervalSince1970: 3_661)) == "1:01:01")
     }
 
     // MARK: - Dictation overlay hosting, mismatch recovery, speaker ID normalization

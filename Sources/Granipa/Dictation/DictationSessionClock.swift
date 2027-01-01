@@ -41,11 +41,9 @@ final class DictationSessionClock {
         }
     }
 
-    /// `HH:MM:SS` elapsed for a running session; nil when the start is unknown.
+    /// Time elapsed for a running session; nil when the start is unknown.
     static func elapsedLabel(startedAt: Date?, now: Date = .now) -> String? {
         guard let startedAt else { return nil }
-        let seconds = max(0, Int(now.timeIntervalSince(startedAt).rounded(.down)))
-        return String(
-            format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+        return LiveStageFormat.elapsed(Int(now.timeIntervalSince(startedAt).rounded(.down)))
     }
 }

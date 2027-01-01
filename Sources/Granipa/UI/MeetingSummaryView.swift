@@ -291,7 +291,7 @@ struct MeetingSummaryView: View {
     private func title(_ busy: OverviewPresentation.Busy) -> String {
         switch busy {
         case .processing:
-            app.processingStage(for: meeting.id)?.title ?? busy.title
+            app.processingTitle(for: meeting.id)
         case .enhancing:
             "Writing notes with \(app.activeEnhanceLabel(for: meeting.id))…"
         }
