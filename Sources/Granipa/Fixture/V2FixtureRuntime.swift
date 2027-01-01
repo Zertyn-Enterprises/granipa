@@ -1,6 +1,27 @@
-#if DEBUG
 import Foundation
 
+/// The one answer to "is somebody trying the app out, not using it?": the
+/// test suite, or a launch with invented data. Neither may disturb the person
+/// at the Mac, so nothing sounds and the keychain is left alone.
+enum Rehearsal {
+    static let isActive = isActive(
+        arguments: CommandLine.arguments,
+        environment: ProcessInfo.processInfo.environment)
+
+    static func isActive(arguments: [String], environment: [String: String]) -> Bool {
+        // The processes that host `swift test` and Xcode's test bundles.
+        let program = arguments.first.map { ($0 as NSString).lastPathComponent }
+        if program == "swiftpm-testing-helper" || program == "xctest" { return true }
+        #if DEBUG
+        return V2FixtureRuntime.isActive(
+            V2FixtureRuntime.resolve(arguments: arguments, environment: environment))
+        #else
+        return false
+        #endif
+    }
+}
+
+#if DEBUG
 /// Deterministic UI fixture selected with `--v2-fixture shell|many|empty`.
 /// Debug builds only; the flag is ignored by release builds.
 enum V2Fixture: String, CaseIterable, Sendable {
@@ -37,6 +58,13 @@ enum V2FixtureRuntime {
         "Fixture mode needs a throwaway home directory under /private/tmp "
         + "(CFFIXED_USER_HOME, see Scripts/v2-fixture.sh); refusing to start."
 
+    /// The installed app's identifier, which names its preferences.
+    static let appIdentifier = "com.zertyn.granipa"
+
+    static let sharedSettingsRefusal =
+        "Fixture mode with the app's own identifier would share its settings "
+        + "and its API token (see Scripts/v2-fixture.sh); refusing to start."
+
     /// Pure parser for the `--v2-fixture` launch argument.
     static func parseArguments(_ arguments: [String]) -> V2FixtureLaunch {
         guard let index = arguments.firstIndex(of: flag) else { return .off }
@@ -54,12 +82,18 @@ enum V2FixtureRuntime {
     /// Full launch decision. A fixture request is honored only when
     /// CFFIXED_USER_HOME resolves strictly inside the system temp area, so a
     /// missing or unsafe root fails closed before AppDatabase ever opens.
-    static func resolve(arguments: [String], environment: [String: String]) -> V2FixtureLaunch {
+    /// That root does not move the preferences, which go by bundle identifier:
+    /// the app's own one is refused too.
+    static func resolve(
+        arguments: [String], environment: [String: String],
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> V2FixtureLaunch {
         let request = parseArguments(arguments)
         guard case .run(let fixture) = request else { return request }
         guard let rawRoot = environment["CFFIXED_USER_HOME"], isIsolatedTempRoot(rawRoot) else {
             return .refuse(isolationRefusal)
         }
+        guard bundleIdentifier != appIdentifier else { return .refuse(sharedSettingsRefusal) }
         return .run(fixture)
     }
 
