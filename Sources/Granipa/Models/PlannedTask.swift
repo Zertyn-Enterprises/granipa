@@ -35,6 +35,12 @@ struct TaskDay: Codable, Hashable, Comparable, Sendable {
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.value < rhs.value }
 }
 
+/// The answer of the notes program about the day of a task. Without a day, none
+/// was clear.
+struct ProposedDue: Codable, Hashable, Sendable {
+    var day: TaskDay?
+}
+
 /// Meeting tasks retain the existing flat ActionItem keys. Only local storage
 /// decodes the extra fields. The REST, webhook and LLM types stay unchanged.
 struct PlannedTask: Codable, Hashable, Sendable {
@@ -44,6 +50,8 @@ struct PlannedTask: Codable, Hashable, Sendable {
     var important: Bool?
     var inMyDay: Bool?
     var due: TaskDay?
+    /// Only a suggestion. Nil in tasks the notes program was not asked about.
+    var proposedDue: ProposedDue?
     var followUp: TaskDay?
     var note: String?
     var completedAt: Date?
@@ -92,7 +100,8 @@ struct PlannedTask: Codable, Hashable, Sendable {
     /// Keep existing positions, user edits and completed items during regeneration.
     /// Equal wording from two different assignees can be two distinct promises.
     /// Deleted ones do not come back either, unless the person asks for them.
-    static func append(_ proposed: [ActionItem], to tasks: inout [Self], includingDeleted: Bool = false) -> Int {
+    static func append(_ proposed: [ActionItem], to tasks: inout [Self], includingDeleted: Bool = false,
+                       fromNotes: Bool = false) -> Int {
         func key(_ item: ActionItem) -> ActionItem {
             return ActionItem(text: normalizedTitle(item.text), owner: TaskOwner(item.owner).key)
         }
@@ -103,7 +112,8 @@ struct PlannedTask: Codable, Hashable, Sendable {
         for item in proposed {
             let signature = key(item)
             guard !signature.text.isEmpty, seen.insert(signature).inserted else { continue }
-            tasks.append(Self(text: item.text, owner: item.owner, done: item.done))
+            tasks.append(Self(text: item.text, owner: item.owner, done: item.done,
+                              proposedDue: fromNotes ? ProposedDue(day: item.due) : nil))
         }
         return tasks.count - count
     }
@@ -279,7 +289,7 @@ extension Meeting {
     mutating func mergeProposedTasks(_ proposed: [ActionItem]) throws {
         guard !proposed.isEmpty else { return }
         var tasks = try PlannedTask.read(actionItemsJSON)
-        if PlannedTask.append(proposed, to: &tasks) > 0 {
+        if PlannedTask.append(proposed, to: &tasks, fromNotes: true) > 0 {
             actionItemsJSON = try PlannedTask.encode(tasks)
         }
     }

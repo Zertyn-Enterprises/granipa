@@ -4,6 +4,11 @@ struct ActionItem: Codable, Hashable, Sendable {
     var text: String
     var owner: String?
     var done: Bool? = nil
+    /// The day the notes program gives for the task. It stays inside the app:
+    /// the stored list, REST and webhooks keep their keys.
+    var due: TaskDay? = nil
+
+    private enum CodingKeys: String, CodingKey { case text, owner, done }
 
     static func decodeList(from json: String?) -> [ActionItem] {
         guard let json, !json.isEmpty, json != "[]", let data = json.data(using: .utf8) else {

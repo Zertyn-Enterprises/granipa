@@ -144,7 +144,14 @@ struct TaskReview: Sendable {
                 } else { seen[key] = row.id }
             }
             if task.due == nil && task.reviewedOn == nil {
-                item.hint = TaskDateHint.find(task.text, from: start)
+                if let proposed = task.proposedDue {
+                    // The day goes with the words it was given for.
+                    if let day = proposed.day, day >= start, task.original.map({ $0.text == task.text }) ?? true {
+                        item.hint = TaskDateHint(day: day, phrase: task.text)
+                    }
+                } else {
+                    item.hint = TaskDateHint.find(task.text, from: start)
+                }
             }
             if let due = task.due, due <= today {
                 item.reason = due < today ? .overdue : .dueToday
