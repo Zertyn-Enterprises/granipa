@@ -3,22 +3,25 @@
 # screenshots and scroll profiles never touch the production database.
 # Debug bundles only: the --v2-fixture seam is compiled out of release
 # builds. CFFIXED_USER_HOME isolates FileManager Application Support
-# (database and fixture audio); it does not redirect UserDefaults.
+# (database and fixture audio). It does not redirect UserDefaults, which go by
+# bundle identifier, so what runs is a temporary copy with its own.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP="build/Grañipa.app"
 BIN="$APP/Contents/MacOS/Granipa"
+FIXTURE_ID="com.zertyn.granipa.fixture"
 
 usage() {
   cat <<'EOF'
 Usage: Scripts/v2-fixture.sh [--build] <shell|many|empty>
 
-Runs the existing signed debug bundle with --v2-fixture under a fresh
-CFFIXED_USER_HOME created in /private/tmp. The fixture dataset (database
-and placeholder audio) lives inside that temp home, which is deleted when
-the app exits. Fixture startup does not write persisted UserDefaults.
-Opening Settings or otherwise mutating preferences is not sandboxed.
+Runs a copy of the existing debug bundle with --v2-fixture under a fresh
+CFFIXED_USER_HOME created in /private/tmp. The copy and the fixture dataset
+(database and placeholder audio) live inside that temp home, which is deleted
+when the app exits. The copy has its own identifier, so its settings start
+from the defaults, are not the installed app's, and are deleted too. It makes
+no sound and keeps API keys in memory. One at a time.
 
   shell     small dataset: folders, meetings, transcript, notes, tasks,
             dictations, and recordings (tiny placeholder files)
@@ -67,8 +70,20 @@ if ! strings "$BIN" | grep -F -- '--v2-fixture' >/dev/null; then
   exit 1
 fi
 
+if pgrep -f '^/private/tmp/granipa-v2-fixture\.' >/dev/null; then
+  echo "ERROR: a fixture is already open. Quit it first." >&2
+  exit 1
+fi
+
+forget_settings() {
+  defaults delete "$FIXTURE_ID" >/dev/null 2>&1 || true
+  # macOS leaves the emptied file behind.
+  rm -f -- "$HOME/Library/Preferences/$FIXTURE_ID.plist"
+}
+
 ROOT="$(mktemp -d /private/tmp/granipa-v2-fixture.XXXXXX)"
 cleanup() {
+  forget_settings
   # Delete only the exact directory this run created, and only if it still
   # matches the mktemp pattern.
   case "$ROOT" in
@@ -79,5 +94,13 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
+# Ad-hoc signed: it asks for no certificate, and macOS permissions given to the
+# installed app are not touched.
+COPY="$ROOT/Grañipa.app"
+cp -cR "$APP" "$COPY"
+plutil -replace CFBundleIdentifier -string "$FIXTURE_ID" "$COPY/Contents/Info.plist"
+codesign --force --sign - "$COPY" 2>/dev/null
+forget_settings
+
 echo "Fixture '$FIXTURE' home (deleted on exit): $ROOT"
-CFFIXED_USER_HOME="$ROOT" "$BIN" --v2-fixture "$FIXTURE"
+CFFIXED_USER_HOME="$ROOT" "$COPY/Contents/MacOS/Granipa" --v2-fixture "$FIXTURE"

@@ -39,8 +39,9 @@ if [ -z "$SIGN_ID" ]; then
 fi
 echo "Signing with: $SIGN_ID"
 
-swift build -c "$CONFIG"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+# Without --disable-keychain, SwiftPM can ask for a password on screen.
+swift build -c "$CONFIG" --disable-keychain
+BIN_DIR="$(swift build -c "$CONFIG" --disable-keychain --show-bin-path)"
 BIN="$BIN_DIR/Granipa"
 HELPER="$BIN_DIR/GranipaBatteryHelper"
 LOGITECH_HELPER="$BIN_DIR/GranipaLogitechHelper"

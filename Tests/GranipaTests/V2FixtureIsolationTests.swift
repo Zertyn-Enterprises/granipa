@@ -66,6 +66,16 @@ import Testing
         }
     }
 
+    @Test func runnerOpensACopyWithItsOwnIdentifier() throws {
+        let script = try granipaSource("Scripts/v2-fixture.sh")
+        #expect(script.contains(#"FIXTURE_ID="\#(V2FixtureRuntime.appIdentifier).fixture""#))
+        let identifier = try #require(
+            script.range(of: #"plutil -replace CFBundleIdentifier -string "$FIXTURE_ID" "$COPY"#))
+        let launch = try #require(script.range(of: #""$COPY/Contents/MacOS/Granipa" --v2-fixture"#))
+        #expect(identifier.lowerBound < launch.lowerBound)
+        #expect(!script.contains(#""$BIN" --v2-fixture"#))
+    }
+
     @Test func runnerRefusesBinariesWithoutTheDebugSeamBeforeMktemp() throws {
         let script = try granipaSource("Scripts/v2-fixture.sh")
         let executable = try #require(script.range(of: #"[ ! -x "$BIN" ]"#))

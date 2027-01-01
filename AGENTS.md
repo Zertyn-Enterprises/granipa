@@ -2,7 +2,7 @@
 
 App de Mac que graba reuniones sin meter ningún bot en la llamada, las transcribe en el propio Mac y saca notas y tareas. El código es público.
 
-- **Al abrir la app, aunque la acabes de compilar, abre las reuniones de verdad de ese Mac.** Para verla con datos inventados: `./Scripts/v2-fixture.sh --build shell`. Los ajustes no quedan aislados: no los cambies ahí.
+- **Al abrir la app, aunque la acabes de compilar, abre las reuniones de verdad de ese Mac.** Para verla con datos inventados: `./Scripts/v2-fixture.sh --build shell`. Se abre con otro identificador: sus ajustes quedan aparte y se borran al cerrar.
 - **Lo que se promete a quien la usa**: sin cuentas ni seguimiento, y el micrófono de una reunión nunca sale del Mac. Las notas y las preguntas usan los programas que cada uno ya paga (`claude`, `codex`, `gemini`, `grok`), nunca claves de API.
 - Los textos de la app van en inglés.
 - Prueba con `swift test --no-parallel`; en paralelo, algunas pruebas han fallado solo por tiempos.

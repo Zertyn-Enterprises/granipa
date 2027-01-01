@@ -220,6 +220,16 @@ class BundleSigningTests(unittest.TestCase):
         for sign_id, _ in self.codesign_signs():
             self.assertEqual(sign_id, DR_NAME)
 
+    # -- building never asks for a password --------------------------------
+
+    def test_every_swift_call_leaves_the_keychain_alone(self):
+        proc = self.run_bundle()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        calls = self.log_calls("swift.log")
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertIn("--disable-keychain", call)
+
     # -- missing / wrong-team identity ------------------------------------
 
     def test_missing_identity_fails_before_build_and_keeps_old_bundle(self):

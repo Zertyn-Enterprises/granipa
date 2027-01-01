@@ -108,6 +108,21 @@ import Testing
                 environment: ["CFFIXED_USER_HOME": root.path]) == .run(.many))
     }
 
+    @Test func gateRefusesTheAppsOwnSettings() throws {
+        let root = try makeTempRoot("/private/tmp")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func launch(as identifier: String?) -> V2FixtureLaunch {
+            V2FixtureRuntime.resolve(
+                arguments: ["--v2-fixture", "shell"],
+                environment: ["CFFIXED_USER_HOME": root.path], bundleIdentifier: identifier)
+        }
+        #expect(launch(as: "com.zertyn.granipa") == .refuse(V2FixtureRuntime.sharedSettingsRefusal))
+        #expect(launch(as: "com.zertyn.granipa.fixture") == .run(.shell))
+        #expect(
+            V2FixtureRuntime.resolve(
+                arguments: [], environment: [:], bundleIdentifier: "com.zertyn.granipa") == .off)
+    }
+
     // MARK: shell seed
 
     @Test func shellSeedCountsIDsAndFolderClassification() throws {
