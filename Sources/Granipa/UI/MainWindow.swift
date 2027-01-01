@@ -23,15 +23,6 @@ struct MainWindow: View {
             || lower.contains("not authorized") || lower.contains("privacy")
     }
 
-    private static func looksLikeAIIssue(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        return lower.contains("settings → ai") || lower.contains("grok")
-            || lower.contains("claude") || lower.contains("codex")
-            || lower.contains("gemini") || lower.contains("notes failed")
-            || lower.contains("sign in") || lower.contains("logged in")
-            || lower.contains("enhance")
-    }
-
     /// Fixture launches skip the welcome window in-process. They must not
     /// write `onboardingCompleted` — cfprefsd ignores CFFIXED_USER_HOME.
     nonisolated static func shouldPresentOnboarding(completed: Bool, fixtureActive: Bool) -> Bool {
@@ -153,12 +144,7 @@ struct MainWindow: View {
                 get: { app.loadError != nil },
                 set: { if !$0 { app.loadError = nil } })
         ) {
-            if let error = app.loadError, Self.looksLikeAIIssue(error) {
-                Button("Open AI Settings") {
-                    app.loadError = nil
-                    openEmbeddedSettings(section: .ai)
-                }
-            } else if let error = app.loadError, Self.looksLikePermissionIssue(error) {
+            if let error = app.loadError, Self.looksLikePermissionIssue(error) {
                 Button("Open Settings") {
                     app.loadError = nil
                     openEmbeddedSettings(section: .permissions)
@@ -167,6 +153,17 @@ struct MainWindow: View {
             Button("OK", role: .cancel) { app.loadError = nil }
         } message: {
             Text(app.loadError ?? "")
+        }
+        .alert(
+            "Notes not written",
+            isPresented: Binding(
+                get: { app.notesAlert != nil },
+                set: { if !$0 { app.notesAlert = nil } })
+        ) {
+            Button("Open AI Settings") { openEmbeddedSettings(section: .ai) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(app.notesAlert ?? "")
         }
         .onAppear {
             #if DEBUG

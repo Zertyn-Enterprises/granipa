@@ -165,10 +165,13 @@ final class AppState {
     var selectedMeetingID: String?
     var sidebarDestination: SidebarDestination = .home
     var loadError: String?
+    var notesAlert: String?
+    /// A visible summary already displays its own failure.
+    @ObservationIgnored var summaryOnScreen: String?
     /// One-shot target consumed by `MeetingDetailView` when opening a search hit or Ask citation.
     var pendingTranscriptJump: TranscriptJump?
-    /// Non-nil when the selected AI CLI is missing or reported as signed out.
-    private(set) var aiProviderIssue: String?
+    /// The setup problem first, followed by any other reasons from the same batch.
+    private var providerIssues: [AIFailure] = []
     /// True once the user explicitly dismissed the current provider notice this session.
     var dismissedProviderIssue = false
     /// Current position in a sequential enhancement batch, nil when idle.
@@ -246,32 +249,40 @@ final class AppState {
         ToastController.shared.show("Cancelled note generation")
     }
 
-    func setAIProviderIssue(_ issue: String?) {
-        if aiProviderIssue != issue {
-            aiProviderIssue = issue
-            if issue != nil {
-                dismissedProviderIssue = false
-            }
-        }
+    var homeProviderIssue: String? {
+        guard sidebarDestination == .home, selectedMeeting == nil, !MeetingLibrary.isSearching(searchQuery),
+            !dismissedProviderIssue, providerIssues.first?.providerID == LLMProviders.currentID
+        else { return nil }
+        return providerIssues.map(\.message).joined(separator: "\n\n")
+    }
+
+    /// A one-off choice in a meeting cannot set or clear the default AI's notice.
+    func updateProviderStatus(_ providerID: String, _ kind: AIFailure.Kind?) {
+        guard providerID == LLMProviders.currentID else { return }
+        let failure = kind.map { AIFailure(providerID: providerID, kind: $0) }
+        if let failure, !failure.needsSetup { return }
+        healthCheckTask?.cancel()
+        if providerIssues.first != failure { dismissedProviderIssue = false }
+        providerIssues = failure.map { [$0] } ?? []
     }
 
     func refreshAIProviderHealth(force: Bool = false) {
         healthCheckTask?.cancel()
         let providerID = LLMProviders.currentID
-        healthCheckTask = Task { [weak self] in
-            let status = await Task.detached(priority: .utility) {
-                await LLMProviders.checkHealth(providerID: providerID, useCache: !force)
-            }.value
+        if providerIssues.first?.providerID != providerID { providerIssues = [] }
+        healthCheckTask = Task(priority: .utility) { [weak self] in
+            let status = await LLMProviders.checkHealth(providerID: providerID, useCache: !force)
             guard !Task.isCancelled, let self else { return }
             let current = LLMProviders.currentID
             guard current == providerID else { return }
             switch status {
             case .healthy:
-                self.setAIProviderIssue(nil)
-            case .missing, .signedOut:
-                self.setAIProviderIssue(status.issueMessage)
+                self.updateProviderStatus(providerID, nil)
+            case .unavailable(let kind):
+                self.updateProviderStatus(providerID, kind)
             case .unknown:
-                if force { self.setAIProviderIssue(nil) }
+                // The executable exists, but this doesn't confirm a sign-in.
+                if self.providerIssues.first?.kind == .missing { self.updateProviderStatus(providerID, nil) }
             }
         }
     }
@@ -287,19 +298,20 @@ final class AppState {
                 self.batchEnhanceTask = nil
             }
             var succeeded = 0
-            for (index, id) in ids.enumerated() {
+            var failures: [AIFailure] = []
+            var seen = Set<AIFailure>()
+            meetings: for (index, id) in ids.enumerated() {
                 guard !Task.isCancelled else { break }
                 self.batchEnhanceProgress = (current: index + 1, total: ids.count)
                 let outcome = await self.enhance(meetingID: id)
                 switch outcome {
                 case .ran:
                     succeeded += 1
-                case .failed(let message):
-                    if MeetingProcessor.looksLikeAuthFailure(message) {
-                        // Stop early instead of failing every remaining meeting with the same auth error.
-                        return
-                    }
-                case .nothingToEnhance, .alreadyRunning, nil:
+                case .failed(let failure):
+                    if self.summaryOnScreen == id { seen.insert(failure) }
+                    failures.append(failure)
+                    if failure.needsSetup { break meetings }
+                case .nothingToEnhance, .alreadyRunning, .cancelled, nil:
                     break
                 }
             }
@@ -307,6 +319,21 @@ final class AppState {
                 let label = succeeded == 1 ? "Enhanced 1 meeting" : "Enhanced \(succeeded) meetings"
                 ToastController.shared.show(label)
             }
+            self.tellNotesFailures(failures.filter { seen.insert($0).inserted })
+        }
+    }
+
+    private func tellNotesFailures(_ failures: [AIFailure]) {
+        let visible = summaryOnScreen.flatMap { processor?.enhanceErrors[$0] }
+        let untold = failures.filter { $0 != visible }
+        guard !untold.isEmpty else { return }
+        // On Home, keep all reasons together in the fixed setup notice.
+        if homeProviderIssue != nil, let setup = providerIssues.first, untold.contains(setup),
+            untold.allSatisfy({ $0.providerID == setup.providerID })
+        {
+            providerIssues = [setup] + untold.filter { $0 != setup }
+        } else {
+            notesAlert = untold.map(\.message).joined(separator: "\n\n")
         }
     }
 
@@ -317,7 +344,7 @@ final class AppState {
     }
 
     func enhancementError(for meetingID: String) -> String? {
-        processor?.enhanceErrors[meetingID]
+        processor?.enhanceErrors[meetingID].map { "Notes not written. " + $0.message }
     }
 
     var transcriptRevisions: [String: Int] { processor?.transcriptRevisions ?? [:] }
@@ -442,7 +469,7 @@ final class AppState {
                 folder: { [weak self] in self?.folder(for: $0) },
                 reportError: { [weak self] in self?.loadError = $0 },
                 onWebhookEnqueued: { [weak self] in self?.scheduleWebhookLoop() },
-                onAuthStatusChanged: { [weak self] issue in self?.setAIProviderIssue(issue) },
+                onProviderStatus: { [weak self] in self?.updateProviderStatus($0, $1) },
                 onOrganize: { [weak self] id, complete in
                     guard let self, self.organizerStates[id] != nil else { return }
                     let mode = OrganizerMode.current
@@ -1055,7 +1082,9 @@ final class AppState {
             ToastController.shared.show("No transcript or notes to enhance", style: .warning)
         case .alreadyRunning:
             ToastController.shared.show("Notes are already being written")
-        case .ran, .failed, nil:
+        case .failed(let failure):
+            tellNotesFailures([failure])
+        case .ran, .cancelled, nil:
             break
         }
     }

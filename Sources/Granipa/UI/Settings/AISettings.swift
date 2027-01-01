@@ -25,6 +25,7 @@ struct AISettings: View {
                 accessory: {
                     Button {
                         LLMProviders.invalidateExecutableCache()
+                        app.refreshAIProviderHealth(force: true)
                         resolvedPaths = nil
                         refreshTick += 1
                     } label: {
@@ -48,11 +49,7 @@ struct AISettings: View {
                             llmProvider = spec.id
                             app.refreshAIProviderHealth(force: true)
                         },
-                        onTestSucceeded: {
-                            if llmProvider == spec.id {
-                                app.setAIProviderIssue(nil)
-                            }
-                        })
+                        onTest: { app.updateProviderStatus(spec.id, $0) })
                     if index < LLMProviders.all.count - 1 {
                         SettingsDivider()
                     }
@@ -302,13 +299,13 @@ private struct ProviderRow: View {
     let checking: Bool
     let installedPath: String?
     let onSelect: () -> Void
-    var onTestSucceeded: () -> Void = {}
+    let onTest: (AIFailure.Kind?) -> Void
     @State private var testState: TestState = .idle
     @State private var testTask: Task<Void, Never>?
 
     enum TestState: Equatable {
         case idle, running, ok
-        case failed(String)
+        case failed(String, signedOut: Bool)
     }
 
     var body: some View {
@@ -327,21 +324,23 @@ private struct ProviderRow: View {
                 }
             }
 
-            if case .failed(let message) = testState {
+            if case .failed(let message, let signedOut) = testState {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(message)
                         .font(.system(size: 11.5))
                         .lineSpacing(2)
                         .foregroundStyle(Theme.statusFailed)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Copy sign-in command & open Terminal") {
-                        let cmd = spec.id == "grok" ? "grok login" : spec.executableName
-                        MeetingExporter.copyToPasteboard(cmd, toast: "Copied \"\(cmd)\" — paste in Terminal")
-                        NSWorkspace.shared.open(
-                            URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+                    if signedOut {
+                        Button("Copy sign-in command & open Terminal") {
+                            let cmd = spec.id == "grok" ? "grok login" : spec.executableName
+                            MeetingExporter.copyToPasteboard(cmd, toast: "Copied \"\(cmd)\" — paste in Terminal")
+                            NSWorkspace.shared.open(
+                                URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .granipaSecondaryControl()
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .granipaSecondaryControl()
                 }
                 .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -449,13 +448,15 @@ private struct ProviderRow: View {
                     providerID: spec.id, prompt: "Reply with exactly: OK", timeout: 120)
                 guard !Task.isCancelled else { return }
                 testState = .ok
-                onTestSucceeded()
+                onTest(nil)
             } catch {
                 guard !Task.isCancelled else { return }
-                let raw = error.localizedDescription
-                let prefix = MeetingProcessor.looksLikeAuthFailure(raw)
-                    ? "Not signed in. \(spec.loginHint) " : ""
-                testState = .failed(prefix + String(raw.prefix(180)))
+                let failure = AIFailure(error, providerID: spec.id)
+                let detail = (error as? LLMError)?.testDetail ?? error.localizedDescription
+                let signedOut = failure.kind == .signedOut
+                let hint = signedOut ? "Not signed in. \(spec.loginHint) " : ""
+                testState = .failed(hint + String(detail.prefix(180)), signedOut: signedOut)
+                onTest(failure.kind)
             }
         }
     }
