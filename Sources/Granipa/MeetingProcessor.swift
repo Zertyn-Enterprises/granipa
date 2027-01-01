@@ -15,7 +15,7 @@ final class MeetingProcessor {
         var folder: @MainActor (Meeting) -> Folder?
         var reportError: @MainActor (String) -> Void
         var onWebhookEnqueued: @MainActor @Sendable () -> Void = {}
-        var onAuthStatusChanged: @MainActor @Sendable (String?) -> Void = { _ in }
+        var onProviderStatus: @MainActor @Sendable (String, AIFailure.Kind?) -> Void = { _, _ in }
         var onOrganize: @MainActor (String, Bool) async -> Void = { _, _ in }
     }
 
@@ -38,7 +38,8 @@ final class MeetingProcessor {
         case ran
         case nothingToEnhance
         case alreadyRunning
-        case failed(String)
+        case cancelled
+        case failed(AIFailure)
     }
 
     enum Stage: Equatable, Sendable {
@@ -74,7 +75,7 @@ final class MeetingProcessor {
     /// Human-readable provider/model label for an active enhancement job.
     private(set) var activeEnhanceLabels: [String: String] = [:]
     /// Last enhancement failure per meeting, kept for this session only.
-    private(set) var enhanceErrors: [String: String] = [:]
+    private(set) var enhanceErrors: [String: AIFailure] = [:]
     /// Bumped when a meeting's stored transcript is rewritten outside a
     /// status change, so an open detail view reloads it.
     private(set) var transcriptRevisions: [String: Int] = [:]
@@ -377,8 +378,10 @@ final class MeetingProcessor {
         switch enhancement {
         case .ran:
             return ("Notes ready", title)
-        case .failed(let message):
-            return ("Notes not written", "\(title): \(message)")
+        case .failed(let failure):
+            return ("Notes not written", "\(title): \(failure.message)")
+        case .cancelled:
+            return ("Notes cancelled", title)
         case .nothingToEnhance:
             return ("Recording processed", "\(title): no speech or notes to write up.")
         case .alreadyRunning:
@@ -564,7 +567,7 @@ final class MeetingProcessor {
     private func generateNotes(
         meetingID: String, options: NotesEnhanceOptions = .init()
     ) async -> EnhanceOutcome {
-        guard !Task.isCancelled else { return .failed("Cancelled") }
+        guard !Task.isCancelled else { return .cancelled }
         let db = database
         enhanceErrors[meetingID] = nil
         let params = AskPreferences.resolvedEnhanceParameters(options: options)
@@ -596,53 +599,21 @@ final class MeetingProcessor {
                 speedTier: params.speedTier,
                 timeout: params.timeout)
             try Task.checkCancellation()
-            host.onAuthStatusChanged(nil)
+            host.onProviderStatus(providerID, nil)
             try applyEnhancement(raw: raw, meetingID: meetingID)
             return .ran
         } catch is CancellationError {
-            return .failed("Cancelled")
+            return .cancelled
         } catch {
-            guard !Task.isCancelled else { return .failed("Cancelled") }
-            let message = Self.enhancementFailureMessage(error, providerID: providerID)
+            guard !Task.isCancelled else { return .cancelled }
+            let failure = AIFailure(error, providerID: providerID)
             Self.llmLog.error(
-                "enhancement failed (provider=\(providerID, privacy: .public), meeting=\(meetingID, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+                "enhancement failed (provider=\(providerID, privacy: .public), meeting=\(meetingID, privacy: .public)): \(failure.kind.rawValue, privacy: .public)"
             )
-            enhanceErrors[meetingID] = message
-            if Self.looksLikeAuthFailure(error.localizedDescription) {
-                let hint = LLMProviders.spec(id: providerID)?.loginHint
-                    ?? "Open Settings → AI to test or sign in."
-                host.onAuthStatusChanged("AI provider isn't signed in. \(hint)")
-            }
-            host.reportError(message)
-            return .failed(message)
+            enhanceErrors[meetingID] = failure
+            if failure.needsSetup { host.onProviderStatus(providerID, failure.kind) }
+            return .failed(failure)
         }
-    }
-
-    static func looksLikeAuthFailure(_ message: String) -> Bool {
-        let lower = message.lowercased()
-        let authKeywords = [
-            "login", "logged in", "not logged", "sign in", "signed in",
-            "auth", "unauthorized", "unauthenticated", "credential",
-            "api key", "token expired", "401",
-        ]
-        return authKeywords.contains { lower.contains($0) }
-    }
-
-    static func enhancementFailureMessage(_ error: Error, providerID: String? = nil) -> String {
-        let message = error.localizedDescription
-        let isAuth = looksLikeAuthFailure(message)
-        let hint: String
-        if isAuth {
-            if let providerID, let spec = LLMProviders.spec(id: providerID) {
-                hint = " \(spec.loginHint) Or switch provider in Settings → AI."
-            } else {
-                hint =
-                    " The CLI isn't signed in — open Terminal, run it once, and complete the login (Settings → AI has a Test button)."
-            }
-        } else {
-            hint = ""
-        }
-        return "Enhancement failed: \(message)\(hint)"
     }
 
     private func applyEnhancement(raw: String, meetingID: String) throws {

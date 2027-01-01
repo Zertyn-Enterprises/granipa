@@ -4,6 +4,7 @@ import Synchronization
 enum LLMError: LocalizedError {
     case executableNotFound(String)
     case unknownProvider(String)
+    case signedOut(String)
     case nonZeroExit(Int32, String)
     case terminated
     case crashed(Int32, String)
@@ -15,19 +16,27 @@ enum LLMError: LocalizedError {
             return "Could not find the \"\(name)\" CLI. Is it installed and on your PATH?"
         case .unknownProvider(let id):
             return "Unknown LLM provider \"\(id)\"."
-        case .nonZeroExit(let code, let detail):
-            return detail.isEmpty
-                ? "LLM CLI exited with code \(code)."
-                : "LLM CLI exited with code \(code): \(detail)"
+        case .signedOut:
+            return "Not signed in."
+        case .nonZeroExit(let code, _):
+            return "LLM CLI exited with code \(code)."
         case .terminated:
             return "LLM CLI timed out and was terminated."
-        case .crashed(let signal, let detail):
-            return detail.isEmpty
-                ? "LLM CLI exited unexpectedly (signal \(signal))."
-                : "LLM CLI exited unexpectedly (signal \(signal)): \(detail)"
+        case .crashed(let signal, _):
+            return "LLM CLI exited unexpectedly (signal \(signal))."
         case .emptyOutput:
             return "LLM CLI returned no output."
         }
+    }
+
+    /// Diagnostics can contain credentials. Only the explicit Test in AI settings shows them.
+    var testDetail: String {
+        switch self {
+        case .nonZeroExit(_, let text), .crashed(_, let text), .signedOut(let text):
+            if !text.isEmpty { return text }
+        default: break
+        }
+        return localizedDescription
     }
 }
 
@@ -107,6 +116,8 @@ enum LLMRunner {
 
     struct Output: Sendable {
         let stdout: String
+        let stderr: String
+        let exitCode: Int32
     }
 
     static func run(
@@ -114,11 +125,12 @@ enum LLMRunner {
         arguments: [String],
         stdin: String?,
         timeout: TimeInterval,
+        allowNonZeroExit: Bool = false,
         onStdoutChunk: (@Sendable (String) -> Void)? = nil
     ) async throws -> Output {
         try Task.checkCancellation()
         let handle = ProcessHandle()
-        return try await withTaskCancellationHandler {
+        let output: Output = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     do {
@@ -135,6 +147,10 @@ enum LLMRunner {
         } onCancel: {
             handle.cancel()
         }
+        if !allowNonZeroExit, output.exitCode != 0 {
+            throw LLMError.nonZeroExit(output.exitCode, failureDetail(stderr: output.stderr, stdout: output.stdout))
+        }
+        return output
     }
 
     private static func runSync(
@@ -252,14 +268,10 @@ enum LLMRunner {
             throw LLMError.terminated
         }
 
-        let diagnostic = Self.failureDetail(stderr: stderr, stdout: stdout)
         if process.terminationReason == .uncaughtSignal {
-            throw LLMError.crashed(process.terminationStatus, diagnostic)
+            throw LLMError.crashed(process.terminationStatus, failureDetail(stderr: stderr, stdout: stdout))
         }
-        guard process.terminationStatus == 0 else {
-            throw LLMError.nonZeroExit(process.terminationStatus, diagnostic)
-        }
-        return Output(stdout: stdout)
+        return Output(stdout: stdout, stderr: stderr, exitCode: process.terminationStatus)
     }
 
     static func failureDetail(stderr: String, stdout: String) -> String {

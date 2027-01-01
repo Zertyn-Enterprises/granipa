@@ -226,14 +226,7 @@ enum AskPreferences {
         defaults: UserDefaults = .standard
     ) -> String {
         let resolved = resolvedEnhanceParameters(options: options, defaults: defaults)
-        let base: String = switch resolved.providerID {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "gemini": "Gemini"
-        case "grok": "Grok"
-        default: LLMProviders.spec(id: resolved.providerID)?.displayName ?? resolved.providerID
-        }
-        var parts = [base]
+        var parts = [LLMProviders.shortName(resolved.providerID)]
         if let model = resolved.model { parts.append(model) }
         if let effort = resolved.effort, effort != .auto { parts.append(effort.shortTitle) }
         if let speed = resolved.speedTier, speed != .auto { parts.append(speed.shortTitle) }
@@ -262,6 +255,19 @@ struct LLMProviderSpec: Identifiable, Hashable, Sendable {
     static let promptPlaceholder = "{PROMPT}"
     static let promptFilePlaceholder = "{PROMPT_FILE}"
     static let outputPlaceholder = "{OUTPUT}"
+
+    /// Asks the program itself whether it is signed in.
+    var signInCheck: [String]? {
+        switch id {
+        case "claude": ["auth", "status", "--text"]
+        case "codex": ["login", "status"]
+        case "grok": ["whoami"]
+        default: nil
+        }
+    }
+
+    /// Gemini has nothing to ask: it ends with this (`FatalAuthenticationError`).
+    var signedOutExitCode: Int32? { id == "gemini" ? 41 : nil }
 
     /// Reasoning effort values accepted by this CLI (`[]` when unsupported).
     var supportedEfforts: [LLMReasoningEffort] {
@@ -437,19 +443,10 @@ enum LLMProviders {
         let resolvedAt: ContinuousClock.Instant
     }
 
-    enum ProviderHealth: Equatable, Sendable {
+    enum ProviderHealth: Sendable {
         case healthy
         case unknown
-        case missing(String)
-        case signedOut(String)
-
-        var issueMessage: String? {
-            switch self {
-            case .healthy, .unknown: nil
-            case .missing(let name): "\(name) CLI is not installed — AI notes won't generate until you pick a provider."
-            case .signedOut(let hint): "AI provider isn't signed in. \(hint)"
-            }
-        }
+        case unavailable(AIFailure.Kind)
     }
 
     private struct HealthCacheEntry {
@@ -524,6 +521,11 @@ enum LLMProviders {
 
     static func spec(id: String) -> LLMProviderSpec? {
         all.first { $0.id == id }
+    }
+
+    /// "Claude", without the program in brackets.
+    static func shortName(_ id: String) -> String {
+        spec(id: id)?.displayName.components(separatedBy: " (").first ?? id
     }
 
     static func extraSearchDirectories(home: String = NSHomeDirectory()) -> [String] {
@@ -659,38 +661,19 @@ enum LLMProviders {
             return entry.status
         }
         guard let spec = spec(id: providerID) else {
-            return .missing(providerID)
+            return .unavailable(.unknownProvider)
         }
         guard let executable = resolveExecutable(named: spec.executableName, useCache: useCache) else {
-            let status: ProviderHealth = .missing(spec.displayName)
+            let status: ProviderHealth = .unavailable(.missing)
             healthCache.withLock { $0[providerID] = HealthCacheEntry(status: status, checkedAt: now) }
             return status
         }
         let status: ProviderHealth
         if spec.id == "grok" {
-            do {
-                let result = try await LLMRunner.run(
-                    executable: executable,
-                    arguments: ["whoami"],
-                    stdin: nil,
-                    timeout: 6)
-                let combined = result.stdout.lowercased()
-                let signedOut =
-                    combined.contains("not logged")
-                    || combined.contains("login required")
-                    || combined.contains("unauthenticated")
-                    || combined.contains("sign in")
-                status = signedOut ? .signedOut(spec.loginHint) : .healthy
-            } catch LLMError.nonZeroExit(_, let detail) {
-                let lower = detail.lowercased()
-                let signedOut =
-                    lower.contains("not logged")
-                    || lower.contains("login")
-                    || lower.contains("auth")
-                    || lower.contains("sign in")
-                status = signedOut ? .signedOut(spec.loginHint) : .unknown
-            } catch {
-                status = .unknown
+            status = switch await isSignedIn(spec, executable: executable) {
+            case true?: .healthy
+            case false?: .unavailable(.signedOut)
+            case nil: .unknown
             }
         } else {
             status = .unknown
@@ -699,7 +682,28 @@ enum LLMProviders {
         return status
     }
 
+    /// What the program answers about its own session. Nil when it does not say.
+    static func isSignedIn(_ spec: LLMProviderSpec, executable: URL) async -> Bool? {
+        guard let question = spec.signInCheck else { return nil }
+        guard let answer = try? await LLMRunner.run(
+            executable: executable, arguments: question, stdin: nil, timeout: 6, allowNonZeroExit: true)
+        else { return nil }
+
+        // Both streams are used for status. A failed command alone says nothing
+        // about sign-in. Some versions append instructions after the status.
+        for text in [answer.stdout, answer.stderr] {
+            let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.contains(/^Not (logged|signed) in($|[.:\r\n])/) { return false }
+        }
+        guard answer.exitCode == 0, !answer.stdout.isEmpty || !answer.stderr.isEmpty else { return nil }
+        return true
+    }
+
+    /// The tests put a script here, so that no real AI program runs.
+    @TaskLocal static var standIn: URL?
+
     static func resolveExecutable(named name: String, useCache: Bool = true) -> URL? {
+        if let standIn { return standIn }
         let now = ContinuousClock.now
         if useCache,
             let entry = cache.withLock({ $0[name] }),

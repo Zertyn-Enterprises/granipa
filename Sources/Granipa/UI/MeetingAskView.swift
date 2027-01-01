@@ -487,19 +487,16 @@ struct MeetingAskView: View {
                         app.noteAskHistoryChanged()
                     }
                 }
-                app.setAIProviderIssue(nil)
+                app.updateProviderStatus(selectedProvider, nil)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                let msg = MeetingProcessor.enhancementFailureMessage(error, providerID: selectedProvider)
-                if MeetingProcessor.looksLikeAuthFailure(error.localizedDescription),
-                    let hint = LLMProviders.spec(id: selectedProvider)?.loginHint
-                {
-                    app.setAIProviderIssue("AI provider isn't signed in. \(hint)")
-                }
+                let failure = AIFailure(error, providerID: selectedProvider)
+                app.updateProviderStatus(selectedProvider, failure.kind)
                 if let idx = exchanges.firstIndex(where: { $0.id == id }) {
-                    exchanges[idx].error = msg
+                    exchanges[idx].answer = ""
+                    exchanges[idx].error = failure.message
                     exchanges[idx].isStreaming = false
                 }
             }
@@ -1137,14 +1134,16 @@ struct LibraryAskSheet: View {
                         app.noteAskHistoryChanged()
                     }
                 }
-                app.setAIProviderIssue(nil)
+                app.updateProviderStatus(selectedProvider, nil)
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
+                let failure = AIFailure(error, providerID: selectedProvider)
+                app.updateProviderStatus(selectedProvider, failure.kind)
                 if let idx = exchanges.firstIndex(where: { $0.id == exchangeID }) {
-                    exchanges[idx].error = MeetingProcessor.enhancementFailureMessage(
-                        error, providerID: selectedProvider)
+                    exchanges[idx].answer = ""
+                    exchanges[idx].error = failure.message
                     exchanges[idx].isStreaming = false
                 }
             }

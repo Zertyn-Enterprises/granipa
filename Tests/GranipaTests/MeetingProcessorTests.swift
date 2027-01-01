@@ -129,9 +129,9 @@ import Testing
 
     @Test(arguments: [
         (true, MeetingProcessor.EnhanceOutcome.ran, "Transcription failed"),
-        (true, .failed("CLI missing"), "Transcription failed"),
+        (true, .failed(.init(providerID: "claude", kind: .missing)), "Transcription failed"),
         (false, .ran, "Notes ready"),
-        (false, .failed("CLI missing"), "Notes not written"),
+        (false, .failed(.init(providerID: "claude", kind: .missing)), "Notes not written"),
         (false, .nothingToEnhance, "Recording processed"),
     ])
     func completionNoticeNamesTheOutcome(
@@ -143,8 +143,8 @@ import Testing
             title: "Standup", transcriptionFailed: transcriptionFailed, enhancement: enhancement)
         #expect(notice.title == expectedTitle)
         #expect(notice.body.hasPrefix("Standup"))
-        if !transcriptionFailed, case .failed(let message) = enhancement {
-            #expect(notice.body.contains(message))
+        if !transcriptionFailed, case .failed(let failure) = enhancement {
+            #expect(notice.body.contains(failure.message))
         }
     }
 

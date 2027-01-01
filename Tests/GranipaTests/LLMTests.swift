@@ -36,7 +36,8 @@ import Testing
                 timeout: 10)
             Issue.record("expected a failure")
         } catch {
-            #expect(error.localizedDescription.contains("API Error: safeguards flagged this session"))
+            #expect(!error.localizedDescription.contains("safeguards"))
+            #expect((error as? LLMError)?.testDetail == "API Error: safeguards flagged this session")
         }
     }
 
