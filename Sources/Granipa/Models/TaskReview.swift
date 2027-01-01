@@ -27,48 +27,103 @@ struct TaskDateHint: Sendable, Equatable {
                                    "domingo","lunes","martes","miercoles","jueves","viernes","sabado"]
     private static let months = ["january","february","march","april","may","june","july","august","september","october","november","december",
                                  "enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"]
-    private static let pattern = try? NSRegularExpression(pattern:
-        #"\b(?:(?:by |due |on |para (?:el )?|el )?(?:\d{4}-\d{2}-\d{2}|today|tomorrow|hoy|manana)|(?:within|in|en) [1-9]\d? (?:days?|dias?)|(?:by |due |on |para (?:el )?|el )(?:"# +
-        weekdays.joined(separator: "|") + #")|(?:by |due |on )?(?:"# +
-        months.prefix(12).joined(separator: "|") + #") \d{1,2}(?:,? \d{4})?|(?:para (?:el )?|el )?\d{1,2} de (?:"# +
-        months.suffix(12).joined(separator: "|") + #")(?: (?:de )?\d{4})?)\b"#)
-    private static let conditional = try? NSRegularExpression(pattern:
-        #"\b(if|unless|when|maybe|possibly|si|cuando|quizas|tentative|not|no|last|yesterday|ayer|pasado|pasada|antes|despues|before|after|desde|hasta que)\b"#)
+    /// Words that tie a day to the task itself: "by Friday", "para el lunes".
+    private static let lead =
+        #"(?:no later than |before |by |due |on |antes del? (?:el )?|para (?:el )?|el )"#
+    private static let pattern: NSRegularExpression? = {
+        let weekday = "(?:" + weekdays.joined(separator: "|") + ")"
+        let english = "(?:" + months.prefix(12).joined(separator: "|") + ")"
+        let spanish = "(?:" + months.suffix(12).joined(separator: "|") + ")"
+        let days = [
+            #"\d{4}-\d{2}-\d{2}"#,
+            #"(?:today|tomorrow)(?!['’]s)|hoy(?! en dia)"#,
+            // Not "por la mañana", "esta mañana" or "pasado mañana".
+            #"(?<!la )(?<!esta )(?<!pasado )manana"#,
+            #"(?:\#(weekday),? )?\#(english) \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?"#,
+            #"(?:\#(weekday),? )?\d{1,2} de \#(spanish)(?: (?:del? )?\d{4})?"#,
+            #"the \d{1,2}(?:st|nd|rd|th)|dia \d{1,2}"#,
+            #"(?:within|in|en) [1-9]\d? (?:days?|dias?)"#,
+            #"(?<=\b\#(lead))\#(weekday)"#,
+        ]
+        return try? NSRegularExpression(pattern: #"\b(\#(lead))?(\#(days.joined(separator: "|")))\b"#)
+    }()
+    /// A day only counts inside its own clause: "after finishing the page" says
+    /// nothing about "today" in "send it today, after finishing the page".
+    private static let clauseEnd = try? NSRegularExpression(pattern: #"[,.;:()\n—–]| (?:and|but|then|y|pero) "#)
+    /// The day belongs to a condition or to another event, or it is when
+    /// something starts.
+    private static let blocked = try? NSRegularExpression(pattern:
+        #"\b(?:if|unless|when|whenever|once|whether|maybe|possibly|tentative|tentatively|not|no|before|after|"# +
+        #"si|cuando|quizas|antes|despues|tras|hasta que|en cuanto|una vez)\b"# +
+        #"|\b(?:from|since|starting|beginning|last|week of|desde|partir del?|semana del?|\d{1,2} (?:o|a|al|y)) ?$"#)
+    /// "el lunes pasado", "May 15 or 16".
+    private static let blockedAfter = try? NSRegularExpression(pattern: #"^(?: pasad|(?: (?:or|to|and|o|a) | ?[-–] ?)\d{1,2}\b)"#)
 
+    /// The one day the text gives for the task. Nothing when it gives none or
+    /// several: the person decides.
     static func find(_ text: String, from anchor: TaskDay) -> Self? {
-        guard let pattern, let conditional else { return nil }
+        guard let pattern, !text.contains("?") else { return nil }
         let plain = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-        let range = NSRange(plain.startIndex..., in: plain)
-        let matches = pattern.matches(in: plain, range: range)
-        guard matches.count == 1, let match = matches.first, let r = Range(match.range, in: plain),
-              conditional.firstMatch(in: plain, range: range) == nil,
-              !plain.contains("?"), !plain.contains("pasado manana"), !plain.contains("por la manana"),
-              !plain.contains("de la manana"), !plain.contains("esta manana") else { return nil }
-        let phrase = String(plain[r])
-        let parts = phrase.replacingOccurrences(of: ",", with: "").split(separator: " ").map(String.init)
+        let found = pattern.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)).compactMap { match -> (day: TaskDay?, phrase: String, led: Bool)? in
+            guard let range = Range(match.range, in: plain), let dayRange = Range(match.range(at: 2), in: plain),
+                  !isBlocked(before: plain[..<range.lowerBound]), !isBlocked(after: plain[range.upperBound...]) else { return nil }
+            let words = String(plain[dayRange])
+            // "de hoy", "hasta el 6 de marzo": days that describe the thing.
+            let described = ["de ", "hasta ", "until ", "through "].contains { plain[..<range.lowerBound].hasSuffix($0) }
+            let led = !described && (match.range(at: 1).location != NSNotFound
+                || ["today", "tomorrow", "hoy", "manana"].contains(words))
+            let phrase = Range(match.range, in: text).map { String(text[$0]) } ?? String(plain[range])
+            return (day(words, from: anchor), phrase, led)
+        }
+        // "by May 18 for the May 20 demo": the first one is the deadline.
+        let led = found.filter(\.led)
+        let candidates = led.isEmpty ? found : led
+        guard let first = candidates.first, let day = first.day, candidates.allSatisfy({ $0.day == day }) else { return nil }
+        return Self(day: day, phrase: first.phrase)
+    }
+
+    private static func isBlocked(after: Substring) -> Bool {
+        guard let blockedAfter else { return true }
+        let text = String(after)
+        return blockedAfter.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    private static func isBlocked(before: Substring) -> Bool {
+        guard let clauseEnd, let blocked else { return true }
+        let text = String(before)
+        let start = clauseEnd.matches(in: text, range: NSRange(text.startIndex..., in: text)).last
+            .map { $0.range.location + $0.range.length } ?? 0
+        return blocked.firstMatch(in: text, range: NSRange(location: start, length: text.utf16.count - start)) != nil
+    }
+
+    private static func day(_ phrase: String, from anchor: TaskDay) -> TaskDay? {
+        let parts = phrase.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
         guard let last = parts.last else { return nil }
-        let day: TaskDay
-        if let date = TaskDay(iso: last) { day = date }
-        else if ["today", "hoy"].contains(last) { day = anchor }
-        else if ["tomorrow", "manana"].contains(last) { day = anchor.adding(days: 1) }
-        else if let index = weekdays.firstIndex(of: last) {
-            let weekday = TaskDay.calendar.component(.weekday, from: anchor.date) - 1
-            let offset = (index % 7 - weekday + 7) % 7
-            guard offset != 0 else { return nil }
-            day = anchor.adding(days: offset)
-        } else if let month = parts.first(where: months.contains), let index = months.firstIndex(of: month) {
-            let numbers = parts.compactMap { Int($0) }
+        if let date = TaskDay(iso: last) { return date }
+        if ["today", "hoy"].contains(last) { return anchor }
+        if ["tomorrow", "manana"].contains(last) { return anchor.adding(days: 1) }
+        let numbers = parts.compactMap { Int($0) ?? Int($0.dropLast(2)) }
+        let today = TaskDay.calendar.dateComponents([.year, .month], from: anchor.date)
+        guard let year = today.year, let thisMonth = today.month else { return nil }
+        if let month = parts.first(where: months.contains), let index = months.firstIndex(of: month) {
             guard let date = numbers.first else { return nil }
-            let year = TaskDay.calendar.component(.year, from: anchor.date)
             let years = numbers.count == 2 ? [numbers[1]] : [year, year + 1]
             let options = years.compactMap { TaskDay(iso: String(format: "%04d-%02d-%02d", $0, index % 12 + 1, date)) }
-            guard let candidate = options.first(where: { $0 >= anchor }),
-                  numbers.count == 2 || anchor.days(until: candidate) <= 180 else { return nil }
-            day = candidate
-        } else if parts.count == 3, let days = Int(parts[1]) {
-            day = anchor.adding(days: days)
-        } else { return nil }
-        return Self(day: day, phrase: Range(match.range, in: text).map { String(text[$0]) } ?? phrase)
+            guard let day = options.first(where: { $0 >= anchor }),
+                  numbers.count == 2 || anchor.days(until: day) <= 180 else { return nil }
+            return day
+        }
+        if let index = weekdays.firstIndex(of: last) {
+            let weekday = TaskDay.calendar.component(.weekday, from: anchor.date) - 1
+            let offset = (index % 7 - weekday + 7) % 7
+            return offset == 0 ? nil : anchor.adding(days: offset)
+        }
+        guard let number = numbers.first else { return nil }
+        if parts.count == 3 { return anchor.adding(days: number) }
+        // "the 28th", "el día 22": the next one.
+        return [(year, thisMonth), thisMonth == 12 ? (year + 1, 1) : (year, thisMonth + 1)]
+            .compactMap { TaskDay(iso: String(format: "%04d-%02d-%02d", $0.0, $0.1, number)) }
+            .first { $0 >= anchor }
     }
 }
 
