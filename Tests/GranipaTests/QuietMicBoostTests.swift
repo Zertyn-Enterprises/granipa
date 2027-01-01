@@ -29,17 +29,24 @@ private enum InventedMeeting {
         file.close()
     }
 
-    /// What the player sends to the speakers from the mic track.
-    static func played(mic: URL, system: URL) async throws -> [Float]? {
-        guard let voice = RaisedVoice(micURL: mic, systemURL: system) else { return nil }
-        voice.prepare(at: 0, ahead: Double(seconds))
-        let asset = AVURLAsset(url: mic)
+    static func composition(
+        of url: URL
+    ) async throws -> (AVMutableComposition, AVMutableCompositionTrack) {
+        let asset = AVURLAsset(url: url)
         let source = try #require(try await asset.loadTracks(withMediaType: .audio).first)
         let composition = AVMutableComposition()
         let track = try #require(
             composition.addMutableTrack(
                 withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
         try track.insertTimeRange(try await source.load(.timeRange), of: source, at: .zero)
+        return (composition, track)
+    }
+
+    /// What the player sends to the speakers from the mic track.
+    static func played(mic: URL, system: URL) async throws -> [Float]? {
+        guard let voice = await RaisedVoice(micURL: mic, systemURL: system) else { return nil }
+        let (composition, track) = try await composition(of: mic)
+        await voice.prepare(at: 0, ahead: composition.duration.seconds)
         let reader = try AVAssetReader(asset: composition)
         let output = AVAssetReaderAudioMixOutput(
             audioTracks: [track],
@@ -125,7 +132,30 @@ private enum InventedMeeting {
                 == ["mic.caf", "system.caf"])
     }
 
-    @Test func aNormalMicAndASilentOnePlayUntouched() throws {
+    /// Some microphones mute themselves between phrases: nothing but zeros.
+    @Test func aQuietVoiceBetweenAbsoluteSilencesIsRaisedToo() async throws {
+        defer { cleanUp() }
+        let seconds = 90
+        try InventedMeeting.write(to: system, seconds: seconds, InventedMeeting.others)
+        let heardOthers: [Float] = [0, 0.004]
+        for echo in heardOthers {
+            try InventedMeeting.write(to: mic, seconds: seconds) { second in
+                second % 4 < 2 ? echo : second % 4 == 2 ? 0.005 : 0
+            }
+            let heard = try #require(try await InventedMeeting.played(mic: mic, system: system))
+            for second in stride(from: 2, to: seconds, by: 4) {
+                let gap = decibels(0.5 / InventedMeeting.peak(heard, second: second))
+                #expect(gap > 0 && gap <= 10)
+            }
+            for second in stride(from: 1, to: seconds - 2, by: 4) {
+                #expect(InventedMeeting.peak(heard, second: second) < 0.005)
+                #expect(InventedMeeting.peak(heard, second: second + 2) == 0)
+            }
+            #expect((heard.map(abs).max() ?? 1) <= 0.51)
+        }
+    }
+
+    @Test func aNormalMicAndASilentOnePlayUntouched() async throws {
         defer { cleanUp() }
         try InventedMeeting.write(to: system, InventedMeeting.others)
         let untouched: [(Int) -> Float] = [
@@ -135,10 +165,13 @@ private enum InventedMeeting {
             { InventedMeeting.mic(voice: 0.0001, $0) },
             // A steady fan is not a voice either, however audible.
             { _ in 0.005 },
+            // Nor is it when the mic was not delivering for a while.
+            { $0 < 12 ? 0 : 0.005 },
+            { InventedMeeting.mic(voice: 0, $0) },
         ]
         for amplitude in untouched {
             try InventedMeeting.write(to: mic, amplitude)
-            #expect(RaisedVoice(micURL: mic, systemURL: system) == nil)
+            #expect(await RaisedVoice(micURL: mic, systemURL: system) == nil)
         }
     }
 
@@ -174,7 +207,123 @@ private enum InventedMeeting {
         #expect(gains[350] == 1)
     }
 
+    /// The player gives the time of the samples to within a few hundredths.
+    @Test func aKnockOutOfItsTimeDoesNotDistort() async throws {
+        defer { cleanUp() }
+        try InventedMeeting.write(to: system, InventedMeeting.others)
+        try InventedMeeting.write(to: mic) { InventedMeeting.mic(voice: 0.005, $0) }
+        let voice = try #require(await RaisedVoice(micURL: mic, systemURL: system))
+        await voice.prepare(at: 0, ahead: 10)
+        for speed in [1, 1.5, 2] {
+            var samples = [Float](repeating: 0.005, count: 2_048)
+            for frame in 900..<1_100 { samples[frame] = -0.3 }
+            samples.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 1, mDataByteSize: UInt32(bytes.count),
+                        mData: bytes.baseAddress))
+                voice.raise(
+                    UnsafeMutableAudioBufferListPointer(&list), frames: 2_048, time: 2.5,
+                    duration: speed * 2_048 / 48_000)
+            }
+            #expect((samples.map(abs).max() ?? 1) <= 0.501)
+            // The voice around it is still raised.
+            #expect(samples[0] > 0.15 && samples[2_047] > 0.15)
+        }
+    }
+
+    @Test func nothingIsKeptWhenThePlayerCannotRaiseTheVoice() async throws {
+        defer { cleanUp() }
+        try InventedMeeting.write(to: system, InventedMeeting.others)
+        try InventedMeeting.write(to: mic) { InventedMeeting.mic(voice: 0.005, $0) }
+        let (_, track) = try await InventedMeeting.composition(of: mic)
+        var voice = await RaisedVoice(micURL: mic, systemURL: system)
+        weak let kept = voice
+        // Neither before nor after the effects: the system refuses.
+        #expect(try #require(voice).audioMix(for: track, flags: 0) == nil)
+        voice = nil
+        #expect(kept == nil)
+    }
+
 #if DEBUG
+    @Test func cancelledWorkStopsReadingTheRecording() async throws {
+        defer { cleanUp() }
+        try InventedMeeting.write(to: system, seconds: 600, InventedMeeting.others)
+        try InventedMeeting.write(to: mic, seconds: 600) { InventedMeeting.mic(voice: 0.005, $0) }
+        let voice = try #require(await RaisedVoice(micURL: mic, systemURL: system))
+        let before = QuietMicBoost.readsForTesting(of: mic)
+        let work = Task { await voice.prepare(at: 0, ahead: 599) }
+        work.cancel()
+        await work.value
+        // All of it takes several reads for each ten seconds.
+        #expect(QuietMicBoost.readsForTesting(of: mic) - before < 60)
+        await voice.prepare(at: 0, ahead: 599)
+        #expect(QuietMicBoost.readsForTesting(of: mic) - before >= 60)
+    }
+
+    @Test @MainActor func nothingKeepsWorkingAfterStoppingOrChangingMeeting() async throws {
+        defer { cleanUp() }
+        try InventedMeeting.write(to: system, seconds: 600, InventedMeeting.others)
+        try InventedMeeting.write(to: mic, seconds: 600) { InventedMeeting.mic(voice: 0.005, $0) }
+        let other = directory.appendingPathComponent("other.caf")
+        try InventedMeeting.write(to: other) { InventedMeeting.mic(voice: 0.3, $0) }
+        let player = MeetingPlaybackController()
+
+        func expectSilence(_ when: Comment) async throws {
+            #expect(!player.isWorkingForTesting, when)
+            // What was being read when it was cancelled is let go at once.
+            try await Task.sleep(for: .milliseconds(100))
+            let reads = QuietMicBoost.readsForTesting(of: mic)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(QuietMicBoost.readsForTesting(of: mic) == reads, when)
+            #expect(!player.isWorkingForTesting, when)
+            #expect(!player.isPlayerRunningForTesting, when)
+        }
+
+        player.load(micPath: mic.path, systemPath: system.path)
+        try await waitUntilReady(player)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(QuietMicBoost.readsForTesting(of: mic) == 0)
+        try await expectSilence("just opened")
+
+        // Stopped while it still looks for a voice to raise, and then playing.
+        player.play()
+        try await Task.sleep(for: .milliseconds(5))
+        player.pause()
+        try await expectSilence("paused before the sound")
+        try await playForAWhile(player)
+        #expect(player.isWorkingForTesting && player.raisesVoiceForTesting)
+        player.pause()
+        try await expectSilence("paused")
+
+        for change in ["stopped", "another meeting"] {
+            player.load(micPath: mic.path, systemPath: system.path)
+            try await waitUntilReady(player)
+            try await playForAWhile(player)
+            weak let voice = player.raisedVoiceForTesting
+            #expect(voice != nil)
+            if change == "stopped" {
+                player.stopAndRelease()
+            } else {
+                player.load(micPath: other.path, systemPath: system.path)
+                try await waitUntilReady(player)
+                #expect(QuietMicBoost.readsForTesting(of: other) == 0)
+            }
+            try await expectSilence("\(change)")
+            for _ in 0..<200 where voice != nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(voice == nil, "\(change)")
+        }
+
+        // A meeting that sounds fine is looked at once, and never again.
+        try await playForAWhile(player)
+        let reads = QuietMicBoost.readsForTesting(of: other)
+        #expect(reads > 0 && !player.raisesVoiceForTesting)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(QuietMicBoost.readsForTesting(of: other) == reads)
+        player.stopAndRelease()
+    }
+
     @MainActor private func waitUntilReady(_ player: MeetingPlaybackController) async throws {
         for _ in 0..<400 where player.state != .ready {
             try await Task.sleep(for: .milliseconds(10))

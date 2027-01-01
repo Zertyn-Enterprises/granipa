@@ -61,11 +61,14 @@ final class MeetingPlaybackController {
     @ObservationIgnored private let isMuted: Bool
     @ObservationIgnored private var timeline: Timeline?
     @ObservationIgnored private var player: AVPlayer?
-    /// Decided on the first play of a meeting and kept while it is loaded.
-    @ObservationIgnored private var raisedVoice: Task<RaisedVoice?, Never>?
+    /// Worked out on the first play of a meeting and kept while it is loaded:
+    /// nil until then, and `.some(nil)` when nothing has to be raised.
+    @ObservationIgnored private var raisedVoice: RaisedVoice??
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
+    /// Works out the gains of the next minute while a raised voice plays.
+    @ObservationIgnored private var lookaheadTask: Task<Void, Never>?
     /// `currentTime` was chosen by the user and the player is not there yet.
     @ObservationIgnored private var needsSeek = false
     @ObservationIgnored private var micPath: String?
@@ -110,6 +113,11 @@ final class MeetingPlaybackController {
     func pause() {
         guard state == .playing else { return }
         state = .paused
+        if startTask != nil {
+            // It may be halfway to `currentTime`.
+            needsSeek = true
+            stopStart()
+        }
         stopTick()
         player?.pause()
     }
@@ -153,6 +161,10 @@ final class MeetingPlaybackController {
     /// Nil until the first play builds the player.
     var isPlayerMutedForTesting: Bool? { player?.isMuted }
     var raisesVoiceForTesting: Bool { player?.currentItem?.audioMix != nil }
+    var raisedVoiceForTesting: RaisedVoice? { voiceInUse }
+    var isWorkingForTesting: Bool {
+        startTask != nil || tickTask != nil || lookaheadTask != nil
+    }
 #endif
 
     func stopAndRelease() {
@@ -226,8 +238,7 @@ final class MeetingPlaybackController {
     private func release() {
         openTask?.cancel()
         openTask = nil
-        startTask?.cancel()
-        startTask = nil
+        stopStart()
         stopTick()
         player?.pause()
         player = nil
@@ -239,7 +250,6 @@ final class MeetingPlaybackController {
     /// Also forgets the meeting, and what the views show of it.
     private func clear() {
         release()
-        raisedVoice?.cancel()
         raisedVoice = nil
         loadedURLs = []
         currentTime = 0
@@ -263,9 +273,21 @@ final class MeetingPlaybackController {
         }
     }
 
+    private func stopStart() {
+        startTask?.cancel()
+        startTask = nil
+    }
+
     private func reachCurrentTime() async {
-        let voice = await voiceToRaise()
-        guard !Task.isCancelled, let timeline else { return }
+        if raisedVoice == nil, source != .system, let micPath {
+            let found = await RaisedVoice(
+                micURL: URL(fileURLWithPath: micPath),
+                systemURL: systemPath.map { URL(fileURLWithPath: $0) })
+            guard !Task.isCancelled else { return }
+            raisedVoice = .some(found)
+        }
+        guard let timeline else { return }
+        let voice = voiceInUse
         if player == nil {
             let item = AVPlayerItem(asset: timeline.composition)
             if let voice, let track = timeline.micTrack {
@@ -279,7 +301,7 @@ final class MeetingPlaybackController {
         while needsSeek, !Task.isCancelled {
             let target = currentTime
             needsSeek = false
-            await prepare(voice, at: target)
+            await voice?.prepare(at: target)
             guard !Task.isCancelled else { return }
             await player?.seek(
                 to: CMTime(seconds: target, preferredTimescale: 48_000),
@@ -287,30 +309,15 @@ final class MeetingPlaybackController {
         }
     }
 
-    private func voiceToRaise() async -> RaisedVoice? {
-        guard source != .system, let micPath else { return nil }
-        if raisedVoice == nil {
-            let micURL = URL(fileURLWithPath: micPath)
-            let systemURL = systemPath.map { URL(fileURLWithPath: $0) }
-            raisedVoice = Task.detached(priority: .userInitiated) {
-                RaisedVoice(micURL: micURL, systemURL: systemURL)
-            }
-        }
-        return await raisedVoice?.value
-    }
-
-    private func prepare(
-        _ voice: RaisedVoice?, at time: TimeInterval, ahead: TimeInterval = 5
-    ) async {
-        guard let voice else { return }
-        await Task.detached(priority: .userInitiated) {
-            voice.prepare(at: time, ahead: ahead)
-        }.value
+    private var voiceInUse: RaisedVoice? {
+        source == .system ? nil : raisedVoice ?? nil
     }
 
     private func stopTick() {
         tickTask?.cancel()
         tickTask = nil
+        lookaheadTask?.cancel()
+        lookaheadTask = nil
     }
 
     private func startTick() {
@@ -320,6 +327,7 @@ final class MeetingPlaybackController {
             while let self, !Task.isCancelled, let player = self.player {
                 if let error = player.currentItem?.error ?? player.error {
                     self.state = .failed(.loadFailed(error.localizedDescription))
+                    self.stopTick()
                     return
                 }
                 let time = player.currentTime().seconds
@@ -328,14 +336,14 @@ final class MeetingPlaybackController {
                     let atEnd = time >= self.duration - 0.25
                     self.currentTime = atEnd ? self.duration : time
                     self.state = atEnd ? .ended : .paused
+                    self.stopTick()
                     return
                 }
                 if self.currentTime != time { self.currentTime = time }
-                if time + 30 > preparedUntil {
+                if let voice = self.voiceInUse, time + 30 > preparedUntil {
                     preparedUntil = time + 60
-                    Task {
-                        await self.prepare(await self.voiceToRaise(), at: time, ahead: 60)
-                    }
+                    self.lookaheadTask?.cancel()
+                    self.lookaheadTask = Task { await voice.prepare(at: time, ahead: 60) }
                 }
                 try? await Task.sleep(for: .milliseconds(50), tolerance: .milliseconds(10))
             }
