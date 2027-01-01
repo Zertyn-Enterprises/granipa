@@ -265,7 +265,7 @@ struct SidebarView: View {
         let progress = app.processingMeetingID.flatMap { app.processingProgress(for: $0) }
         let started = activeID.flatMap { app.workStartedAt(for: $0) }
         let canCancel = activeID.map { app.enhancingMeetingIDs.contains($0) } ?? false
-        let stageTitle = app.processingMeetingID.flatMap { app.processingStage(for: $0)?.title }
+        let stageTitle = app.processingMeetingID.map { app.processingTitle(for: $0) }
             ?? "Writing notes…"
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {

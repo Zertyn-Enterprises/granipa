@@ -207,7 +207,7 @@ struct MeetingDetailView: View {
                         loadPhase: transcript.phase,
                         live: live,
                         isProcessing: postStop,
-                        processingStage: app.processingStage(for: meeting.id),
+                        processingTitle: app.processingTitle(for: meeting.id),
                         processingProgress: app.processingProgress(for: meeting.id),
                         meetingLanguage: fresh.language,
                         candidateLocales: allCandidateLocales,
@@ -571,11 +571,11 @@ struct MeetingDetailView: View {
                         .font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Theme.textTertiary)
                 }
-                if phase.isLive {
-                    AnimatedStatusBadge(
-                        status: fresh.status == .recording ? .danger : .loading,
-                        text: phase.label)
-                    if isEnhancing {
+                // While recording, the card below says it, with the time and Stop.
+                if phase.isLive, !liveStage {
+                    AnimatedStatusBadge(status: .loading, text: phase.label)
+                    // Summary has its own, next to what is being written.
+                    if isEnhancing, tab != .summary {
                         Button("Stop") {
                             app.cancelEnhancement(meetingID: fresh.id)
                         }
@@ -759,7 +759,8 @@ struct MeetingDetailView: View {
                         }
                     }
                     .padding(Theme.spaceXL)
-                    .frame(maxWidth: .infinity)
+                    // The notes take what is left of the window.
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
                 }
                 .onChange(of: quickNoteScrolls) { _, _ in
                     scrollProxy.scrollTo(LiveNotesAnchor.cardID, anchor: .top)
@@ -784,9 +785,9 @@ struct MeetingDetailView: View {
             notesTextEditor
                 .padding(.horizontal, Theme.spaceL)
                 .padding(.bottom, Theme.spaceL)
-                .frame(height: 260)
+                .frame(minHeight: 76, idealHeight: 76, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .id(LiveNotesAnchor.cardID)
         .card(cornerRadius: Theme.radiusM)
     }

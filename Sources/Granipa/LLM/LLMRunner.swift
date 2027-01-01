@@ -275,10 +275,21 @@ enum LLMRunner {
     ) -> Data {
         var collected = Data()
         var decoder = IncrementalUTF8Decoder()
-        let chunkSize = onChunk == nil ? 65_536 : 4_096
+        // `read(upToCount:)` waits until it has that many bytes, which would
+        // hold back an answer being written. So whoever wants it as it comes
+        // waits for one byte and then takes only what is already there.
+        let descriptor = onChunk == nil ? nil : handle.fileDescriptor
+        let bytesWaiting: UInt = 0x4004_667F  // FIONREAD, a macro Swift does not import.
         while true {
-            guard let chunk = try? handle.read(upToCount: chunkSize), !chunk.isEmpty else {
-                break
+            guard var chunk = try? handle.read(upToCount: descriptor == nil ? 65_536 : 1), !chunk.isEmpty
+            else { break }
+            if let descriptor {
+                var waiting: Int32 = 0
+                if ioctl(descriptor, bytesWaiting, &waiting) == 0, waiting > 0,
+                    let rest = try? handle.read(upToCount: Int(waiting))
+                {
+                    chunk.append(rest)
+                }
             }
             if collected.count < limit {
                 let remaining = limit - collected.count

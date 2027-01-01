@@ -209,7 +209,7 @@ private struct DictationInspectorView: View {
         VStack(alignment: .leading, spacing: Theme.spaceL) {
             HStack(spacing: 8) {
                 InspectorStatusDot(color: dotColor, listening: dictation.phase == .listening)
-                Text(headline)
+                Text(dictation.statusTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -222,7 +222,7 @@ private struct DictationInspectorView: View {
                     .background(Theme.fillSubtle, in: Capsule())
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(headline), \(engineLabel)")
+            .accessibilityLabel("\(dictation.statusTitle), \(engineLabel)")
 
             if showsWaveform {
                 DictationLiveWaveform(dictation: dictation)
@@ -234,26 +234,21 @@ private struct DictationInspectorView: View {
             }
 
             if dictation.phase == .preparing || dictation.phase == .listening {
-                DictationLiveElapsedText(phase: dictation.phase)
-            }
-
-            HStack(alignment: .top, spacing: 3) {
-                Text(bodyText)
-                    .font(.system(size: 15))
-                    .foregroundStyle(
-                        dictation.preview.isEmpty ? Theme.textSecondary : Theme.textPrimary
-                    )
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if dictation.phase == .listening, !dictation.preview.isEmpty {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Theme.accent)
-                        .frame(width: 2, height: 14)
-                        .padding(.top, 3)
-                        .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    DictationLiveElapsedText(phase: dictation.phase)
+                    Text(dictation.finishHint ?? " ")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
                 }
             }
+
+            // The cursor is one more letter, so it follows the last word.
+            Text("\(dictation.bodyText)\(Text(showsCursor ? "▏" : "").foregroundStyle(Theme.accent))")
+                .font(.system(size: 15))
+                .foregroundStyle(dictation.preview.isEmpty ? Theme.textSecondary : Theme.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             InspectorCard(title: "Session") {
                 if dictation.engineID == .local {
@@ -275,6 +270,8 @@ private struct DictationInspectorView: View {
         .accessibilityLabel("Live dictation")
     }
 
+    private var showsCursor: Bool { dictation.phase == .listening && !dictation.preview.isEmpty }
+
     private var showsWaveform: Bool {
         switch dictation.phase {
         case .preparing, .listening, .processing: true
@@ -293,36 +290,6 @@ private struct DictationInspectorView: View {
 
     private var idleEngineLabel: String {
         idleEngine == .muse ? "Muse cloud" : "On device"
-    }
-
-    private var statusTitle: String {
-        switch dictation.phase {
-        case .preparing: "Preparing"
-        case .listening: "Listening"
-        case .processing: dictation.isRewriting ? "Rewriting" : "Processing"
-        case .done: dictation.lastCommitWasPasted ? "Pasted" : "Copied"
-        case .failed: "Needs attention"
-        case .idle: "Dictation off"
-        }
-    }
-
-    private var headline: String {
-        if dictation.phase == .listening, dictation.isToggle {
-            return "Listening — press again to stop"
-        }
-        return statusTitle
-    }
-
-    private var bodyText: String {
-        if case .failed(let message) = dictation.phase { return message }
-        if !dictation.preview.isEmpty { return dictation.preview }
-        switch dictation.phase {
-        case .preparing: return "Getting the microphone ready…"
-        case .listening: return dictation.isToggle ? "Speak — press again to finish" : "Speak now…"
-        case .processing: return "Finishing your dictation…"
-        case .done: return dictation.preview
-        default: return statusTitle
-        }
     }
 
     private var engineLabel: String {

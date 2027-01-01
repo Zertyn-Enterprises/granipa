@@ -5,20 +5,43 @@ struct DictationOverlayView: View {
     @Environment(DictationController.self) private var dictation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// What it says stays as it was while the window fades out.
+    @State private var last: Words?
+
+    private struct Words: Equatable {
+        let phase: DictationPhase
+        let title: String
+        let text: String
+        let isPlaceholder: Bool
+        let hint: String?
+        let retryable: Bool
+    }
+
+    private var current: Words {
+        Words(
+            phase: dictation.phase, title: dictation.statusTitle, text: dictation.bodyText,
+            isPlaceholder: dictation.preview.isEmpty, hint: dictation.finishHint,
+            retryable: dictation.lastFailureRetryable)
+    }
+
     private var isLive: Bool {
         dictation.phase == .listening || dictation.phase == .preparing
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            header.frame(height: 22)
+        let isLeaving = dictation.phase == .idle
+        content(isLeaving ? last : current)
+            .allowsHitTesting(!isLeaving)
+            .onChange(of: current, initial: true) { _, now in
+                if now.phase != .idle { last = now }
+            }
+    }
 
-            Text(bodyText)
-                .font(.system(size: 15.5, weight: .medium))
-                .foregroundStyle(textColor)
-                .lineSpacing(2)
-                .lineLimit(2)
-                .truncationMode(.head)
+    private func content(_ shown: Words?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            header(shown).frame(height: 22)
+
+            words(shown)
                 .frame(maxWidth: .infinity, minHeight: 42, maxHeight: 42, alignment: .topLeading)
 
             DictationOverlayWaveform(
@@ -32,41 +55,59 @@ struct DictationOverlayView: View {
         .capturePanelSurface()
         .animation(
             reduceMotion ? nil : .easeOut(duration: Theme.motionNormal),
-            value: dictation.phase)
+            value: shown?.phase)
     }
 
-    private var header: some View {
+    @ViewBuilder
+    private func words(_ shown: Words?) -> some View {
+        let text = Text(shown?.text ?? "")
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(shown?.isPlaceholder == true ? Theme.textSecondary : Theme.textPrimary)
+        if case .failed = shown?.phase {
+            text.lineLimit(2).minimumScaleFactor(0.8)
+        } else {
+            LastLines(text: text, lines: 2)
+        }
+    }
+
+    private func header(_ shown: Words?) -> some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(dotColor)
+                .fill(dotColor(shown?.phase ?? .idle))
                 .frame(width: 7, height: 7)
 
-            Text(statusTitle)
+            Text(shown?.title ?? "")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
 
-            Text("· \(engineLabel)")
-                .font(.system(size: 11.5))
-                .foregroundStyle(Theme.textTertiary)
+            if let hint = shown?.hint {
+                Text(hint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
 
             Spacer(minLength: 8)
-            trailingAction
+            // The only one that sends the voice out of this Mac.
+            if dictation.engineID == .muse {
+                Text("Muse")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            trailingAction(shown)
         }
     }
 
     @ViewBuilder
-    private var trailingAction: some View {
+    private func trailingAction(_ shown: Words?) -> some View {
         let actions = DictationOverlayAction.available(
-            for: dictation.phase, retryable: dictation.lastFailureRetryable)
+            for: shown?.phase ?? .idle, retryable: shown?.retryable ?? false)
         HStack(spacing: 8) {
             if actions.contains(.retry) {
                 Button("Retry") {
                     dictation.retry()
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent)
-                .controlSize(.regular)
+                .font(.system(size: 12, weight: .semibold))
+                .granipaPrimaryControl()
             }
             if actions.contains(.cancel) || actions.contains(.dismiss) {
                 Button {
@@ -85,39 +126,8 @@ struct DictationOverlayView: View {
         }
     }
 
-    private var statusTitle: String {
-        switch dictation.phase {
-        case .preparing: "Preparing"
-        case .listening: "Listening"
-        case .processing: dictation.isRewriting ? "Rewriting" : "Processing"
-        case .done: dictation.lastCommitWasPasted ? "Pasted" : "Copied"
-        case .failed: "Needs attention"
-        case .idle: ""
-        }
-    }
-
-    private var engineLabel: String {
-        dictation.engineID == .muse ? "Muse" : "On device"
-    }
-
-    private var bodyText: String {
-        if case .failed(let message) = dictation.phase { return message }
-        if !dictation.preview.isEmpty { return dictation.preview }
-        switch dictation.phase {
-        case .preparing: return "Getting the microphone ready…"
-        case .listening: return dictation.isToggle ? "Speak — press again to finish" : "Speak now…"
-        case .processing: return "Finishing your dictation…"
-        case .done: return dictation.preview
-        default: return ""
-        }
-    }
-
-    private var textColor: Color {
-        dictation.preview.isEmpty ? Theme.textSecondary : Theme.textPrimary
-    }
-
-    private var dotColor: Color {
-        switch dictation.phase {
+    private func dotColor(_ phase: DictationPhase) -> Color {
+        switch phase {
         case .preparing: Theme.statusLoading
         case .listening: Theme.statusListening
         case .processing: Theme.statusProcessing
@@ -125,6 +135,43 @@ struct DictationOverlayView: View {
         case .failed: Theme.statusFailed
         case .idle: Theme.textTertiary
         }
+    }
+}
+
+/// What a dictation says of itself, the same in the floating panel and beside
+/// the Dictation page.
+extension DictationController {
+    var statusTitle: String {
+        switch phase {
+        case .preparing: "Preparing"
+        case .listening: "Listening"
+        case .processing: isRewriting ? "Rewriting" : "Finishing"
+        case .done: lastCommitWasPasted ? "Pasted" : "Copied"
+        case .failed: "Needs attention"
+        case .idle: "Dictation off"
+        }
+    }
+
+    /// The words heard so far or, until there are any, what it is doing.
+    var bodyText: String {
+        if case .failed(let message) = phase { return message }
+        if !preview.isEmpty { return preview }
+        switch phase {
+        case .preparing: return "Getting the microphone ready…"
+        case .listening: return "Speak now"
+        case .processing: return "Writing down what you said…"
+        case .done, .failed, .idle: return ""
+        }
+    }
+
+    /// How to finish, in sight for as long as it listens.
+    var finishHint: String? {
+        Self.finishHint(phase: phase, isToggle: isToggle, shortcut: Self.shortcutLabel)
+    }
+
+    static func finishHint(phase: DictationPhase, isToggle: Bool, shortcut: String) -> String? {
+        guard phase == .listening else { return nil }
+        return isToggle ? "Press \(shortcut) to finish" : "Let go of \(shortcut) to finish"
     }
 }
 

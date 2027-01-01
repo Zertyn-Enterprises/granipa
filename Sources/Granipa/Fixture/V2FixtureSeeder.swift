@@ -133,6 +133,52 @@ enum V2FixtureSeeder {
             try database.deleteDictationEntry(id: entry.id)
             try database.insertDictationEntry(entry)
         }
+        try seedQuestions(into: database)
+    }
+
+    // MARK: Ask AI — past questions for the history and its filter
+
+    /// Long ones on purpose: the list and its filter have to reach their end.
+    private static let questions: [(meeting: String?, text: String)] = [
+        (nil, """
+            Going through every meeting of the last two weeks, which promises did other people make to me \
+            that still have no date, and who should I remind first about the consent forms?
+            """),
+        (nil, "What did we decide about the scope of the first release?"),
+        (nil, """
+            Compare what was said about the sidebar in the design review with what the person in the user \
+            interview told us, and tell me where they disagree on contrast.
+            """),
+        (nil, "Which open tasks have a deadline?"),
+        (nil, "Are there any recurring blockers or risks?"),
+        (nil, "Write a short update for the team"),
+        (nil, "Summarize the key decisions from this week"),
+        ("fixture-mtg-sync", """
+            Explain step by step why the staging deploy is blocked, what has to happen before it can go out \
+            again, and who told us that they would land the config change?
+            """),
+    ]
+
+    private static func seedQuestions(into database: AppDatabase) throws {
+        try database.writer.write { db in
+            for (index, item) in questions.enumerated() {
+                let id = "fixture-ask-\(index + 1)"
+                let asked = Date.now.addingTimeInterval(TimeInterval(-index * 9 - 2) * 3_600)
+                try AskThread(
+                    id: id,
+                    scopeKey: item.meeting.map(AskThread.meetingScopeKey) ?? AskThread.libraryScopeKey(folderID: nil),
+                    meetingID: item.meeting,
+                    title: item.text.count > 80 ? item.text.prefix(80) + "…" : item.text,
+                    scopeTitle: item.meeting == nil ? "All meetings" : "Weekly Team Sync",
+                    createdAt: asked, updatedAt: asked
+                ).save(db)
+                try AskMessageRecord(
+                    id: "\(id)-1", threadID: id, question: item.text,
+                    answer: item.meeting == nil ? V2FixtureAI.libraryAnswer : V2FixtureAI.meetingAnswer,
+                    citationsJSON: nil, elapsedSeconds: 8, providerID: "claude", createdAt: asked
+                ).save(db)
+            }
+        }
     }
 
     // MARK: tasks — For me, Waiting on, To sort and Completed all have rows
